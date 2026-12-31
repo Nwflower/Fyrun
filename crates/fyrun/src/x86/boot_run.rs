@@ -53,27 +53,7 @@ fn build_cloud_init_iso(b: &BootArgs) -> Result<Option<Vec<u8>>, AppError> {
         .map_err(AppError::Runtime)
 }
 
-pub(crate) fn run_boot(b: BootArgs) -> Result<ExitCode, AppError> {
-    let hints = fyrun_host::apply_vmm_process_hints();
-    for note in &hints.notes {
-        eprintln!("[fyrun] process hints: {note}");
-    }
-    if let Some(path) = &b.native.save {
-        super::snapshot::validate_snapshot_target(path).map_err(map_vmm_err)?;
-    }
-    let ram_bytes = (b.memory_mib as u64)
-        .checked_mul(1024 * 1024)
-        .ok_or_else(|| AppError::Cli("--memory-mib overflow".to_owned()))?;
-    let has_bootconfig = b.bootconfig_path.is_some() || !b.bootconfig_params.is_empty();
-    let mut scripted_inputs = Vec::with_capacity(b.pending_sends.len());
-    for (pat, txt) in &b.pending_sends {
-        scripted_inputs.push(ScriptedInput {
-            after_expect: pat.clone(),
-            delay: Duration::from_millis(b.send_delay_ms),
-            bytes: unescape_input(txt).map_err(AppError::Cli)?,
-        });
-    }
-
+fn load_boot_media(b: &BootArgs, has_bootconfig: bool) -> Result<BootMedia, AppError> {
     let media = if let Some(ref fw_code_path) = b.firmware_code_path {
         let code =
             fs::read(fw_code_path).map_err(|e| read_rt("--firmware-code", fw_code_path, e))?;
@@ -110,7 +90,74 @@ pub(crate) fn run_boot(b: BootArgs) -> Result<ExitCode, AppError> {
         };
         BootMedia::linux(kernel, rd, b.cmdline.clone(), config.as_deref()).map_err(AppError::Cli)?
     };
+    Ok(media)
+}
 
+#[derive(Default)]
+struct BootDisplay {
+    window: Option<(String, BootWindowHandles)>,
+    screenshot_gpu: Option<Arc<fyrun_devices::virtio::VirtioPci>>,
+}
+
+fn attach_display(machine: &mut Machine, b: &BootArgs) -> Result<BootDisplay, AppError> {
+    let Some((width, height)) = b.display else {
+        return Ok(BootDisplay::default());
+    };
+    let gpu = machine
+        .attach_virtio_gpu_kind(
+            b.gpu_backend,
+            GpuDisplayConfig {
+                width,
+                height,
+                scanouts: 1,
+            },
+        )
+        .map_err(map_vmm_err)?;
+    let keyboard = machine.attach_virtio_keyboard().map_err(map_vmm_err)?;
+    let tablet = machine.attach_virtio_tablet().map_err(map_vmm_err)?;
+    let screenshot_gpu = b.screenshot_out.is_some().then(|| Arc::clone(&gpu));
+    let window = if b.native.window.requested() {
+        Some((
+            b.window_title.clone(),
+            BootWindowHandles {
+                gpu,
+                keyboard,
+                tablet,
+                width,
+                height,
+            },
+        ))
+    } else {
+        None
+    };
+    Ok(BootDisplay {
+        window,
+        screenshot_gpu,
+    })
+}
+
+pub(crate) fn run_boot(b: BootArgs) -> Result<ExitCode, AppError> {
+    let hints = fyrun_host::apply_vmm_process_hints();
+    for note in &hints.notes {
+        eprintln!("[fyrun] process hints: {note}");
+    }
+    if let Some(path) = &b.native.save {
+        super::snapshot::validate_snapshot_target(path).map_err(map_vmm_err)?;
+    }
+    let ram_bytes = (b.memory_mib as u64)
+        .checked_mul(1024 * 1024)
+        .ok_or_else(|| AppError::Cli("--memory-mib overflow".to_owned()))?;
+    let has_bootconfig = b.bootconfig_path.is_some() || !b.bootconfig_params.is_empty();
+    let mut scripted_inputs = Vec::with_capacity(b.pending_sends.len());
+    for (pat, txt) in &b.pending_sends {
+        scripted_inputs.push(ScriptedInput {
+            after_expect: pat.clone(),
+            delay: Duration::from_millis(b.send_delay_ms),
+            bytes: unescape_input(txt).map_err(AppError::Cli)?,
+        });
+    }
+
+    let media = load_boot_media(&b, has_bootconfig)?;
     let cloud_init_iso = build_cloud_init_iso(&b)?;
     let total_blk = b.disks.len() + usize::from(cloud_init_iso.is_some());
     if total_blk > MAX_VIRTIO_BLK_DISKS {
@@ -182,38 +229,10 @@ pub(crate) fn run_boot(b: BootArgs) -> Result<ExitCode, AppError> {
         machine.attach_host_rng().map_err(map_vmm_err)?;
     }
 
-    let (window, screenshot_gpu) = if let Some((width, height)) = b.display {
-        let gpu = machine
-            .attach_virtio_gpu_kind(
-                b.gpu_backend,
-                GpuDisplayConfig {
-                    width,
-                    height,
-                    scanouts: 1,
-                },
-            )
-            .map_err(map_vmm_err)?;
-        let keyboard = machine.attach_virtio_keyboard().map_err(map_vmm_err)?;
-        let tablet = machine.attach_virtio_tablet().map_err(map_vmm_err)?;
-        let shot_gpu = b.screenshot_out.is_some().then(|| Arc::clone(&gpu));
-        let win = if b.native.window.requested() {
-            Some((
-                b.window_title.clone(),
-                BootWindowHandles {
-                    gpu,
-                    keyboard,
-                    tablet,
-                    width,
-                    height,
-                },
-            ))
-        } else {
-            None
-        };
-        (win, shot_gpu)
-    } else {
-        (None, None)
-    };
+    let BootDisplay {
+        window,
+        screenshot_gpu,
+    } = attach_display(&mut machine, &b)?;
 
     if let Some(path) = &b.native.load {
         super::snapshot::restore(&mut machine, path).map_err(map_vmm_err)?;

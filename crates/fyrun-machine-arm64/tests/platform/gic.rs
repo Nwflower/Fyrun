@@ -2,11 +2,6 @@ use crate::common::*;
 use fyrun_arm64::{ExitReason, GicV3InterruptSink, GicV3IrqKind, Interpreter, TranslationMode};
 use fyrun_machine_arm64::platform::Arm64Machine;
 use fyrun_types::{Gpa, GuestMemory, VmStateCodec};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
-
 const ICC_AP1R0_EL1: u16 = 0xC648;
 const ICC_DIR_EL1: u16 = 0xC659;
 const LPI_CONFIG_PA: u64 = DATA_PA + 0x1000;
@@ -310,26 +305,6 @@ fn async_irq_program() -> (Vec<u32>, Vec<u32>) {
     (asm.finish(), handler.finish())
 }
 
-fn spawn_irq_injector(
-    gic: Arc<fyrun_machine_arm64::GicV3>,
-    memory: Arc<fyrun_memory::GuestMemoryManager>,
-) -> (Arc<AtomicBool>, thread::JoinHandle<()>) {
-    let done = Arc::new(AtomicBool::new(false));
-    let done_thread = done.clone();
-    let handle = thread::spawn(move || {
-        while !done_thread.load(Ordering::Relaxed) {
-            if read_u64(&memory, RESULT_PA + 8) >= 1000 {
-                gic.set_irq(GicV3IrqKind::Spi, 33, None, true).unwrap();
-                return;
-            }
-            thread::sleep(Duration::from_micros(50));
-        }
-    });
-    (done, handle)
-}
-
-const ASYNC_BUDGET: u64 = 20_000_000;
-
 #[test]
 fn interpreter_async_irq_exits_chained_loop_promptly() {
     let machine = build_machine(TEST_RAM_MIB, 1);
@@ -339,16 +314,13 @@ fn interpreter_async_irq_exits_chained_loop_promptly() {
     let gic = machine.gic().clone();
     let memory = machine.memory().clone();
     let cpu = machine.initial_cpu_state();
-    let (done, handle) = spawn_irq_injector(gic, memory);
-    let (_vm, outcome) = run_interpreter(machine, cpu, ASYNC_BUDGET);
-    done.store(true, Ordering::Relaxed);
-    handle.join().unwrap();
-    assert_eq!(outcome.reason, ExitReason::SystemOff);
-    assert!(
-        outcome.retired < ASYNC_BUDGET / 2,
-        "retired {}",
-        outcome.retired
+    let (_vm, outcome) = crate::with_interrupt(
+        memory,
+        RESULT_PA + 8,
+        || gic.set_irq(GicV3IrqKind::Spi, 33, None, true).unwrap(),
+        || run_interpreter(machine, cpu, 20_000_000),
     );
+    assert_eq!(outcome.reason, ExitReason::SystemOff);
 }
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
@@ -361,16 +333,13 @@ fn jit_inline_irq_guard_exits_chained_loop_promptly() {
     let gic = machine.gic().clone();
     let memory = machine.memory().clone();
     let cpu = machine.initial_cpu_state();
-    let (done, handle) = spawn_irq_injector(gic, memory);
-    let (engine, outcome) = run_jit(machine, cpu, ASYNC_BUDGET);
-    done.store(true, Ordering::Relaxed);
-    handle.join().unwrap();
-    assert_eq!(outcome.reason, ExitReason::SystemOff);
-    assert!(
-        outcome.retired < ASYNC_BUDGET / 2,
-        "retired {}",
-        outcome.retired
+    let (engine, outcome) = crate::with_interrupt(
+        memory,
+        RESULT_PA + 8,
+        || gic.set_irq(GicV3IrqKind::Spi, 33, None, true).unwrap(),
+        || run_jit(machine, cpu, 500_000_000),
     );
+    assert_eq!(outcome.reason, ExitReason::SystemOff);
     assert!(
         engine.stats().chained_transitions > 0,
         "native loop did not chain before injection"

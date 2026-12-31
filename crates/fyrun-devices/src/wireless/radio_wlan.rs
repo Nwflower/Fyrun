@@ -1,11 +1,9 @@
 //! RWLN station and AWDL adapters. No guest keys or borrowed DMA spans are retained.
-// The guest protocol follows this workspace's Q35 adapter. Both machine
-// layers terminate the same hub messages, without a dependency on Q35.
 use super::{
-    Result, device,
-    state::{Adapter, Image, Reader, ensure, queue},
+    Result,
+    adapter::{Adapter, Image, Reader, device, ensure, queue},
 };
-use fyrun_devices::{
+use crate::{
     virtio::{
         NetBackend,
         SendOutcome::{self, Sent, WouldBlock},
@@ -16,18 +14,18 @@ use fyrun_devices::{
         station::{self, Event as S, Request as SR},
     },
 };
-use fyrun_host::wireless::{
-    Address, Announcement, Queue, RSSI, Reception, Transmission as Tx, WirelessBusPeer,
+use fyrun_types::wireless::{
+    Address, Announcement, Queue, RSSI, RadioPeer, Reception, StationNetwork, Transmission as Tx,
 };
 use std::{collections::VecDeque, sync::Arc};
 
-pub(super) type HostWlanAdapter = Adapter<Wlan>;
+pub type HostWlanAdapter<P> = Adapter<Wlan, P>;
 const LIMIT: usize = 64;
 const SSID: &[u8] = b"Reims";
 const HE: [u8; 21] = [0; 21];
 const BSSID: Address = [2, 0, 0, 0, 0, 1];
 
-pub(super) struct Wlan {
+pub struct Wlan {
     mac: Address,
     driver: u32,
     link: bool,
@@ -80,7 +78,7 @@ impl Wlan {
             vec![Tx::Subscribe(false)]
         }
     }
-    fn management(&self, p: &WirelessBusPeer) -> Result<Option<(u32, A)>> {
+    fn management(&self, p: &impl RadioPeer) -> Result<Option<(u32, A)>> {
         let event = match p.try_recv(Queue::Management)? {
             None => return Ok(None),
             Some(Reception::Peer(peer)) => A::Clock {
@@ -106,7 +104,7 @@ impl Wlan {
         };
         Ok(Some((0, event)))
     }
-    fn frame(p: &WirelessBusPeer) -> Result<Option<Vec<u8>>> {
+    fn frame(p: &impl RadioPeer) -> Result<Option<Vec<u8>>> {
         match p.try_recv(Queue::Data)? {
             Some(Reception::Data(frame)) => Ok(Some(frame)),
             None => Ok(None),
@@ -116,10 +114,10 @@ impl Wlan {
 }
 impl Image for Wlan {
     const MAGIC: [u8; 4] = *b"HWL1";
-    fn ready(&self, p: &WirelessBusPeer) -> Result<()> {
-        p.stats().map(drop)
+    fn ready(&self, p: &impl RadioPeer) -> Result<()> {
+        p.connected_acl().map(drop)
     }
-    fn capture(&mut self, p: &WirelessBusPeer) -> Result<()> {
+    fn capture(&mut self, p: &impl RadioPeer) -> Result<()> {
         while self.awdl.len() < LIMIT
             && let Some(frame) = Self::frame(p)?
         {
@@ -172,31 +170,52 @@ impl Image for Wlan {
         s.awdl = r.queue(LIMIT, l2)?;
         Ok(s)
     }
-    fn publish(&self) -> Result<Vec<Tx>> {
+    fn publish(&self, net: Option<&dyn StationNetwork>) -> Result<Vec<Tx>> {
+        if let Some(net) = net {
+            net.set_mac(self.mac)?;
+        }
         Ok(self.subscription())
     }
 }
-impl HostWlanAdapter {
-    pub fn new(peer: Arc<WirelessBusPeer>) -> Result<Self> {
+impl<P: RadioPeer> HostWlanAdapter<P> {
+    pub fn new(peer: Arc<P>, net: Option<P::Station>) -> Result<Self> {
         let id = peer.address();
         ensure(unicast(id))?;
-        Ok(Self::create(peer, Wlan::new(id)))
+        if let Some(net) = &net {
+            net.set_mac(id)?;
+        }
+        let host = net.is_some();
+        Ok(Self::create(id, Some(peer), net, host, Wlan::new(id)))
     }
-    fn address(s: &mut Wlan, mac: Address) -> Result<()> {
+    /// Detached validation only. Never performs live radio I/O.
+    pub fn detached(id: Address, host: bool) -> Self {
+        Self::create(id, None, None, host, Wlan::new(id))
+    }
+    fn address(&self, s: &mut Wlan, mac: Address) -> Result<()> {
         ensure(unicast(mac))?;
+        if let Some(net) = &self.net {
+            net.set_mac(mac)?;
+        }
         s.mac = mac;
         Ok(())
     }
 }
-impl NetBackend for HostWlanAdapter {
+impl<P: RadioPeer> NetBackend for HostWlanAdapter<P> {
     fn link_up(&self) -> Result<bool> {
-        self.with(|s| Ok(s.link))
+        self.with(|s| Ok(s.link && self.net.as_ref().is_none_or(StationNetwork::link_up)))
     }
     fn set_mac(&self, mac: Address) -> Result<()> {
-        self.with(|s| Self::address(s, mac))
+        self.with(|s| self.address(s, mac))
     }
     fn send(&self, frame: &[u8]) -> Result<SendOutcome> {
         self.with(|s| {
+            if let Some(net) = &self.net {
+                return Ok(if net.try_send_frame(frame)? {
+                    Sent
+                } else {
+                    WouldBlock
+                });
+            }
             if s.wifi.len() >= LIMIT {
                 return Ok(WouldBlock);
             }
@@ -205,10 +224,16 @@ impl NetBackend for HostWlanAdapter {
         })
     }
     fn receive(&self) -> Result<Option<Vec<u8>>> {
-        self.with(|s| Ok(s.wifi.pop_front()))
+        self.with(|s| {
+            if let Some(net) = &self.net {
+                net.receive_frame()
+            } else {
+                Ok(s.wifi.pop_front())
+            }
+        })
     }
 }
-impl WlanBackend for HostWlanAdapter {
+impl<P: RadioPeer> WlanBackend for HostWlanAdapter<P> {
     fn awdl_capabilities(&self) -> Option<AwdlCapabilities> {
         Some(AwdlCapabilities {
             channels: 7,
@@ -217,9 +242,9 @@ impl WlanBackend for HostWlanAdapter {
     }
     fn awdl_he_capabilities(&self) -> Option<awdl::HeCapabilities<'_>> {
         match awdl::HeCapabilities::from_body(&HE) {
-            Ok(capabilities) => Some(capabilities),
+            Ok(caps) => Some(caps),
             Err(e) => {
-                eprintln!("invalid ARM64 AWDL HE capabilities: {e}");
+                eprintln!("invalid AWDL HE capabilities: {e}");
                 None
             }
         }
@@ -228,7 +253,7 @@ impl WlanBackend for HostWlanAdapter {
         self.with(|s| {
             if side == Side::Awdl {
                 ensure(
-                    self.peer
+                    self.bus()?
                         .try_batch(vec![Tx::Subscribe(true), Tx::Announce(s.ad.clone())])?,
                 )?;
                 s.power = true;
@@ -238,9 +263,13 @@ impl WlanBackend for HostWlanAdapter {
         })
     }
     fn stop(&self, side: Side) -> Result<()> {
+        // A frozen preflight controller drops its private pins without live I/O.
+        if self.peer.is_none() {
+            return Ok(());
+        }
         self.with(|s| {
             if side == Side::Awdl {
-                ensure(self.peer.try_send(Tx::Subscribe(false))?)?;
+                ensure(self.bus()?.try_send(Tx::Subscribe(false))?)?;
                 s.power = false;
                 s.awdl.clear();
                 s.management.clear();
@@ -255,13 +284,16 @@ impl WlanBackend for HostWlanAdapter {
     }
     fn reset(&self) -> Result<()> {
         self.with(|s| {
-            ensure(self.peer.try_send(Tx::Subscribe(false))?)?;
-            Self::address(s, self.id)?;
+            ensure(self.bus()?.try_send(Tx::Subscribe(false))?)?;
+            self.address(s, self.id)?;
             *s = Wlan::new(self.id);
             Ok(())
         })
     }
     fn link(&self, up: bool) -> Result<()> {
+        if self.peer.is_none() && !up {
+            return Ok(());
+        }
         self.with(|s| {
             s.link = up;
             Ok(())
@@ -327,7 +359,7 @@ impl WlanBackend for HostWlanAdapter {
                 SR::Leave | SR::Power(0) => S::LinkDown(0),
                 SR::Power(_) => S::Ready,
                 SR::Address(mac) => {
-                    Self::address(s, mac)?;
+                    self.address(s, mac)?;
                     S::Ready
                 }
             };
@@ -394,7 +426,7 @@ impl WlanBackend for HostWlanAdapter {
                 }
                 _ => A::Sent(1),
             };
-            if !tx.is_empty() && !self.peer.try_batch(tx)? {
+            if !tx.is_empty() && !self.bus()?.try_batch(tx)? {
                 return Ok(WouldBlock);
             }
             s.ad = ad;
@@ -408,7 +440,7 @@ impl WlanBackend for HostWlanAdapter {
             if let Some(event) = s.management.pop_front() {
                 Ok(Some(event))
             } else if s.power {
-                s.management(&self.peer)
+                s.management(self.bus()?)
             } else {
                 Ok(None)
             }
@@ -416,7 +448,7 @@ impl WlanBackend for HostWlanAdapter {
     }
     fn awdl_send(&self, frame: &[u8]) -> Result<SendOutcome> {
         self.with(|s| {
-            Ok(if s.power && self.peer.try_send(Tx::Data(l2(frame)?))? {
+            Ok(if s.power && self.bus()?.try_send(Tx::Data(l2(frame)?))? {
                 Sent
             } else {
                 WouldBlock
@@ -430,7 +462,7 @@ impl WlanBackend for HostWlanAdapter {
             } else if let Some(frame) = s.awdl.pop_front() {
                 Ok(Some(frame))
             } else {
-                Wlan::frame(&self.peer)
+                Wlan::frame(self.bus()?)
             }
         })
     }

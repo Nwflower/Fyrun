@@ -219,6 +219,7 @@ fn r2_06_system_reset_and_machine_reset_clear_exclusive() {
         write_words(machine.memory(), ENTRY_PA, &asm.finish());
         let plat = machine.vcpu_platform(0).unwrap();
         let out = match kind {
+            SmpEngineKind::Whp => unreachable!("software engine differential"),
             SmpEngineKind::Interpreter => {
                 let mut vm =
                     Interpreter::new(default_macos_config(), TranslationMode::SoftTlb, plat, 0)

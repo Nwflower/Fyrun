@@ -28,6 +28,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: python -B -m unittest discover -s tools/checks/tests -p "test_*.py" -v
       - run: python -B -m unittest discover -s tools/bench/tests -p "test_*.py" -v
+      - run: python -B -m unittest discover -s tools/bench/suite -p "test_protocol.py" -v
       - run: python -B -m unittest discover -s tools/release/tests -p "test_*.py" -v
 
   build-and-test:
@@ -46,7 +47,57 @@ jobs:
           python-version: "3.13"
       - run: rustup component add clippy
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace
+      # Hosted VMs do not guarantee nested virtualization. Keep building all
+      # targets and keep the local verify.py hardware gate unfiltered.
+      # A basic WHP probe can work even when the runner denies the extended
+      # VM exits used by the machine. Only classify this specific setup error.
+      - name: Check the Windows machine partition profile
+        id: whp
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/whp-setup.log"
+          if cargo test --locked -p fyrun --test cli_x86 -- x86::boot::boot_timeout_exits_three --exact >"$log" 2>&1; then
+            cat "$log"
+          else
+            cat "$log"
+            grep -Fq 'WHvSetupPartition failed: HRESULT=0xc0350006' "$log" || exit 1
+            echo "::notice::Extended WHP partition denied. Running portable tests and the basic WHP probe."
+            echo "denied=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test Windows workspace
+        if: runner.os == 'Windows' && steps.whp.outputs.denied != 'true'
+        run: cargo test --locked --workspace
+      - name: Test Windows workspace without extended WHP partitions
+        if: runner.os == 'Windows' && steps.whp.outputs.denied == 'true'
+        run: >-
+          cargo test --locked --workspace --
+          --skip whp_core::cpuid_x2apic:: --skip whp_core::hardening::
+          --skip whp_interrupts:: --skip whp_state:: --skip whp_vcpu::
+          --skip exits::exit_state_tests::
+          --skip window::tests::failed_kick_ends_the_run_with_its_error
+          --skip window::tests::timer_stops_when_run_returns_or_unwinds
+          --skip whp_live:: --skip whp_smp::
+          --skip q35_macos::opencore::whp_guest_reads_apple_leaves
+          --skip x86::boot::boot_control_stdio_ready_forwards_rpc_and_shutdown
+          --skip x86::boot::boot_serial_log_appends_and_suppresses_stdout
+          --skip x86::boot::boot_timeout_exits_three
+          --skip x86::macos_native::whp:: --skip x86::q35::whp::
+          --skip x86::virtio_devices::q35_wired_radio_and_usb_reach_reset_vector
+          --skip arm64::hw_mmu_probe::hw_mmu_monitor_zero_vmexit_pf_refill
+      - name: Test Linux workspace and report KVM availability
+        if: runner.os == 'Linux'
+        run: |
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            cargo test --locked --workspace
+          else
+            echo "::notice::No accessible /dev/kvm. Building live tests and running offline tests only."
+            cargo test --locked --workspace --exclude fyrun-hypervisor-kvm
+            cargo test --locked -p fyrun-hypervisor-kvm --no-run
+            cargo test --locked -p fyrun-hypervisor-kvm --lib --test kvm_lifecycle -- \
+              --skip cancel::tests::teardown_waits_for_tgkill_and_late_cancel_sends_nothing \
+              --skip live_pflash_and_surviving_vcpu
+          fi
       - name: Test control sessions without host transport
         run: cargo test --locked -p fyrun-control --no-default-features
       - name: Check diagnostic ordering with JIT statistics

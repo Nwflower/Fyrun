@@ -4,6 +4,7 @@
 #[allow(unsafe_code)] // Native span and callback contracts.
 mod backend;
 mod bars;
+mod config;
 mod doorbell;
 mod edid;
 #[allow(unsafe_code)] // Pinned backing and HV map calls.
@@ -23,6 +24,7 @@ mod vmstate;
 
 use ReimsGpuBarLayout as Layout;
 pub use backend::*;
+pub use config::{DoorbellOptions, GpaRange, ReimsGpuOptions, ReimsGpuResources};
 pub use edid::generate_edid;
 use fyrun_core::bus::DeviceBus;
 use fyrun_hypervisor::HypervisorVm;
@@ -48,26 +50,6 @@ fn error(reason: impl ToString) -> VmmError {
 }
 fn lock<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, VmmError> {
     m.lock().map_err(|_| error("GPU lock poisoned"))
-}
-
-/// The machine owns the control notifier for the lifetime of this transport.
-/// On unique-match hosts opt in only if all partition devices coordinate match keys.
-#[derive(Default)]
-pub struct DoorbellOptions {
-    pub control: Option<NotifierHandle>,
-    pub allow_unique_match_control: bool,
-}
-
-/// Half-open guest physical address interval, in bytes.
-pub type GpaRange = std::ops::Range<u64>;
-
-#[derive(Default)]
-pub struct ReimsGpuOptions {
-    pub timeline: bool,
-    /// Immutable PCI expansion ROM, between 1 byte and 16 MiB.
-    pub option_rom: Option<Vec<u8>>,
-    /// Optional high PCI window. Also enables wide BAR4 when BAR5 is free.
-    pub mmio64: Option<GpaRange>,
 }
 
 /// Owner of one PCI function. Bus handlers hold weak references. Lifecycle operations
@@ -151,7 +133,17 @@ impl ReimsGpu {
         bells: DoorbellOptions,
         factory: BackendFactory,
     ) -> Result<Arc<Self>, VmmError> {
-        Self::new_with_timeline(id, config, bus, mem, hv, irq, bells, factory, false)
+        Self::new_with_options(
+            id,
+            config,
+            bus,
+            mem,
+            hv,
+            irq,
+            bells,
+            factory,
+            ReimsGpuOptions::default(),
+        )
     }
 
     /// Opt in at construction so the VMState version is stable for the
@@ -196,6 +188,36 @@ impl ReimsGpu {
         factory: BackendFactory,
         options: ReimsGpuOptions,
     ) -> Result<Arc<Self>, VmmError> {
+        Self::create(
+            id,
+            config,
+            ReimsGpuResources {
+                bus,
+                mem,
+                hv,
+                irq,
+                bells,
+                factory,
+            },
+            options,
+        )
+    }
+
+    /// Fix device options, including the VMState version, before binding the backend.
+    pub fn create(
+        id: String,
+        config: ReimsGpuConfig,
+        resources: ReimsGpuResources,
+        options: ReimsGpuOptions,
+    ) -> Result<Arc<Self>, VmmError> {
+        let ReimsGpuResources {
+            bus,
+            mem,
+            hv,
+            irq,
+            bells,
+            factory,
+        } = resources;
         config.validate()?;
         let ReimsGpuOptions {
             timeline,

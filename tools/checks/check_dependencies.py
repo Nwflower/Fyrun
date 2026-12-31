@@ -40,7 +40,7 @@ ALLOWLIST = {
     "fyrun-machine-x86": BOARDS | BACKENDS,
     "fyrun-arm64": {"fyrun-types", "fyrun-memory"},
     "fyrun-jit": {"fyrun-types", "fyrun-host", "fyrun-arm64"},
-    "fyrun-machine-arm64": BOARDS | CPU,
+    "fyrun-machine-arm64": BOARDS | CPU | {"fyrun-hypervisor-whp"},
     "fyrun-testkit": (BOARDS - {"fyrun-gpu-native", "fyrun-gpu-reims"}) | MACHINES | CPU | BACKENDS,
     "fyrun": {
         "fyrun-types", "fyrun-control", "fyrun-host", "fyrun-storage", "fyrun-devices",
@@ -53,6 +53,7 @@ DEV_ALLOWLIST = {
     "fyrun-arm64": {"fyrun-jit", "fyrun-machine-arm64", "fyrun-hypervisor", "fyrun-testkit"},
     "fyrun-jit": {"fyrun-memory", "fyrun-machine-arm64", "fyrun-hypervisor", "fyrun-testkit"},
     "fyrun-machine-arm64": {"fyrun-testkit"},
+    "fyrun-machine-x86": {"fyrun-testkit"},
 }
 FORBIDDEN_PATHS = {
     "fyrun": {"fyrun-testkit"},

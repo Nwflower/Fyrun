@@ -27,6 +27,7 @@ STEP_TIMEOUT_S = 600.0
 PYTHON_SUITES = (
     ("tools/checks/tests", "test_*.py"),
     ("tools/bench/tests", "test_*.py"),
+    ("tools/bench/suite", "test_protocol.py"),
     ("tools/release/tests", "test_*.py"),
 )
 

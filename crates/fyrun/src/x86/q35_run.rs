@@ -128,11 +128,11 @@ fn attach(m: &mut Machine, a: &Args<'_>, library: Option<Arc<HostLibrary>>) -> R
         (PciSlot::NvmeOpenCore, &a.opencore),
     ] {
         if let Some(d) = disk {
-            m.attach_nvme(slot, d.open(&a.wave)?, slot_gsi(slot, 0)?)?;
+            m.attach_nvme(slot, d.open(&a.devices)?, slot_gsi(slot, 0)?)?;
         }
     }
     if let Some(d) = &a.blk {
-        m.attach_virtio_blk(d.open(&a.wave)?, *b"FyRun-disk-000000001")?;
+        m.attach_virtio_blk(d.open(&a.devices)?, *b"FyRun-disk-000000001")?;
     }
     if a.xhci {
         m.attach_xhci()?;
@@ -256,7 +256,8 @@ fn prepare<'a>(
     a: &Args<'a>,
 ) -> Result<(Serial<'a>, Option<(String, BootWindowHandles)>)> {
     let (width, height) = a.display.unwrap_or((1280, 720));
-    let virtio = a.gpu.or(a.wave.gpu).is_none() && (a.display.is_some() || a.screenshot.is_some());
+    let virtio =
+        a.gpu.or(a.devices.gpu).is_none() && (a.display.is_some() || a.screenshot.is_some());
     let window = if a.native.requested() {
         let handles = BootWindowHandles {
             gpu: m.attach_virtio_gpu(fyrun_devices::virtio::GpuDisplayConfig {
@@ -386,11 +387,11 @@ fn start(
     for (left, right) in a.disk_pairs() {
         crate::shared::device_resources::ensure_distinct_disks(Some(left), Some(right))?;
     }
-    let devices = super::devices::open(&a.wave)?;
+    let devices = super::devices::open(&a.devices)?;
     let forwards = super::devices::forwards(&devices);
     let mut m = machine(a)?;
     attach(&mut m, a, lib)?;
-    if let Err(e) = super::devices::attach(devices, &mut m, &a.wave) {
+    if let Err(e) = super::devices::attach(devices, &mut m, &a.devices) {
         return combine(Err(e), close(m, quiesced));
     }
     execute(m, a, forwards, quiesced)
@@ -402,7 +403,7 @@ pub fn run(mut a: Args<'_>) -> std::result::Result<ExitCode, AppError> {
     } else {
         "--reims-gpu-lib"
     };
-    crate::shared::native_gpu::launch(a.gpu.or(a.wave.gpu), flag, |lib, quiesced| {
+    crate::shared::native_gpu::launch(a.gpu.or(a.devices.gpu), flag, |lib, quiesced| {
         start(&mut a, lib, quiesced)
     })
     .map(ExitCode::from)

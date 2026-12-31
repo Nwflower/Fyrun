@@ -1,13 +1,10 @@
 //! Optional Q35 radio pair. Only the wake worker may turn IPC readiness into DMA.
-mod bt;
-mod state;
-mod wlan;
 
 use crate::{
     Machine, Result, device, invalid, lock, pci::endpoint_state::Model, vcpu_loop::Control,
     vmstate::state as vm_state,
 };
-pub use bt::HostBtAdapter;
+pub type HostBtAdapter = fyrun_devices::wireless::HostBtAdapter<WirelessBusPeer>;
 use fyrun_devices::{
     PciSlot,
     usb::XhciController,
@@ -30,7 +27,7 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-pub use wlan::HostWlanAdapter;
+pub type HostWlanAdapter = fyrun_devices::wireless::HostWlanAdapter<WirelessBusPeer>;
 
 pub const BT_PORT: u8 = 10;
 

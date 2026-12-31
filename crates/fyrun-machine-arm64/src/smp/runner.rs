@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const WAIT_SLICE: Duration = Duration::from_millis(2);
-const DEFAULT_SLICE_BUDGET: u64 = 262_144;
+pub const DEFAULT_SLICE_BUDGET: u64 = 262_144;
 
 pub(super) struct SmpSync<'a> {
     pub(super) first_dispatch: Option<&'a super::startup::FirstSlice>,
@@ -37,6 +37,22 @@ pub struct Arm64SmpRunner<'a> {
 }
 
 impl SmpEngineKind {
+    pub fn validate(self, machine: &Arm64Machine) -> Result<(), VmmError> {
+        if self == Self::Whp {
+            if machine.config().vcpu_count != 1
+                || machine.config().profile != crate::platform::Arm64MachineProfile::LinuxVirt
+            {
+                return Err(VmmError::Unsupported(
+                    "ARM64 WHP requires linux-virt with one vCPU",
+                ));
+            }
+            if !cfg!(all(windows, target_arch = "x86_64")) {
+                return Err(VmmError::Unsupported("ARM64 WHP requires Windows x86-64"));
+            }
+        }
+        Ok(())
+    }
+
     /// Preserve the AVX2-host fallback. VcpuExec also caps native engines
     /// on hosts where AVX2 is absent but SSSE3 or SSE4 may be present.
     pub fn for_machine(self, machine: &Arm64Machine) -> Self {
@@ -294,6 +310,7 @@ impl<'a> Arm64SmpRunner<'a> {
             stop_guard.disarm();
             let (exec_stats, jit_stats, _) = exec.stats();
             return Ok(VcpuExit {
+                whp: exec.whp_stats(),
                 exec_stats,
                 jit_stats,
                 exit_profile: exec.exit_profile(),
@@ -358,6 +375,7 @@ impl<'a> Arm64SmpRunner<'a> {
         stop_guard.disarm();
         let (exec_stats, jit_stats, _) = exec.stats();
         Ok(VcpuExit {
+            whp: exec.whp_stats(),
             exec_stats,
             jit_stats,
             exit_profile: exec.exit_profile(),
@@ -412,6 +430,7 @@ impl<'a> Arm64SmpRunner<'a> {
         per_vcpu_budget: u64,
         #[cfg(test)] fault: Option<SpawnFault>,
     ) -> Result<SmpRunOutcome, VmmError> {
+        self.kind.validate(self.machine)?;
         if self.kind.for_machine(self.machine) != self.kind {
             return Err(VmmError::InvalidConfig(
                 "ARM64 JIT unavailable with SSE2 profile on AVX2 host; select interpreter explicitly".into(),
@@ -532,7 +551,14 @@ impl<'a> Arm64SmpRunner<'a> {
                 std::panic::resume_unwind(payload);
             }
         };
-        Ok(SmpRunOutcome::from_workers(outcomes))
+        let outcome = SmpRunOutcome::from_workers(outcomes);
+        if self.kind == SmpEngineKind::Whp && outcome.jit_stats.native_retired == 0 {
+            return Err(VmmError::Device(format!(
+                "no ARM64 instructions retired in WHP, slow_steps={}",
+                outcome.jit_stats.slow_steps
+            )));
+        }
+        Ok(outcome)
     }
 
     /// Runs all configured vCPUs concurrently with RAII stop-and-join teardown.

@@ -1,6 +1,7 @@
 """Exercise static quality gates with real Git snapshots."""
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -91,6 +92,19 @@ class Governance(TempRepoTestCase):
         self.assertIn("src/main.rs:1", check_stubs.violations(self.root)[0])
         self.write("src/main.rs", "#[cfg(test)]\nmod tests { fn test() { value.unwrap(); } }\n")
         self.assertFalse(list(check_errors.check(ws)))
+
+    def test_runtime_paths_are_independent_of_the_build_tree(self):
+        runtime = "crates/fyrun-core/src/restore.rs"
+        path = 'const ROOT: &str = env!("CARGO_MANIFEST_DIR");'
+        self.write(runtime, f"// {path}\n#[cfg(test)]\nmod tests {{ {path} }}\n")
+        self.write("crates/fyrun-testkit/src/files.rs", path)
+        self.write("crates/fyrun-core/build.rs", path)
+        self.assertFalse(list(check_errors.check(Workspace(self.root))))
+        for macro in ("env!", "option_env!"):
+            self.write(runtime, path.replace("env!", macro))
+            issues = list(check_errors.check(Workspace(self.root)))
+            self.assertEqual(len(issues), 1)
+            self.assertIn(f"{runtime}:1: runtime paths", issues[0])
 
     def test_cli_architecture_isolation(self):
         cli = "crates/fyrun/src"
@@ -392,6 +406,7 @@ class Governance(TempRepoTestCase):
         self.assertEqual(verify.PYTHON_SUITES, (
             ("tools/checks/tests", "test_*.py"),
             ("tools/bench/tests", "test_*.py"),
+            ("tools/bench/suite", "test_protocol.py"),
             ("tools/release/tests", "test_*.py"),
         ))
         with patch.object(run_static_gates, "main", return_value=0), redirect_stdout(io.StringIO()):
@@ -410,6 +425,19 @@ class Governance(TempRepoTestCase):
             self.assertIn("PE/MZ", issues[0])
 
     def test_cleanup_is_opt_in_and_protects_references_worktrees_and_keys(self):
+        if sys.platform == "linux":
+            # Other same-UID processes on a shared runner may have unreadable
+            # fd tables. Keep real file descriptors, but limit this fixture
+            # to the process that opens and closes the candidate below.
+            proc = Path("/proc")
+            iterdir = Path.iterdir
+
+            def fixture_entries(path):
+                if path == proc:
+                    return iter([proc / str(os.getpid())])
+                return iterdir(path)
+
+            self.patch(Path, "iterdir", fixture_entries)
         candidate = self.write(".debug/tmp/old.log", "scratch")
         others = [
             self.write(".debug/tmp/referenced.log", "evidence"),
@@ -423,6 +451,7 @@ class Governance(TempRepoTestCase):
         self.assertIn("referenced.log", clean_debug.references(self.root))
         with candidate.open("rb"):
             self.assertTrue(clean_debug.in_use(candidate))
+        self.assertFalse(clean_debug.in_use(candidate))
         refs = "referenced.log active.tmp"
         future = time.time() + clean_debug.AGE_SECONDS + 60
         with patch.object(clean_debug, "references", return_value=refs), redirect_stdout(io.StringIO()):
@@ -435,6 +464,20 @@ class Governance(TempRepoTestCase):
                 clean_debug.inventory(self.root, apply=True)
         self.assertFalse(candidate.exists())
         self.assertTrue(all(path.exists() for path in others))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux procfs")
+    def test_cleanup_keeps_files_when_process_descriptors_are_inaccessible(self):
+        candidate = self.write(".debug/tmp/old.log", "scratch")
+        process = Path("/proc") / str(os.getpid())
+
+        def denied_entries(path):
+            if path == Path("/proc"):
+                return iter([process])
+            self.assertEqual(path, process / "fd")
+            raise PermissionError("cannot inspect file descriptors")
+
+        with patch.object(Path, "iterdir", denied_entries):
+            self.assertTrue(clean_debug.in_use(candidate))
 
 
 if __name__ == "__main__":

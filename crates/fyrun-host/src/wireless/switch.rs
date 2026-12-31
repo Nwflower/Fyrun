@@ -102,7 +102,7 @@ impl Switch {
             if src == id {
                 r.advertising = Some((ad.clone(), next));
             } else if r.scan && !(repeat && r.filter) {
-                r.enqueue(ad.report());
+                r.enqueue(report(&ad));
             }
         }
     }
@@ -123,7 +123,7 @@ impl Switch {
                         .radios
                         .iter()
                         .filter(|(id, _)| **id != src)
-                        .filter_map(|(_, r)| r.advertising.as_ref().map(|(a, _)| a.report()))
+                        .filter_map(|(_, r)| r.advertising.as_ref().map(|(a, _)| report(a)))
                         .collect::<Vec<_>>();
                     if let Some(r) = self.radios.get_mut(&src) {
                         for p in reports {
@@ -236,4 +236,22 @@ impl Switch {
             connected: !r.links.is_empty(),
         }
     }
+}
+
+fn report(ad: &Advertising) -> Reception {
+    let n = ad.data.len() as u8;
+    let mut bytes = vec![
+        4,
+        0x3e,
+        12 + n,
+        2,
+        1,
+        if ad.kind == 4 { 1 } else { ad.kind },
+        ad.random as u8,
+    ];
+    bytes.extend(ad.address);
+    bytes.push(n);
+    bytes.extend(&ad.data);
+    bytes.push(super::RSSI as u8);
+    Reception::H4(bytes)
 }

@@ -6,12 +6,11 @@ use super::telemetry;
 use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
 use crate::shared::device_resources::ensure_distinct_disks;
 use fyrun_machine_arm64::platform::{
-    Arm64MachineBackends,
     boot_video::capture_boot_video_ppm,
     session::{LaunchOptions, RunOptions, RunningSession, ServiceExit, WindowOptions},
 };
 use fyrun_machine_arm64::{CpuState, ExitReason, SmpEngineKind, SmpRunOutcome};
-use fyrun_types::{BlockBackend, Gpa, GuestMemory, VmmError};
+use fyrun_types::{Gpa, GuestMemory, VmmError};
 use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
@@ -32,6 +31,7 @@ pub(super) fn err(msg: impl ToString) -> VmmError {
 fn engine_name(kind: SmpEngineKind) -> &'static str {
     match kind {
         SmpEngineKind::Interpreter => "interp",
+        SmpEngineKind::Whp => "whp",
         #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
         SmpEngineKind::Jit => "jit",
     }
@@ -209,11 +209,7 @@ fn report_diagnostics(outcome: &SmpRunOutcome, cause: u8) {
     }
 }
 
-fn execute(
-    mut a: Arm64Args<'_>,
-    plan: super::args::Placement,
-    library: Option<Arc<fyrun_host::HostLibrary>>,
-) -> Result<u8> {
+fn validate_outputs_and_disks(a: &Arm64Args<'_>) -> Result<()> {
     for (lbl, p) in [
         ("boot framebuffer", a.boot.ppm),
         ("snapshot", a.save_state),
@@ -227,42 +223,78 @@ fn execute(
     }
     ensure_distinct_disks(a.nvme.as_ref(), a.virtio_blk.as_ref())?;
     ensure_distinct_disks(a.boot.aux.as_ref(), a.nvme.as_ref())?;
-    ensure_distinct_disks(a.boot.aux.as_ref(), a.virtio_blk.as_ref())?;
-    let devices = crate::shared::device_resources::Devices::open(&a.wave, None)?;
-    let mut writable_disks: Vec<Arc<dyn BlockBackend>> = Vec::new();
-    let mut open_disk = |d: &crate::shared::device_options::Disk<'_>| -> Result<_> {
-        let backend = d.open(&a.wave)?;
-        if !d.ro {
-            writable_disks.push(Arc::clone(&backend));
+    ensure_distinct_disks(a.boot.aux.as_ref(), a.virtio_blk.as_ref())
+}
+
+fn select_engine(
+    a: &mut Arm64Args<'_>,
+    machine: &fyrun_machine_arm64::Arm64Machine,
+) -> Result<&'static str> {
+    let effective = a.engine.for_machine(machine);
+    let requested = if a.engine_explicit {
+        engine_name(a.engine)
+    } else {
+        "auto"
+    };
+    if effective != a.engine {
+        if a.engine_explicit {
+            return Err(VmmError::InvalidConfig(format!(
+                "ARM64 requested_engine={requested} actual_engine=none: SSE2 profile on AVX2 host requires --engine interp"
+            )));
         }
-        Ok(backend)
-    };
-    let initrd_range = plan.chosen.initrd_range;
-    let nvme_disk = a.nvme.as_ref().map(&mut open_disk).transpose()?;
-    let virtio_blk_disk = a.virtio_blk.as_ref().map(&mut open_disk).transpose()?;
-    let vmapple_aux_disk = a.boot.aux.as_ref().map(open_disk).transpose()?;
-    let mut backends = Arm64MachineBackends {
-        vmapple_firmware: a.firmware.take(),
-        plugin: a.plugin.take().map(|spec| spec.launch()).transpose()?,
-        nvme_disk,
-        virtio_blk_disk,
-        vmapple_aux_disk,
-        vmapple_ecid: a.boot.ecid.unwrap_or(u64::from(a.xnu)),
-        chosen: plan.chosen,
-        tuning_profile: a.profile.take(),
-        virtio_gpu_display: a.display,
-        ..Default::default()
-    };
-    super::devices::attach(devices, &mut backends, &a.wave)?;
-    if let Some(lib) = library {
-        let opts = fyrun_machine_arm64::platform::NativeArm64GpuOptions {
-            connected_displays: 0,
-            loads_snapshot: a.load_state.is_some(),
-        };
-        // SAFETY: --reims-gpu-lib explicitly trusts the pinned native ABI. The
-        // launcher pins the module through machine destruction and quiescence.
-        backends = unsafe { backends.with_native_gpu_library(lib, opts) }?;
+        eprintln!("[fyrun] ARM64 automatic selection: SSE2 profile on AVX2 host requires interp");
+        a.engine = effective;
     }
+    effective.validate(machine)?;
+    Ok(requested)
+}
+
+fn report_whp(outcome: &SmpRunOutcome, whp_reported: &mut bool) {
+    if let Some(stats) = outcome.vcpus.first().and_then(|v| v.whp) {
+        *whp_reported = true;
+        let j = outcome.jit_stats;
+        eprintln!(
+            "[fyrun] ARM64 actual_engine=whp partition=created blocks={} hardware_retired={} slow_steps={} refills={} loads={} stores={} slow_instruction={} slow_memory={} slow_fetch={} interrupts={} guest_retired={} hardware_pct={:.2}",
+            j.native_entries,
+            j.native_retired,
+            j.slow_steps,
+            stats.refills,
+            stats.loads,
+            stats.stores,
+            stats.slow_instruction,
+            stats.slow_memory,
+            stats.slow_fetch,
+            stats.interrupts,
+            outcome.exec_stats.retired,
+            100.0 * j.native_retired as f64 / outcome.exec_stats.retired as f64,
+        );
+    }
+}
+
+fn collect_states(outcome: &SmpRunOutcome, cpus: u16) -> Result<Vec<CpuState>> {
+    let mut states = vec![None; usize::from(cpus)];
+    for exit in &outcome.vcpus {
+        if let Some(slot) = states.get_mut(usize::from(exit.vcpu)) {
+            *slot = Some(exit.state.clone());
+        }
+    }
+    states
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or_else(|| err("missing vCPU state"))
+}
+
+fn execute(
+    mut a: Arm64Args<'_>,
+    plan: super::args::Placement,
+    library: Option<Arc<fyrun_host::HostLibrary>>,
+    whp_reported: &mut bool,
+) -> Result<u8> {
+    validate_outputs_and_disks(&a)?;
+    let initrd_range = plan.chosen.initrd_range;
+    let mut writable_disks = Vec::new();
+    let backends =
+        super::devices::prepare_backends(&mut a, plan.chosen, library, &mut writable_disks)?;
     let stdio_control = matches!(
         a.control,
         Some(fyrun_control::protocol::ControlEndpointSpec::Stdio)
@@ -275,7 +307,7 @@ fn execute(
         }),
         native_display: a.boot.display,
         vsock: a.vsock_cid.map(|cid| (cid, a.vsock_socket.take())),
-        console_port: a.wave.console.map(str::to_owned),
+        console_port: a.devices.console.map(str::to_owned),
     };
     let mut zeros = Vec::new();
     let session = launch.prepare(plan.cfg, backends, |machine| {
@@ -303,21 +335,7 @@ fn execute(
         super::args::install_blobs(machine, &a, kernel, initrd_range, &mut zeros)
     })?;
     let machine = Arc::clone(session.machine());
-    let effective = a.engine.for_machine(&machine);
-    let requested = if a.engine_explicit {
-        engine_name(a.engine)
-    } else {
-        "auto"
-    };
-    if effective != a.engine {
-        if a.engine_explicit {
-            return Err(VmmError::InvalidConfig(format!(
-                "ARM64 requested_engine={requested} actual_engine=none: SSE2 profile on AVX2 host requires --engine interp"
-            )));
-        }
-        eprintln!("[fyrun] ARM64 automatic selection: SSE2 profile on AVX2 host requires interp");
-        a.engine = effective;
-    }
+    let requested = select_engine(&mut a, &machine)?;
     let session = match a.load_state {
         Some(path) => session.restore(path, &zeros)?,
         None => session,
@@ -366,11 +384,12 @@ fn execute(
         )
     })();
     if let Ok(outcome) = &run_res {
+        report_whp(outcome, whp_reported);
         report_diagnostics(outcome, stop_cause.load(Ordering::Acquire));
     }
     eprintln!(
         "[fyrun] ARM64 requested_engine={requested} selected_engine={} simd_cap={:?} restore={}",
-        engine_name(effective),
+        engine_name(a.engine),
         machine.host_simd_cap(),
         a.load_state.is_some()
     );
@@ -389,16 +408,7 @@ fn execute(
     let (summary, io_res) = serial.finish(deadline)?;
     let flush_res = flush_writable_disks(&writable_disks);
     let outcome = combine(combine(combine(run_res, detach_res), io_res), flush_res)?;
-    let mut states = vec![None; usize::from(a.cpus)];
-    for exit in &outcome.vcpus {
-        if let Some(slot) = states.get_mut(usize::from(exit.vcpu)) {
-            *slot = Some(exit.state.clone());
-        }
-    }
-    let collected: Vec<CpuState> = states
-        .into_iter()
-        .collect::<Option<_>>()
-        .ok_or_else(|| err("missing vCPU state"))?;
+    let collected = collect_states(&outcome, a.cpus)?;
     let stop_label = match stop_cause.load(Ordering::Acquire) {
         STOP_EXPECT => "expect",
         STOP_TIMEOUT => "timeout",
@@ -425,6 +435,31 @@ fn execute(
 }
 
 pub fn run(a: Arm64Args<'_>) -> std::result::Result<ExitCode, AppError> {
+    let whp = a.engine == SmpEngineKind::Whp;
+    let restore = a.load_state.is_some();
+    if whp {
+        eprintln!(
+            "[fyrun] ARM64 requested_engine=whp whp_target={} restore={restore}",
+            cfg!(all(windows, target_arch = "x86_64"))
+        );
+    }
+    let mut whp_reported = false;
+    let result = launch_arm64(a, &mut whp_reported);
+    if whp
+        && !whp_reported
+        && let Err(err) = &result
+    {
+        eprintln!(
+            "[fyrun] ARM64 requested_engine=whp actual_engine=none restore={restore} failed={err:?}"
+        );
+    }
+    result
+}
+
+fn launch_arm64(
+    a: Arm64Args<'_>,
+    whp_reported: &mut bool,
+) -> std::result::Result<ExitCode, AppError> {
     let plan = plan_placement(&a, PAGE as u64).map_err(|e| AppError::Runtime(e.to_string()))?;
     if a.xnu
         && super::args::is_macho(&plan.image)
@@ -434,8 +469,8 @@ pub fn run(a: Arm64Args<'_>) -> std::result::Result<ExitCode, AppError> {
             "Mach-O supplies its own segment addresses and entry".into(),
         ));
     }
-    crate::shared::native_gpu::launch(a.wave.gpu, "--reims-gpu-lib", |library, _| {
-        execute(a, plan, library)
+    crate::shared::native_gpu::launch(a.devices.gpu, "--reims-gpu-lib", |library, _| {
+        execute(a, plan, library, whp_reported)
     })
     .map(ExitCode::from)
     .map_err(|e| AppError::Runtime(e.to_string()))
