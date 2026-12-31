@@ -4,7 +4,6 @@ import argparse
 import subprocess
 import sys
 import time
-import tomllib
 from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
@@ -22,7 +21,7 @@ import check_secrets
 import check_size
 import check_stubs
 import check_test_targets
-from workspace import ROOT, Workspace, changed_paths
+from workspace import ROOT, Workspace, changed_paths, member_manifests
 
 GATES = (check_layout, check_naming, check_encoding, check_size, check_assets, check_errors, check_secrets)
 
@@ -33,26 +32,25 @@ def check_cargo(root):
     return check_dependencies.collect_violations(root)
 
 
+def fixture_consumers(path):
+    """Only the ARM integration tests opt into testkit's shared fixtures."""
+    if path.startswith(check_errors.FIXTURE_ROOT):
+        return check_dependencies.FIXTURE_CONSUMERS
+    return ()
+
+
 def feedback(root, base):
     changes = changed_paths(root, base)
     modules = sum(check_size.implementation_module(name) for name in changes)
-    packages = set()
-    manifests = [root / "Cargo.toml", *(root / "crates").glob("*/Cargo.toml")]
-    for manifest in manifests:
-        if not manifest.is_file():
-            continue
-        directory = manifest.parent.relative_to(root)
-        for name in changes:
-            path = PurePosixPath(name)
-            if directory == Path("."):
-                relevant = path.parts[0] in {"src", "tests", "examples", "benches", "build.rs", "Cargo.toml"}
-            else:
-                relevant = path.is_relative_to(directory.as_posix())
-            if relevant or name == "Cargo.lock":
-                package = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package")
-                if package:
-                    packages.add(package["name"])
-                break
+    members = member_manifests(root)
+    global_change = {"Cargo.toml", "Cargo.lock", ".cargo/config.toml"} & changes
+    packages = {
+        package for package, path in members.items()
+        if global_change or any(PurePosixPath(name).is_relative_to(path.parent.relative_to(root).as_posix())
+                                for name in changes)
+    }
+    for name in changes:
+        packages.update(fixture_consumers(name))
     names = sorted(packages)
     print(f"CHANGED={len(changes)} IMPLEMENTATION_MODULES={modules} PACKAGES={','.join(names) or 'none'}")
     if names:

@@ -10,15 +10,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use vmm_contracts::{VcpuRunControl as Run, VmmError};
-use vmm_core::control::{ControlEndpointSpec, ControlHandler, PortForwardInfo};
-use vmm_devices::virtio::{GpuDisplay, VirtioPci};
-use vmm_machine_x86::{Machine, MachineControlHandle};
+use fyrun_control::protocol::{ControlEndpointSpec, ControlHandler, PortForwardInfo};
+use fyrun_devices::virtio::{GpuDisplay, VirtioPci};
+use fyrun_machine_x86::{Machine, MachineControlHandle};
+use fyrun_types::{VcpuRunControl as Run, VmmError};
 
 use super::boot_console::RawConsoleGuard;
 use super::boot_control::{BootControlHandler, start_control_server};
 use super::boot_window::BootWindowHandles;
-use crate::arm64::snapshot::combine;
+use fyrun_host::output::combine;
 
 const MAX_CAPTURED_SERIAL_BYTES: usize = 4 * 1024 * 1024;
 const SERIAL_TICK: Duration = Duration::from_millis(10);

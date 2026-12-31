@@ -102,11 +102,12 @@ class MutationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=scratch)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for name in [".cargo/config.toml", "Cargo.toml", "Cargo.lock", "crates/vmm-arm64-exec/Cargo.toml"]:
+        for name in [".cargo/config.toml", "Cargo.toml", "Cargo.lock", "crates/fyrun-arm64/Cargo.toml"]:
             file = self.root / name
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text("", encoding="utf-8")
-        self.item = audit.Mutation("first", "mmu.rs", "a,", "b,", "isa::mmu::case")
+        self.item = audit.Mutation("first", "mmu.rs", "a,", "b,", "isa::mmu::case",
+                                   "fyrun-arm64", "fyrun-arm64", "arm64_isa")
         self.file = self.item.path(self.root)
         self.file.parent.mkdir(parents=True)
         self.original = b"    a,\r\n    c,\r\n"
@@ -143,21 +144,25 @@ class MutationTests(unittest.TestCase):
             audit.verify_catalog(self.root, [])
 
     def test_mutation_path_resolves_reorganized_arm64_layout(self):
-        relocated = self.root / "crates/vmm-arm64-exec/src/jit/lower/mem.rs"
+        relocated = self.root / "crates/fyrun-jit/src/lower/mem.rs"
         relocated.parent.mkdir(parents=True, exist_ok=True)
         relocated.write_text("Index::Post => self.lea(R11, Ax, off as i32),\n", encoding="utf-8")
         mem_item = next(m for m in audit.CATALOG if m.name == "post_index_writeback")
         self.assertEqual(mem_item.path(self.root), relocated)
         tlb_item = next(m for m in audit.CATALOG if m.name == "merge_pan_banks")
-        tlb_path = self.root / "crates/vmm-arm64-exec/src/jit/tlb/asid_banks.rs"
+        tlb_path = self.root / "crates/fyrun-jit/src/tlb/asid_banks.rs"
         tlb_path.parent.mkdir(parents=True, exist_ok=True)
         tlb_path.write_text("(_, true) => BANK_EL1_PAN1,\n", encoding="utf-8")
         self.assertEqual(tlb_item.path(self.root), tlb_path)
-        fallback = self.root / "crates/vmm-arm64-exec/src/platform/fast_traps.rs"
+        fallback = self.root / "crates/fyrun-jit/src/platform/fast_traps.rs"
         fallback.parent.mkdir(parents=True, exist_ok=True)
         fallback.write_text("0x5600_0000 | u64::from(imm),\n", encoding="utf-8")
         trap_item = next(m for m in audit.CATALOG if m.name == "svc_syndrome")
-        self.assertEqual(trap_item.path(self.root), fallback)
+        self.assertNotEqual(trap_item.path(self.root), fallback)
+        with self.assertRaises(FileNotFoundError):
+            audit.verify_catalog(self.root, [trap_item])
+        with self.assertRaisesRegex(ValueError, "invalid source package"):
+            audit.verify_catalog(self.root, [replace(self.item, package="../escape")])
 
     def test_independent_mutants_and_exact_fraction(self):
         second = replace(self.item, name="second", before="c,", after="d,")
@@ -193,11 +198,13 @@ class MutationTests(unittest.TestCase):
             with mock.patch.object(audit.job_monitor, "run_tree", return_value=run) as runner:
                 self.assertEqual(audit.run_case(self.root, self.item, 19), expected)
             args, kw = runner.call_args
-            self.assertEqual(args[0], ["cargo", "test", "--locked", "-p", "vmm-arm64-exec",
+            self.assertEqual(args[0], ["cargo", "test", "--locked", "-p", "fyrun-arm64",
                                        "--test", "arm64_isa", "--", "--exact", self.item.test])
             self.assertEqual(kw["timeout"], 19)
             self.assertEqual(Path(kw["env"]["CARGO_TARGET_DIR"]), self.root / ".debug/target")
-        self.assertIn("--lib", replace(self.item, test="jit::unit").command())
+        self.assertIn("--lib", replace(self.item, target=None).command())
+        moved = replace(self.item, test_package="fyrun-jit", target="arm64_jit_core")
+        self.assertEqual(moved.command()[4:7], ["fyrun-jit", "--test", "arm64_jit_core"])
 
     def test_no_false_kills_on_timeout_compile_error_or_zero_tests(self):
         for code, text in [(124, f"test {self.item.test} ... FAILED"), (101, "compile failed"),

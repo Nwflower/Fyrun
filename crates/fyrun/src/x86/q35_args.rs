@@ -2,12 +2,12 @@
 use super::{q35_plugin as plugin, q35_run};
 use crate::shared::cli_args::{AppError, EXIT_OK};
 use crate::shared::device_options::{Disk, disk};
+use fyrun_control::protocol::ControlEndpointSpec;
+use fyrun_devices::pc::Window;
+use fyrun_host::IpcAddress;
+use fyrun_host::net::PortForwardSpec;
+use fyrun_types::MemoryLayout;
 use std::{collections::HashSet, path::Path, process::ExitCode, time::Duration};
-use vmm_contracts::MemoryLayout;
-use vmm_core::control::ControlEndpointSpec;
-use vmm_devices::pc::Window;
-use vmm_host::IpcAddress;
-use vmm_host::net::PortForwardSpec;
 
 const USAGE: &str = r"Usage: fyrun run [--arch x86_64|arm64] [options]
   --arch <x86_64|arm64>  Target guest arch (default x86_64; 'arm64' forwards to fyrun arm64)
@@ -66,18 +66,18 @@ pub struct Args<'a> {
     pub sound: bool,
     pub cid: Option<u64>,
     pub socket: Option<IpcAddress>,
-    pub plugin: Option<vmm_machine_x86::PluginSpec>,
+    pub plugin: Option<fyrun_machine_x86::PluginSpec>,
     pub gpu: Option<&'a Path>,
     pub control: Option<ControlEndpointSpec>,
     pub native: crate::shared::native_mode::WindowArgs,
-    pub apple: Option<vmm_devices::pc::smbios::AppleProfile>,
-    pub osk: Option<vmm_devices::pc::smc::Osk>,
+    pub apple: Option<fyrun_devices::pc::smbios::AppleProfile>,
+    pub osk: Option<fyrun_devices::pc::smc::Osk>,
     pub display: Option<(u32, u32)>,
     pub screenshot: Option<&'a Path>,
     pub rom: Option<Vec<u8>>,
     pub bootorder: Option<String>,
     pub pool: Option<u64>,
-    pub profile: Option<vmm_contracts::TuningProfile>,
+    pub profile: Option<fyrun_types::TuningProfile>,
     pub load: Option<&'a Path>,
     pub save: Option<&'a Path>,
     pub serial: Option<&'a Path>,
@@ -184,7 +184,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
                 a.control = Some(ControlEndpointSpec::parse(spec).map_err(|e| e.to_string())?);
             }
             "--apple-profile" => {
-                use vmm_devices::pc::smbios::{AppleModel, AppleProfile};
+                use fyrun_devices::pc::smbios::{AppleModel, AppleProfile};
                 let model = match value()? {
                     "macos" | "darwin" | "skylake" | "imac19_1" => AppleModel::IMac19_1,
                     "macpro7_1" => AppleModel::MacPro7_1,
@@ -200,7 +200,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
                 if !raw.is_ascii() {
                     return Err(invalid.into());
                 }
-                a.osk = Some(vmm_devices::pc::smc::Osk::new(
+                a.osk = Some(fyrun_devices::pc::smc::Osk::new(
                     raw.as_bytes().try_into().map_err(|_| invalid)?,
                 ));
             }
@@ -255,7 +255,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
         if [a.load, a.save, a.serial].contains(&Some(path)) {
             return Err("--screenshot-out requires a distinct path".into());
         }
-        crate::arm64::snapshot::validate_new_target("screenshot", path)
+        fyrun_host::output::validate_new_target("screenshot", path)
             .map_err(|e| format!("--screenshot-out: {e}"))?;
     }
     if !forwards.is_empty() {
@@ -280,7 +280,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     if let Some(socket) = &a.socket {
         if a.plugin
             .as_ref()
-            .is_some_and(|p| p.hello.kind == vmm_contracts::RdbpDeviceKind::Vsock)
+            .is_some_and(|p| p.hello.kind == fyrun_types::RdbpDeviceKind::Vsock)
         {
             return Err("--vsock-socket conflicts with vsock plugin".into());
         }
@@ -299,7 +299,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     }
     if let Some(p) = &a.plugin
         && a.cid.is_some()
-        && p.hello.kind == vmm_contracts::RdbpDeviceKind::Vsock
+        && p.hello.kind == fyrun_types::RdbpDeviceKind::Vsock
     {
         p.validate_vsock()
             .map_err(|e| format!("--plugin-spec: {e}"))?;
@@ -339,79 +339,12 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     Ok(a)
 }
 
-fn split_arch(args: &[String]) -> Result<(Option<&str>, Vec<String>), String> {
-    let mut arch: Option<&str> = None;
-    let mut out = Vec::with_capacity(args.len());
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        if let Some(val) = arg.strip_prefix("--arch=") {
-            if arch.is_some() {
-                return Err("duplicate run option: --arch".into());
-            }
-            if val.is_empty() {
-                return Err("missing value for --arch".into());
-            }
-            arch = Some(val);
-            i += 1;
-            continue;
-        }
-        if arg == "--arch" {
-            if arch.is_some() {
-                return Err("duplicate run option: --arch".into());
-            }
-            let val = args
-                .get(i + 1)
-                .map(String::as_str)
-                .filter(|v| !v.is_empty() && !v.starts_with("--") && *v != "-h")
-                .ok_or("missing value for --arch")?;
-            arch = Some(val);
-            i += 2;
-            continue;
-        }
-        out.push(args[i].clone());
-        let is_flag = matches!(
-            arg,
-            "--xhci"
-                | "--virtio-net"
-                | "--virtio-sound"
-                | "--quiet-serial"
-                | "--help"
-                | "-h"
-                | "--usb-uac"
-                | "--usb-trackpad"
-                | "--xnu-boot"
-                | "--net-nat"
-                | "--window"
-                | "--native-fullscreen"
-                | "--realtime"
-        );
-        if arg.starts_with("--") && !is_flag && !arg.contains('=') && i + 1 < args.len() {
-            out.push(args[i + 1].clone());
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    Ok((arch, out))
-}
-
-pub fn run(args: &[String]) -> Result<ExitCode, AppError> {
-    let (arch, rest) = split_arch(args).map_err(AppError::Cli)?;
-    match arch {
-        Some("arm64") => return crate::arm64::args::run(&rest),
-        Some("x86_64") | None => {}
-        Some(other) => {
-            return Err(AppError::Cli(format!(
-                "invalid --arch {other:?} (expected x86_64 or arm64)"
-            )));
-        }
-    }
+pub fn run(rest: &[String]) -> Result<ExitCode, AppError> {
     if rest.iter().any(|s| matches!(s.as_str(), "--help" | "-h")) {
         eprintln!("{USAGE}\n{}", crate::shared::device_options::HELP);
         return Ok(ExitCode::from(EXIT_OK));
     }
-    let a = parse(&rest).map_err(AppError::Cli)?;
+    let a = parse(rest).map_err(AppError::Cli)?;
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     {
         q35_run::run(a)

@@ -5,7 +5,10 @@ import tokenize
 HARD_LIMIT = 750
 WARN_LIMIT = 500
 CORE_WARN_LIMIT = 650
-CORE_CRATES = {"vmm-arm64-exec", "vmm-devices", "vmm-core", "vmm-machine-x86"}
+CORE_CRATES = {
+    "fyrun-arm64", "fyrun-devices", "fyrun-core", "fyrun-machine-x86",
+    "fyrun-machine-arm64", "fyrun-jit", "fyrun-memory", "fyrun-control",
+}
 
 
 def implementation_module(name):
@@ -23,7 +26,7 @@ def implementation_module(name):
 def warning_limit(name):
     if name.startswith("crates/") and implementation_module(name):
         package = name.split("/")[1]
-        if package in CORE_CRATES or package.startswith("vmm-hv"):
+        if package in CORE_CRATES or package.startswith("fyrun-hypervisor"):
             return CORE_WARN_LIMIT
     return WARN_LIMIT
 

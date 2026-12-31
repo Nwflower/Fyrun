@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use vmm_oracle::process::ManagedChild;
+use fyrun_testkit::process::ManagedChild;
 
 struct Rig(PathBuf);
 

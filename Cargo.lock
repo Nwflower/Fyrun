@@ -55,19 +55,210 @@ dependencies = [
 name = "fyrun"
 version = "0.1.0"
 dependencies = [
+ "fyrun-control",
+ "fyrun-core",
+ "fyrun-devices",
+ "fyrun-host",
+ "fyrun-hypervisor-kvm",
+ "fyrun-hypervisor-whp",
+ "fyrun-machine-arm64",
+ "fyrun-machine-x86",
+ "fyrun-storage",
+ "fyrun-testkit",
+ "fyrun-types",
  "serde",
  "serde_json",
- "vmm-arm64-exec",
- "vmm-contracts",
- "vmm-core",
- "vmm-devices",
- "vmm-host",
- "vmm-hv-kvm",
- "vmm-hv-whp",
- "vmm-machine-x86",
- "vmm-oracle",
- "vmm-runtime",
- "vmm-storage",
+]
+
+[[package]]
+name = "fyrun-arm64"
+version = "0.1.0"
+dependencies = [
+ "fyrun-hypervisor",
+ "fyrun-jit",
+ "fyrun-machine-arm64",
+ "fyrun-memory",
+ "fyrun-testkit",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-control"
+version = "0.1.0"
+dependencies = [
+ "fyrun-host",
+ "fyrun-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fyrun-core"
+version = "0.1.0"
+dependencies = [
+ "fyrun-memory",
+ "fyrun-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "fyrun-devices"
+version = "0.1.0"
+dependencies = [
+ "fyrun-memory",
+ "fyrun-storage",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-gpu-native"
+version = "0.1.0"
+dependencies = [
+ "fyrun-devices",
+ "fyrun-gpu-reims",
+ "fyrun-host",
+ "fyrun-memory",
+ "fyrun-types",
+ "windows-sys",
+]
+
+[[package]]
+name = "fyrun-gpu-reims"
+version = "0.1.0"
+dependencies = [
+ "fyrun-core",
+ "fyrun-hypervisor",
+ "fyrun-memory",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-host"
+version = "0.1.0"
+dependencies = [
+ "fyrun-core",
+ "fyrun-types",
+ "serde",
+ "serde_json",
+ "smoltcp",
+ "windows-sys",
+]
+
+[[package]]
+name = "fyrun-hypervisor"
+version = "0.1.0"
+dependencies = [
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-hypervisor-kvm"
+version = "0.1.0"
+dependencies = [
+ "fyrun-hypervisor",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-hypervisor-whp"
+version = "0.1.0"
+dependencies = [
+ "fyrun-hypervisor",
+ "fyrun-types",
+ "windows-sys",
+]
+
+[[package]]
+name = "fyrun-jit"
+version = "0.1.0"
+dependencies = [
+ "fyrun-arm64",
+ "fyrun-host",
+ "fyrun-machine-arm64",
+ "fyrun-memory",
+ "fyrun-testkit",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-machine-arm64"
+version = "0.1.0"
+dependencies = [
+ "fyrun-arm64",
+ "fyrun-control",
+ "fyrun-core",
+ "fyrun-devices",
+ "fyrun-gpu-native",
+ "fyrun-gpu-reims",
+ "fyrun-host",
+ "fyrun-hypervisor",
+ "fyrun-jit",
+ "fyrun-memory",
+ "fyrun-storage",
+ "fyrun-testkit",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-machine-x86"
+version = "0.1.0"
+dependencies = [
+ "fyrun-control",
+ "fyrun-core",
+ "fyrun-devices",
+ "fyrun-gpu-native",
+ "fyrun-gpu-reims",
+ "fyrun-host",
+ "fyrun-hypervisor",
+ "fyrun-hypervisor-kvm",
+ "fyrun-hypervisor-whp",
+ "fyrun-memory",
+ "fyrun-storage",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-memory"
+version = "0.1.0"
+dependencies = [
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-storage"
+version = "0.1.0"
+dependencies = [
+ "fyrun-host",
+ "fyrun-types",
+]
+
+[[package]]
+name = "fyrun-testkit"
+version = "0.1.0"
+dependencies = [
+ "fyrun-arm64",
+ "fyrun-core",
+ "fyrun-devices",
+ "fyrun-host",
+ "fyrun-hypervisor",
+ "fyrun-hypervisor-whp",
+ "fyrun-jit",
+ "fyrun-machine-arm64",
+ "fyrun-machine-x86",
+ "fyrun-memory",
+ "fyrun-storage",
+ "fyrun-types",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
+name = "fyrun-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -224,156 +415,6 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
-
-[[package]]
-name = "vmm-arm64-exec"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-core",
- "vmm-devices",
- "vmm-gpu-native",
- "vmm-host",
- "vmm-hv",
- "vmm-reims-gpu",
- "vmm-runtime",
- "vmm-storage",
-]
-
-[[package]]
-name = "vmm-contracts"
-version = "0.1.0"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "vmm-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "vmm-contracts",
-]
-
-[[package]]
-name = "vmm-devices"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-core",
- "vmm-storage",
-]
-
-[[package]]
-name = "vmm-gpu-native"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-core",
- "vmm-devices",
- "vmm-host",
- "vmm-reims-gpu",
- "windows-sys",
-]
-
-[[package]]
-name = "vmm-host"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "smoltcp",
- "vmm-contracts",
- "vmm-core",
- "windows-sys",
-]
-
-[[package]]
-name = "vmm-hv"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
-]
-
-[[package]]
-name = "vmm-hv-kvm"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-hv",
-]
-
-[[package]]
-name = "vmm-hv-whp"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-hv",
- "windows-sys",
-]
-
-[[package]]
-name = "vmm-machine-x86"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-core",
- "vmm-devices",
- "vmm-gpu-native",
- "vmm-host",
- "vmm-hv",
- "vmm-hv-kvm",
- "vmm-hv-whp",
- "vmm-reims-gpu",
- "vmm-runtime",
- "vmm-storage",
-]
-
-[[package]]
-name = "vmm-oracle"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "vmm-arm64-exec",
- "vmm-contracts",
- "vmm-core",
- "vmm-devices",
- "vmm-host",
- "vmm-hv",
- "vmm-hv-whp",
- "vmm-machine-x86",
- "vmm-storage",
- "windows-sys",
-]
-
-[[package]]
-name = "vmm-reims-gpu"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-core",
- "vmm-hv",
-]
-
-[[package]]
-name = "vmm-runtime"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-core",
- "vmm-devices",
- "vmm-host",
-]
-
-[[package]]
-name = "vmm-storage"
-version = "0.1.0"
-dependencies = [
- "vmm-contracts",
- "vmm-host",
-]
 
 [[package]]
 name = "windows-link"

@@ -1,13 +1,13 @@
 //! End-to-end tests for `fyrun arm64` and `fyrun run --arch arm64`.
+use fyrun_machine_arm64::platform::{
+    ENTRY_DEFAULT_OFFSET, FDT_MAGIC, PL011_BASE, RAM_BASE, parse_header,
+};
+use fyrun_testkit::process::ManagedChild;
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use vmm_arm64_exec::platform::{
-    ENTRY_DEFAULT_OFFSET, FDT_MAGIC, PL011_BASE, RAM_BASE, parse_header,
-};
-use vmm_oracle::process::ManagedChild;
 
 const ENTRY_PA: u64 = RAM_BASE + ENTRY_DEFAULT_OFFSET;
 const SEC_OFFSET: usize = 0x200;
@@ -303,6 +303,37 @@ fn arm64_usage_and_validation() {
     r.run_line("arm64 --image big.bin", 1);
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn arm64_explicit_engine_is_never_replaced_by_profile() {
+    let r = Rig::new();
+    let mut a = Asm::default();
+    a.psci(PSCI_SYSTEM_OFF);
+    r.write_bin("off.bin", &a.bytes());
+    r.write_bin(
+        "cap.json",
+        br#"{"schema":1,"id":"test","host_simd_cap":"sse2"}"#,
+    );
+    let base = "arm64 --image off.bin --memory-mib 32 --profile cap.json";
+    let capped = is_x86_feature_detected!("avx2");
+    let (_, log) = r.run_line(&format!("{base} --engine jit"), i32::from(capped));
+    if capped {
+        assert!(
+            log.contains("requested_engine=jit actual_engine=none"),
+            "{log}"
+        );
+        assert!(!log.contains("engine=interp"));
+    } else {
+        assert!(
+            log.contains("requested_engine=jit selected_engine=jit"),
+            "{log}"
+        );
+    }
+    let (_, log) = r.run_line(base, 0);
+    let expected = if capped { "interp" } else { "jit" };
+    assert!(log.contains(&format!("requested_engine=auto selected_engine={expected}")));
+}
+
 #[test]
 fn arm64_hello_jit_interp_and_dtb_chosen() {
     let r = Rig::new();
@@ -380,7 +411,21 @@ fn arm64_snapshot_save_restore_1vcpu_and_2vcpu_smp() {
     one.psci(PSCI_SYSTEM_OFF);
     r.write_bin("snap1.bin", &one.bytes());
     r.run_line("arm64 --image snap1.bin --memory-mib 32 --engine interp --budget 4000 --save-state-on-exit s1.snap --quiet-serial", 0);
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    if is_x86_feature_detected!("avx2") {
+        r.write_bin(
+            "sse2",
+            br#"{"schema":1,"id":"test","host_simd_cap":"sse2"}"#,
+        );
+        let (_, log) = r.run_line("arm64 --image snap1.bin --memory-mib 32 --engine jit --profile sse2 --load-state s1.snap", 1);
+        assert!(
+            log.contains("requested_engine=jit actual_engine=none"),
+            "{log}"
+        );
+    }
     let (_, stderr) = r.run_line("arm64 --image snap1.bin --memory-mib 32 --engine interp --load-state s1.snap --budget 200000 --expect SNAP1-OK --serial-log s1.log --quiet-serial", 0);
+    assert!(stderr.contains("requested_engine=interp selected_engine=interp"));
+    assert!(stderr.contains("restore=true"));
     assert!(stderr.contains("matched=true"));
     assert_eq!(
         fs::read_to_string(r.0.join("s1.log")).unwrap(),

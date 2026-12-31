@@ -1,11 +1,11 @@
 //! Stop at a deliberately absent library after CLI validation. No GPU is needed.
+use fyrun_testkit::process::ManagedChild;
 use std::{
     fs::{self, File},
     path::PathBuf,
     process::{Command, Stdio},
     time::Duration,
 };
-use vmm_oracle::process::ManagedChild;
 
 struct Rig(PathBuf);
 impl Rig {

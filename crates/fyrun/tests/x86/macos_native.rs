@@ -1,4 +1,5 @@
 //! CLI boundary and live guest probes, all under managed process trees.
+use fyrun_testkit::process::ManagedChild;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -7,7 +8,6 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
-use vmm_oracle::process::ManagedChild;
 
 const BIN: &str = env!("CARGO_BIN_EXE_fyrun");
 struct Rig(PathBuf);
@@ -273,11 +273,11 @@ fn vmapple_firmware_and_flat_kernel_read_virtio_mac_via_ecam() {
 #[cfg(windows)]
 mod whp {
     use super::*;
+    use fyrun_host::{IpcAddress, IpcStream};
     use std::{
         io::{BufRead, BufReader, Write},
         time::Instant,
     };
-    use vmm_host::{IpcAddress, IpcStream};
 
     fn rom(r: &Rig) {
         let mut fw = vec![0xff; 4096];
@@ -456,7 +456,7 @@ mod whp {
 
 #[test]
 fn backing_root_contains_the_resolved_parent_relative_base() {
-    use vmm_storage::{Qcow2Backend, create_qcow2};
+    use fyrun_storage::{Qcow2Backend, create_qcow2};
     let r = Rig::new();
     fs::create_dir(r.0.join("overlays")).unwrap();
     r.write("base", vec![0; 1 << 20]);

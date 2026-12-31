@@ -1,9 +1,9 @@
 //! Strict local endpoint and RDBP launch manifest parsing.
+use fyrun_host::IpcAddress;
+use fyrun_machine_arm64::platform::plugin::{self, Plugin};
+use fyrun_types::{RdbpHandshake, VmmError};
 use serde::Deserialize;
 use std::{fs, io::Read, path::PathBuf};
-use vmm_arm64_exec::platform::plugin::{self, Plugin};
-use vmm_contracts::{RdbpHandshake, VmmError};
-use vmm_host::IpcAddress;
 
 pub(super) fn address(raw: &str) -> Result<IpcAddress, String> {
     #[cfg(windows)]

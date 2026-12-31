@@ -1,0 +1,24 @@
+[package]
+name = "fyrun-machine-x86"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fyrun-control = { workspace = true, features = ["server"] }
+fyrun-memory.workspace = true
+fyrun-types.workspace = true
+fyrun-core.workspace = true
+fyrun-hypervisor.workspace = true
+fyrun-host.workspace = true
+fyrun-storage.workspace = true
+fyrun-devices.workspace = true
+fyrun-gpu-reims.workspace = true
+fyrun-gpu-native.workspace = true
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+fyrun-hypervisor-whp.workspace = true
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+fyrun-hypervisor-kvm.workspace = true

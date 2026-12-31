@@ -1,0 +1,12 @@
+[package]
+name = "fyrun-gpu-reims"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fyrun-memory.workspace = true
+fyrun-types.workspace = true
+fyrun-core.workspace = true
+fyrun-hypervisor.workspace = true

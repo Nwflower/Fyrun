@@ -29,23 +29,6 @@ PYTHON_SUITES = (
     ("tools/bench/tests", "test_*.py"),
     ("tools/release/tests", "test_*.py"),
 )
-LINUX_CROSS_CRATES = (
-    "fyrun",
-    "vmm-contracts",
-    "vmm-core",
-    "vmm-hv",
-    "vmm-hv-kvm",
-    "vmm-hv-whp",
-    "vmm-host",
-    "vmm-storage",
-    "vmm-devices",
-    "vmm-reims-gpu",
-    "vmm-gpu-native",
-    "vmm-runtime",
-    "vmm-machine-x86",
-    "vmm-arm64-exec",
-    "vmm-oracle",
-)
 
 
 def run_step(label, cmd, root, env, *, log=None):
@@ -96,6 +79,7 @@ def l1_targets(root, paths):
         if not package:
             return ["--workspace"]
         packages.add(package)
+        packages.update(run_static_gates.fixture_consumers(path.as_posix()))
     if not packages:
         return None
     return [arg for name in sorted(packages) for arg in ("-p", name)]
@@ -173,10 +157,8 @@ def verify(args, log):
                 file=sys.stderr,
             )
             return 1
-        cmd = ["cargo", "clippy", "--locked", "--target", LINUX_TARGET, "--all-targets"]
-        for pkg in LINUX_CROSS_CRATES:
-            cmd.extend(["-p", pkg])
-        cmd.extend(["--", "-D", "warnings"])
+        cmd = ["cargo", "clippy", "--locked", "--workspace", "--target", LINUX_TARGET,
+               "--all-targets", "--", "-D", "warnings"]
         heavy_steps.append(("cargo clippy (linux cross-check)", cmd))
         uncovered.append("Linux KVM runtime execution (cross-compiled only on Windows host)")
     else:

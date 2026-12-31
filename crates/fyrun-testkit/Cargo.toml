@@ -1,0 +1,37 @@
+[package]
+name = "fyrun-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fyrun-arm64.workspace = true
+fyrun-jit.workspace = true
+fyrun-memory.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+fyrun-types.workspace = true
+fyrun-core.workspace = true
+fyrun-hypervisor.workspace = true
+fyrun-host.workspace = true
+fyrun-storage.workspace = true
+fyrun-devices.workspace = true
+fyrun-machine-x86.workspace = true
+fyrun-machine-arm64.workspace = true
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+fyrun-hypervisor-whp.workspace = true
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Hypervisor",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[features]
+arm64-fixtures = []

@@ -1,21 +1,23 @@
-//! Cross-platform ARM64 runner integrating `Arm64Machine`, `Arm64SmpRunner`, I/O, and snapshots.
+//! ARM64 command policy, host I/O, watchdog, and outcome reporting.
 use super::args::{Arm64Args, plan_placement};
-use super::control;
-use super::io::{SerialSink, ensure_distinct_disks, flush_writable_disks};
-pub(super) use super::snapshot::{
-    PAGE, combine, load_snapshot, publish_with, save_snapshot, validate_new_target,
-};
+use super::io::{SerialSink, flush_writable_disks};
+pub(super) use super::snapshot::{PAGE, combine, publish_with, save_snapshot, validate_new_target};
 use super::telemetry;
 use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
+use crate::shared::device_resources::ensure_distinct_disks;
+use fyrun_machine_arm64::platform::{
+    Arm64MachineBackends,
+    boot_video::capture_boot_video_ppm,
+    session::{LaunchOptions, RunOptions, RunningSession, ServiceExit, WindowOptions},
+};
+use fyrun_machine_arm64::{CpuState, ExitReason, SmpEngineKind, SmpRunOutcome};
+use fyrun_types::{BlockBackend, Gpa, GuestMemory, VmmError};
 use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use vmm_arm64_exec::platform::{Arm64Machine, Arm64MachineBackends};
-use vmm_arm64_exec::{Arm64SmpRunner, CpuState, ExitReason, SmpEngineKind, SmpRunOutcome};
-use vmm_contracts::{BlockBackend, Gpa, GuestMemory, VmmError};
 
 const STOP_NONE: u8 = 0;
 const STOP_EXPECT: u8 = 1;
@@ -85,9 +87,8 @@ fn classify_exit(
 }
 
 fn run_with_watchdog(
-    machine: &Arc<Arm64Machine>,
+    session: &mut RunningSession,
     a: &Arm64Args<'_>,
-    restored: Option<Vec<CpuState>>,
     deadline: Option<Instant>,
     stop_cause: &Arc<AtomicU8>,
     stop_sent: &Arc<AtomicBool>,
@@ -95,13 +96,13 @@ fn run_with_watchdog(
     let trace = a
         .boot
         .trace_el0_svc
-        .map(|cap| vmm_arm64_exec::El0Trace::with_watch_pcs(cap, a.boot.watch_pcs.clone()))
+        .map(|cap| fyrun_machine_arm64::El0Trace::with_watch_pcs(cap, a.boot.watch_pcs.clone()))
         .transpose()?
         .map(Arc::new);
     let done = Arc::new((Mutex::new(false), Condvar::new()));
     let (run_res, wd_res) = std::thread::scope(|scope| {
         let watchdog = deadline.map(|dl| {
-            let (wd_m, wd_d) = (Arc::clone(machine), Arc::clone(&done));
+            let (wd_m, wd_d) = (Arc::clone(session.machine()), Arc::clone(&done));
             let (wd_stop, wd_cause) = (Arc::clone(stop_sent), Arc::clone(stop_cause));
             scope.spawn(move || {
                 loop {
@@ -143,18 +144,18 @@ fn run_with_watchdog(
         let res = {
             let _guard = DoneGuard(&done);
             telemetry::run(a.telemetry_log, a.cpus, |live| {
-                let runner = Arm64SmpRunner::new(machine, a.engine)
-                    .with_el0_trace(trace.clone())
-                    .with_jit_stats(a.emit_jit_stats)
-                    .with_exit_profiling(a.emit_jit_stats || a.telemetry_log.is_some())
-                    .with_telemetry(live)
-                    .with_slice_budget(a.slice_budget)
-                    .with_realtime(a.realtime);
+                let options = RunOptions {
+                    engine: a.engine,
+                    trace: trace.clone(),
+                    jit_stats: a.emit_jit_stats,
+                    exit_profiling: a.emit_jit_stats || a.telemetry_log.is_some(),
+                    telemetry: live,
+                    per_vcpu_budget: a.budget,
+                    slice_budget: a.slice_budget,
+                    realtime: a.realtime,
+                };
                 let start = a.emit_jit_stats.then(Instant::now);
-                let outcome = match restored {
-                    Some(ref cpus) => runner.run_restored(cpus, a.budget),
-                    None => runner.run(machine.initial_cpu_state(), a.budget),
-                }?;
+                let outcome = session.run(options)?;
                 if let Some(start) = start {
                     telemetry::emit_stats(&outcome, start.elapsed());
                 }
@@ -211,7 +212,7 @@ fn report_diagnostics(outcome: &SmpRunOutcome, cause: u8) {
 fn execute(
     mut a: Arm64Args<'_>,
     plan: super::args::Placement,
-    library: Option<Arc<vmm_host::HostLibrary>>,
+    library: Option<Arc<fyrun_host::HostLibrary>>,
 ) -> Result<u8> {
     for (lbl, p) in [
         ("boot framebuffer", a.boot.ppm),
@@ -227,7 +228,7 @@ fn execute(
     ensure_distinct_disks(a.nvme.as_ref(), a.virtio_blk.as_ref())?;
     ensure_distinct_disks(a.boot.aux.as_ref(), a.nvme.as_ref())?;
     ensure_distinct_disks(a.boot.aux.as_ref(), a.virtio_blk.as_ref())?;
-    let devices = crate::shared::device_resources::Devices::open(&a.wave, true)?;
+    let devices = crate::shared::device_resources::Devices::open(&a.wave, None)?;
     let mut writable_disks: Vec<Arc<dyn BlockBackend>> = Vec::new();
     let mut open_disk = |d: &crate::shared::device_options::Disk<'_>| -> Result<_> {
         let backend = d.open(&a.wave)?;
@@ -252,91 +253,75 @@ fn execute(
         virtio_gpu_display: a.display,
         ..Default::default()
     };
-    devices.attach_arm64(&mut backends, &a.wave)?;
-    let window = a.boot.window.requested().then(|| {
-        vmm_arm64_exec::platform::gpu_window::NativeWindow::new(
-            a.boot.window.fullscreen,
-            a.boot.window.hotkey.take(),
-            a.control.is_some(),
-        )
-    });
-    let boot_window = library.is_none();
+    super::devices::attach(devices, &mut backends, &a.wave)?;
     if let Some(lib) = library {
-        let opts = vmm_arm64_exec::platform::NativeArm64GpuOptions {
+        let opts = fyrun_machine_arm64::platform::NativeArm64GpuOptions {
             connected_displays: 0,
             loads_snapshot: a.load_state.is_some(),
         };
         // SAFETY: --reims-gpu-lib explicitly trusts the pinned native ABI. The
         // launcher pins the module through machine destruction and quiescence.
         backends = unsafe { backends.with_native_gpu_library(lib, opts) }?;
-        let gpu = backends
-            .native_gpu
-            .as_mut()
-            .ok_or_else(|| err("missing ARM64 GPU binding"))?;
-        gpu.display = a.boot.display;
-        gpu.window = window.clone();
     }
-    if let Some(cid) = a.vsock_cid {
-        backends.vsock = Some(Arc::new(
-            vmm_arm64_exec::platform::vsock::StreamBridge::new(cid, a.vsock_socket.take())?,
-        ));
-    }
-    let net = backends.net.clone();
-    let mut machine = Arm64Machine::new_with_backends(plan.cfg, backends)?;
-    if let Some(window) = &window {
-        window.attach(machine.wake().clone());
-    }
-    if let Some(mac) = a.wave.net_mac {
-        crate::shared::device_resources::set_arm_mac(&machine, net, mac)?;
-    }
-    if let Some(name) = a.wave.console {
-        machine
-            .devices()
-            .virtio_console
-            .as_ref()
-            .ok_or_else(|| err("missing ARM64 console"))?
-            .console_add_port(1, name)?;
-    }
-    let mut zeros = vec![(machine.fdt_pa(), machine.fdt().len())];
-    let mut kernel = plan.kernel;
-    if a.xnu {
-        kernel = super::args::install_xnu(&mut machine, &a, &plan.image, plan.load_addr)?;
-        // The sparse snapshot omits zero pages, including any cleared Mach-O segments.
-        if a.load_state.is_some() {
-            zeros = vec![(vmm_arm64_exec::platform::RAM_BASE, a.ram_size as usize)];
+    let stdio_control = matches!(
+        a.control,
+        Some(fyrun_control::protocol::ControlEndpointSpec::Stdio)
+    );
+    let launch = LaunchOptions {
+        control: a.control.take(),
+        window: a.boot.window.requested().then(|| WindowOptions {
+            fullscreen: a.boot.window.fullscreen,
+            hotkey: a.boot.window.hotkey.take(),
+        }),
+        native_display: a.boot.display,
+        vsock: a.vsock_cid.map(|cid| (cid, a.vsock_socket.take())),
+        console_port: a.wave.console.map(str::to_owned),
+    };
+    let mut zeros = Vec::new();
+    let session = launch.prepare(plan.cfg, backends, |machine| {
+        zeros.push((machine.fdt_pa(), machine.fdt().len()));
+        let mut kernel = plan.kernel;
+        if a.xnu {
+            kernel = super::args::install_xnu(machine, &a, &plan.image, plan.load_addr)?;
+            // The sparse snapshot omits zero pages, including any cleared Mach-O segments.
+            if a.load_state.is_some() {
+                zeros = vec![(fyrun_machine_arm64::platform::RAM_BASE, a.ram_size as usize)];
+            }
+        } else if !plan.image.is_empty() {
+            if machine.fdt().len() != plan.fdt_len {
+                return Err(err("generated FDT length changed unexpectedly"));
+            }
+            machine
+                .memory()
+                .write_gpa(Gpa(plan.load_addr), &plan.image)?;
+            zeros.push((plan.load_addr, plan.image.len()));
+            if let Some((start, ref bytes)) = plan.initrd {
+                machine.memory().write_gpa(Gpa(start), bytes)?;
+                zeros.push((start, bytes.len()));
+            }
         }
-    } else if !plan.image.is_empty() {
-        if machine.fdt().len() != plan.fdt_len {
-            return Err(err("generated FDT length changed unexpectedly"));
-        }
-        machine
-            .memory()
-            .write_gpa(Gpa(plan.load_addr), &plan.image)?;
-        zeros.push((plan.load_addr, plan.image.len()));
-        if let Some((start, ref bytes)) = plan.initrd {
-            machine.memory().write_gpa(Gpa(start), bytes)?;
-            zeros.push((start, bytes.len()));
-        }
-    }
-    super::args::install_blobs(&machine, &a, kernel, initrd_range, &mut zeros)?;
-    let machine = Arc::new(machine);
+        super::args::install_blobs(machine, &a, kernel, initrd_range, &mut zeros)
+    })?;
+    let machine = Arc::clone(session.machine());
     let effective = a.engine.for_machine(&machine);
+    let requested = if a.engine_explicit {
+        engine_name(a.engine)
+    } else {
+        "auto"
+    };
     if effective != a.engine {
-        eprintln!("[fyrun] ARM64 profile caps SIMD at SSE2, using interp");
+        if a.engine_explicit {
+            return Err(VmmError::InvalidConfig(format!(
+                "ARM64 requested_engine={requested} actual_engine=none: SSE2 profile on AVX2 host requires --engine interp"
+            )));
+        }
+        eprintln!("[fyrun] ARM64 automatic selection: SSE2 profile on AVX2 host requires interp");
         a.engine = effective;
     }
-    let restored = a
-        .load_state
-        .map(|p| load_snapshot(&machine, p, &zeros))
-        .transpose()?;
-    if restored.is_some() {
-        if let Some(window) = &window {
-            window.after_restore()?;
-        }
-        // Keep pre-restore TX log separate and free the 64 KiB buffer before streaming.
-        let pre = machine.uart().drain_tx()?;
-        drop(pre);
-    }
+    let session = match a.load_state {
+        Some(path) => session.restore(path, &zeros)?,
+        None => session,
+    };
     if let Some(p) = a.dtb_out {
         publish_with(p, "dtb", |out| out.write_all(machine.fdt()).map_err(err))?;
     }
@@ -350,11 +335,7 @@ fn execute(
         .map_err(err)?;
     let serial = Arc::new(SerialSink::new(
         log,
-        a.quiet_serial
-            || matches!(
-                a.control,
-                Some(vmm_core::control::ControlEndpointSpec::Stdio)
-            ),
+        a.quiet_serial || stdio_control,
         a.expect,
         Arc::clone(machine.wake()),
         move || {
@@ -374,53 +355,27 @@ fn execute(
                 .ok_or_else(|| err("--timeout-secs overflows host clock"))
         })
         .transpose()?;
-    let mut control = match (a.control.take(), &window) {
-        (Some(spec), Some(window)) => {
-            use vmm_arm64_exec::platform::{Arm64ControlHandler, Arm64ControlServer};
-            use vmm_core::control::ControlEndpointSpec;
-            use vmm_host::IpcAddress;
-            let handler = Arc::new(
-                Arm64ControlHandler::new(machine.clone())
-                    .with_writable_disks(writable_disks.clone()),
-            );
-            let events = window.control(handler.clone());
-            let server = match spec {
-                ControlEndpointSpec::Stdio => Arm64ControlServer::start_stdio(events)?,
-                ControlEndpointSpec::NamedPipe(pipe) => {
-                    Arm64ControlServer::start(IpcAddress::NamedPipe(pipe), events)?
-                }
-                ControlEndpointSpec::UnixSocket(path) => {
-                    Arm64ControlServer::start(IpcAddress::UnixSocket(path.into()), events)?
-                }
-            };
-            Some((handler, server))
-        }
-        (spec, _) => control::start(spec, &machine, &writable_disks)?,
-    };
-    use vmm_arm64_exec::platform::boot_video::{BootWindow, capture_boot_video_ppm};
-    let presenter = match &window {
-        Some(w) if boot_window => Some(BootWindow::open(machine.clone(), w.clone())?),
-        _ => None,
-    };
-    let mut rx = serial.start_rx(a.boot.rx.take_steps(), Arc::clone(machine.uart()))?;
-    machine.uart().set_tx_sink(Some(serial.attach_tx_sink()))?;
-    let run_res = run_with_watchdog(&machine, &a, restored, deadline, &stop_cause, &stop_sent);
-    let run_res = combine(
-        run_res,
-        rx.as_mut().map_or(Ok(()), |worker| worker.finish()),
-    );
+    let mut session = session.start(&writable_disks)?;
+    let run_res = (|| {
+        let mut rx = serial.start_rx(a.boot.rx.take_steps(), Arc::clone(machine.uart()))?;
+        machine.uart().set_tx_sink(Some(serial.attach_tx_sink()))?;
+        let run_res = run_with_watchdog(&mut session, &a, deadline, &stop_cause, &stop_sent);
+        combine(
+            run_res,
+            rx.as_mut().map_or(Ok(()), |worker| worker.finish()),
+        )
+    })();
     if let Ok(outcome) = &run_res {
         report_diagnostics(outcome, stop_cause.load(Ordering::Acquire));
     }
-    let mut reboot = false;
-    let run_res = if let Some((handler, server)) = &mut control {
-        let stopped = server.stop();
-        reboot = handler.reboot_requested();
-        combine(run_res, stopped)
-    } else {
-        run_res
-    };
-    let run_res = combine(run_res, presenter.map_or(Ok(()), BootWindow::finish));
+    eprintln!(
+        "[fyrun] ARM64 requested_engine={requested} selected_engine={} simd_cap={:?} restore={}",
+        engine_name(effective),
+        machine.host_simd_cap(),
+        a.load_state.is_some()
+    );
+    let mut exit = ServiceExit::default();
+    let run_res = combine(run_res, session.finish().map(|result| exit = result));
     let run_res = combine(
         run_res,
         a.boot.ppm.map_or(Ok(()), |path| {
@@ -447,14 +402,14 @@ fn execute(
     let stop_label = match stop_cause.load(Ordering::Acquire) {
         STOP_EXPECT => "expect",
         STOP_TIMEOUT => "timeout",
-        _ if window.as_ref().is_some_and(|w| w.shutdown_requested()) => "window",
+        _ if exit.window_closed => "window",
         _ => "guest",
     };
     if let Some(p) = a.save_state {
         save_snapshot(&machine, &collected, p)?;
     }
     let (code, summary_reason) = classify_exit(&outcome, a.expect.is_some(), summary.matched)?;
-    let (code, summary_reason) = if reboot && a.expect.is_none() {
+    let (code, summary_reason) = if exit.reboot && a.expect.is_none() {
         (EXIT_REBOOT, ExitReason::SystemReset)
     } else {
         (code, summary_reason)

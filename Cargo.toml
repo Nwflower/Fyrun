@@ -2,20 +2,23 @@
 resolver = "3"
 members = [
     "crates/fyrun",
-    "crates/vmm-contracts",
-    "crates/vmm-core",
-    "crates/vmm-hv",
-    "crates/vmm-hv-whp",
-    "crates/vmm-hv-kvm",
-    "crates/vmm-host",
-    "crates/vmm-storage",
-    "crates/vmm-devices",
-    "crates/vmm-reims-gpu",
-    "crates/vmm-gpu-native",
-    "crates/vmm-runtime",
-    "crates/vmm-machine-x86",
-    "crates/vmm-arm64-exec",
-    "crates/vmm-oracle",
+    "crates/fyrun-types",
+    "crates/fyrun-memory",
+    "crates/fyrun-control",
+    "crates/fyrun-core",
+    "crates/fyrun-hypervisor",
+    "crates/fyrun-hypervisor-whp",
+    "crates/fyrun-hypervisor-kvm",
+    "crates/fyrun-host",
+    "crates/fyrun-storage",
+    "crates/fyrun-devices",
+    "crates/fyrun-gpu-reims",
+    "crates/fyrun-gpu-native",
+    "crates/fyrun-arm64",
+    "crates/fyrun-jit",
+    "crates/fyrun-machine-x86",
+    "crates/fyrun-machine-arm64",
+    "crates/fyrun-testkit",
 ]
 default-members = ["crates/fyrun"]
 
@@ -24,27 +27,30 @@ version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "FyRun (符译) — Cross-host, dual-architecture pure-Rust virtualization and execution engine"
-repository = "https://github.com/reims-go/fyrun"
+repository = "https://github.com/Nwflower/Fyrun"
 readme = "README.md"
 publish = false
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-vmm-contracts = { path = "crates/vmm-contracts" }
-vmm-core = { path = "crates/vmm-core" }
-vmm-hv = { path = "crates/vmm-hv" }
-vmm-hv-whp = { path = "crates/vmm-hv-whp" }
-vmm-hv-kvm = { path = "crates/vmm-hv-kvm" }
-vmm-host = { path = "crates/vmm-host" }
-vmm-storage = { path = "crates/vmm-storage" }
-vmm-devices = { path = "crates/vmm-devices" }
-vmm-reims-gpu = { path = "crates/vmm-reims-gpu" }
-vmm-gpu-native = { path = "crates/vmm-gpu-native" }
-vmm-runtime = { path = "crates/vmm-runtime" }
-vmm-machine-x86 = { path = "crates/vmm-machine-x86" }
-vmm-arm64-exec = { path = "crates/vmm-arm64-exec" }
-vmm-oracle = { path = "crates/vmm-oracle" }
+fyrun-types = { path = "crates/fyrun-types" }
+fyrun-memory = { path = "crates/fyrun-memory" }
+fyrun-control = { path = "crates/fyrun-control" }
+fyrun-core = { path = "crates/fyrun-core" }
+fyrun-hypervisor = { path = "crates/fyrun-hypervisor" }
+fyrun-hypervisor-whp = { path = "crates/fyrun-hypervisor-whp" }
+fyrun-hypervisor-kvm = { path = "crates/fyrun-hypervisor-kvm" }
+fyrun-host = { path = "crates/fyrun-host" }
+fyrun-storage = { path = "crates/fyrun-storage" }
+fyrun-devices = { path = "crates/fyrun-devices" }
+fyrun-gpu-reims = { path = "crates/fyrun-gpu-reims" }
+fyrun-gpu-native = { path = "crates/fyrun-gpu-native" }
+fyrun-arm64 = { path = "crates/fyrun-arm64" }
+fyrun-jit = { path = "crates/fyrun-jit" }
+fyrun-machine-x86 = { path = "crates/fyrun-machine-x86" }
+fyrun-machine-arm64 = { path = "crates/fyrun-machine-arm64" }
+fyrun-testkit = { path = "crates/fyrun-testkit" }
 smoltcp = { version = "0.14", default-features = false, features = [
     "std",
     "medium-ethernet",

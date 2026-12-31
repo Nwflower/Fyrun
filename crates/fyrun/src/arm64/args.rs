@@ -4,12 +4,12 @@ pub(super) use super::placement::{
 };
 use super::vmapple::{BootOptions, parse_addr};
 use crate::shared::cli_args::{AppError, EXIT_OK};
+use fyrun_control::protocol::ControlEndpointSpec;
+use fyrun_devices::virtio::GpuDisplayConfig;
+use fyrun_machine_arm64::platform::{Arm64MachineProfile, RAM_BASE, vmapple_misc::FW_SIZE};
+use fyrun_machine_arm64::{PauthPolicy, SmpEngineKind};
+use fyrun_types::{MemoryLayout, TuningProfile};
 use std::{collections::HashSet, path::Path, process::ExitCode, time::Duration};
-use vmm_arm64_exec::platform::{Arm64MachineProfile, RAM_BASE, vmapple_misc::FW_SIZE};
-use vmm_arm64_exec::{PauthPolicy, SmpEngineKind};
-use vmm_contracts::{MemoryLayout, TuningProfile};
-use vmm_core::control::ControlEndpointSpec;
-use vmm_devices::virtio::GpuDisplayConfig;
 
 pub const DEFAULT_MEMORY_MIB: u64 = 256;
 pub const MIN_MEMORY_MIB: u64 = 16;
@@ -80,7 +80,7 @@ pub struct Arm64Args<'a> {
     pub load_addr: Option<u64>,
     pub entry_pc: Option<u64>,
     pub vsock_cid: Option<u64>,
-    pub vsock_socket: Option<vmm_host::IpcAddress>,
+    pub vsock_socket: Option<fyrun_host::IpcAddress>,
     pub plugin: Option<channels::PluginSpec>,
     pub initrd: Option<&'a Path>,
     pub cmdline: Option<&'a str>,
@@ -88,6 +88,7 @@ pub struct Arm64Args<'a> {
     pub cpus: u16,
     pub ram_size: u64,
     pub engine: SmpEngineKind,
+    pub engine_explicit: bool,
     pub pauth: PauthPolicy,
     pub budget: u64,
     pub slice_budget: u64,
@@ -316,7 +317,7 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
             "--load-blob" => boot.add_blob(value()?)?,
             "--net-mac" => {
                 wave.net_mac = Some(
-                    vmm_host::net::parse_mac(value()?)
+                    fyrun_host::net::parse_mac(value()?)
                         .map_err(|e| e.replace("--mac", "--net-mac"))?,
                 )
             }
@@ -401,9 +402,11 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         net.validate().map_err(|e| format!("--net-mac: {e}"))?;
     }
     let control_addr = match &control {
-        Some(ControlEndpointSpec::NamedPipe(s)) => Some(vmm_host::IpcAddress::NamedPipe(s.clone())),
+        Some(ControlEndpointSpec::NamedPipe(s)) => {
+            Some(fyrun_host::IpcAddress::NamedPipe(s.clone()))
+        }
         Some(ControlEndpointSpec::UnixSocket(s)) => {
-            Some(vmm_host::IpcAddress::UnixSocket(s.into()))
+            Some(fyrun_host::IpcAddress::UnixSocket(s.into()))
         }
         _ => None,
     };
@@ -471,6 +474,7 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         cpus,
         ram_size,
         engine,
+        engine_explicit: seen.contains("--engine"),
         pauth,
         budget,
         realtime: realtime || control.is_some() || vsock_socket.is_some(),

@@ -1,13 +1,13 @@
 //! ARM64 execution counters. Append the summary after joining the sampler.
 use super::run::{Result, combine, err};
+use fyrun_machine_arm64::smp::{JitStats, LiveTelemetry, VcpuSample};
+use fyrun_machine_arm64::{ExecutionStats, ExitProfile, ExitReasonBucket, SmpRunOutcome};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use vmm_arm64_exec::smp::{JitStats, LiveTelemetry, VcpuSample};
-use vmm_arm64_exec::{ExecutionStats, ExitProfile, ExitReasonBucket, SmpRunOutcome};
 
 pub(super) fn emit_stats(outcome: &SmpRunOutcome, elapsed: Duration) {
     eprintln!(
@@ -266,10 +266,10 @@ mod tests {
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     #[test]
     fn joined_profile_follows_final_sample() -> Result<()> {
-        use vmm_arm64_exec::{
+        use fyrun_machine_arm64::{
             Arm64Machine, Arm64MachineConfig, Arm64SmpRunner, SmpEngineKind, platform::RAM_BASE,
         };
-        use vmm_contracts::{Gpa, GuestMemory};
+        use fyrun_types::{Gpa, GuestMemory};
         let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20))?;
         let cpu = m.initial_cpu_state();
         let words = [0x9ac2_4c26u32, 0x9ac2_4c26, 0x04a0_0000];

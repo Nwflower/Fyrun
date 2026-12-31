@@ -1,13 +1,13 @@
 //! Translate interactive console bytes into serial input or a local escape request.
+use fyrun_control::protocol::ControlHandler;
+use fyrun_host::console::RawConsole;
+use fyrun_machine_x86::MachineControlHandle;
+use fyrun_types::VmmError;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::JoinHandle;
-use vmm_contracts::VmmError;
-use vmm_core::control::ControlHandler;
-use vmm_host::console::RawConsole;
-use vmm_machine_x86::MachineControlHandle;
 
 pub(crate) struct RawConsoleGuard(RawConsole);
 

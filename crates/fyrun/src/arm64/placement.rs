@@ -1,13 +1,13 @@
 //! Bounded ARM64 Image, DTB and initrd placement.
 use super::args::Arm64Args;
-use std::fs;
-use std::io::Read;
-use std::path::Path;
-use vmm_arm64_exec::platform::{
+use fyrun_machine_arm64::platform::{
     Arm64MachineConfig, ENTRY_DEFAULT_OFFSET, FDT_DEFAULT_OFFSET, FdtChosen, RAM_BASE,
     build_vmapple_fdt_with_chosen, linux_image::LinuxImage,
 };
-use vmm_contracts::{Gpa, GuestMemory, VmmError};
+use fyrun_types::{Gpa, GuestMemory, VmmError};
+use std::fs;
+use std::io::Read;
+use std::path::Path;
 pub(crate) struct Placement {
     pub(crate) cfg: Arm64MachineConfig,
     pub(crate) chosen: FdtChosen,
@@ -50,7 +50,7 @@ fn read_bounded_file(path: &Path, label: &str, max_bytes: u64) -> Result<Vec<u8>
 
 pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, VmmError> {
     let dev = |msg: &str| VmmError::Device(msg.to_owned());
-    use vmm_arm64_exec::platform::Arm64MachineProfile;
+    use fyrun_machine_arm64::platform::Arm64MachineProfile;
     let mut cfg = match a.board {
         Arm64MachineProfile::LinuxVirt => Arm64MachineConfig::new(RAM_BASE, a.ram_size),
         Arm64MachineProfile::Vmapple => Arm64MachineConfig::vmapple(a.ram_size),
@@ -205,13 +205,13 @@ pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, 
 }
 
 pub(crate) fn install_xnu(
-    machine: &mut vmm_arm64_exec::platform::Arm64Machine,
+    machine: &mut fyrun_machine_arm64::platform::Arm64Machine,
     a: &Arm64Args<'_>,
     data: &[u8],
     load_gpa: u64,
 ) -> Result<std::ops::Range<u64>, VmmError> {
-    use vmm_arm64_exec::platform::{XnuBootSpec, XnuImage};
-    use vmm_devices::virtio::RngBackend;
+    use fyrun_devices::virtio::RngBackend;
+    use fyrun_machine_arm64::platform::{XnuBootSpec, XnuImage};
 
     let (image, virt_base) = if is_macho(data) {
         (XnuImage::MachO(data), 0xffff_ff80_0000_0000)
@@ -231,14 +231,14 @@ pub(crate) fn install_xnu(
             .write_gpa(Gpa(machine.fdt_pa()), &vec![0; machine.fdt().len()])?;
     }
     let mut random_seed = [0; 64];
-    vmm_runtime::HostRngBackend.fill(&mut random_seed)?;
+    fyrun_host::adapters::HostRngBackend.fill(&mut random_seed)?;
     let mut remaining = a.ram_size;
     let mut read = |path: &Path, label: &str| {
         let bytes = read_bounded_file(path, label, remaining)?;
         remaining -= bytes.len() as u64;
         Ok::<_, VmmError>(bytes)
     };
-    let payloads = vmm_arm64_exec::platform::XnuPayloads {
+    let payloads = fyrun_machine_arm64::platform::XnuPayloads {
         ramdisk: a
             .boot
             .ramdisk
@@ -274,7 +274,7 @@ pub(crate) fn install_xnu(
 }
 
 fn usable_end(ram_end: u64, cpus: u16) -> Result<u64, VmmError> {
-    let limit = vmm_arm64_exec::platform::xnu_boot::usable_ram_end(ram_end, cpus)?;
+    let limit = fyrun_machine_arm64::platform::xnu_boot::usable_ram_end(ram_end, cpus)?;
     if limit <= RAM_BASE {
         return Err(VmmError::Device("RAM too small".into()));
     }
@@ -284,7 +284,7 @@ fn usable_end(ram_end: u64, cpus: u16) -> Result<u64, VmmError> {
 /// Install in ascending GPA order before any vCPU runs. Keep the same ranges
 /// for sparse restore so a page saved as zero cannot retain cold boot bytes.
 pub(crate) fn install_blobs(
-    machine: &vmm_arm64_exec::platform::Arm64Machine,
+    machine: &fyrun_machine_arm64::platform::Arm64Machine,
     a: &Arm64Args<'_>,
     kernel: std::ops::Range<u64>,
     initrd: Option<(u64, u64)>,

@@ -1,12 +1,12 @@
 //! Optional WHP probe with an explicitly trusted library and read-only firmware inputs.
 #![cfg(windows)]
+use fyrun_testkit::process::ManagedChild;
 use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
 };
-use vmm_oracle::process::ManagedChild;
 
 fn workspace_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -1,8 +1,8 @@
 //! Keep the driver pinned through machine teardown, then quiesce its workers.
 use super::cli_args::EXIT_RUNTIME_ERR;
+use fyrun_host::HostLibrary;
+use fyrun_types::VmmError;
 use std::{fs, path::Path, sync::Arc};
-use vmm_contracts::VmmError;
-use vmm_host::HostLibrary;
 
 pub fn launch(
     path: Option<&Path>,

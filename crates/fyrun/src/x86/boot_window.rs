@@ -1,19 +1,19 @@
-//! Host display window bridge wiring `vmm_host::window` to `VirtioPci` GPU + input injectors.
+//! Host display window bridge wiring `fyrun_host::window` to `VirtioPci` GPU + input injectors.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::shared::native_mode::WindowArgs;
-use vmm_contracts::VmmError;
-use vmm_core::control::{
+use fyrun_control::protocol::{
     ControlEventHub, ControlHandler, DisplayFirstFrameEvent, DisplayWindowStateEvent,
 };
-use vmm_devices::virtio::{VirtioInputInjector, VirtioPci};
-use vmm_host::window::{
+use fyrun_devices::virtio::{VirtioInputInjector, VirtioPci};
+use fyrun_host::window::{
     AgentCursorState, FrameSnapshot, WindowConfig, WindowFrameSource, WindowInputSink,
     WindowNativeOptions, WindowThread,
 };
-use vmm_machine_x86::MachineControlHandle;
+use fyrun_machine_x86::MachineControlHandle;
+use fyrun_types::VmmError;
 
 struct GpuFrameSource {
     gpu: Arc<VirtioPci>,
@@ -175,8 +175,8 @@ impl WindowArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vmm_core::control::ControlEvent;
-    use vmm_host::window::FirstFrameInfo;
+    use fyrun_control::protocol::ControlEvent;
+    use fyrun_host::window::FirstFrameInfo;
 
     #[test]
     fn callbacks_publish_to_independent_rpc_cursors() -> Result<(), String> {

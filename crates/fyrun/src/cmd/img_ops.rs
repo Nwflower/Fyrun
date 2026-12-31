@@ -4,13 +4,13 @@ use super::img::{
     format_name, next_arg, parse_disk_size, parse_format, resolve_ref,
 };
 use crate::shared::cli_args::AppError;
-use serde_json::json;
-use std::{fs, path::Path};
-use vmm_storage::{
+use fyrun_storage::{
     BackingPolicy, BlockBackend, DiskFormat, Qcow2Backend, RawImageBackend, create_qcow2,
     inspect_image,
     qcow2_img::{compact_qcow2, detect},
 };
+use serde_json::json;
+use std::{fs, path::Path};
 
 /// The storage create API always enforces OverlayDirectory. Validate the base
 /// with WithinRoot, then set the backing metadata on an unpublished empty image.

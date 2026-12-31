@@ -1,10 +1,33 @@
 """Repository discovery and Git inventories. Paths use Git's POSIX slash spelling."""
 import os
 import subprocess
+import tomllib
 from pathlib import Path
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def member_manifests(root):
+    """Read the explicit flat workspace without requiring a Cargo installation."""
+    manifest = root / "Cargo.toml"
+    workspace = tomllib.loads(manifest.read_text(encoding="utf-8")).get("workspace", {})
+    members = workspace.get("members")
+    if not isinstance(members, list) or not members:
+        raise ValueError("expected an explicit, nonempty workspace.members list")
+    result = {}
+    for entry in members:
+        directory = root / entry
+        path = directory / "Cargo.toml"
+        if (entry != f"crates/{directory.name}" or not path.is_file()
+                or directory.is_symlink() or path.is_symlink()
+                or not path.resolve().is_relative_to(root.resolve())):
+            raise ValueError(f"invalid workspace member: {entry}")
+        name = tomllib.loads(path.read_text(encoding="utf-8")).get("package", {}).get("name")
+        if name != directory.name or name in result:
+            raise ValueError(f"mismatched or duplicate member: {entry} ({name})")
+        result[name] = path
+    return result
 
 
 def run_cmd(cmd, cwd, env=None, timeout=120):

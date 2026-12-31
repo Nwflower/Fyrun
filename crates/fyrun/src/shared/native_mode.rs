@@ -1,5 +1,5 @@
 //! Shared window options and Windows boot-only memory and snapshot settings.
-use vmm_host::window::ExitHotkeySpec;
+use fyrun_host::window::ExitHotkeySpec;
 
 #[derive(Default)]
 pub struct WindowArgs {
@@ -62,29 +62,4 @@ impl BootOptions {
         }
         Ok(())
     }
-}
-
-#[cfg(windows)]
-pub fn prefault(
-    machine: &vmm_machine_x86::Machine,
-    mut bytes: u64,
-) -> Result<(), vmm_contracts::VmmError> {
-    use vmm_contracts::{AddressRangeKind, Gpa};
-    // Walk actual RAM windows, skipping the PCI hole, flash and shared pools.
-    // A read faults in backing pages without dirtying a restored guest.
-    for range in &machine.topology().plan().ranges {
-        if range.kind == AddressRangeKind::Ram {
-            let len = bytes.min(range.size);
-            for offset in (0..len).step_by(vmm_host::HOST_PAGE_SIZE) {
-                machine
-                    .memory()
-                    .read_gpa(Gpa(range.start + offset), &mut [0])?;
-            }
-            bytes -= len;
-            if bytes == 0 {
-                break;
-            }
-        }
-    }
-    Ok(())
 }

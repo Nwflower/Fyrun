@@ -21,10 +21,19 @@ architecture, quality guidelines, and Contributor License Agreement (CLA) below.
 
 ## 2. Architecture & Quality Guidelines
 
-- Respect the six-layer unidirectional dependency design described in
-  [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Keep platform-specific system
-  calls confined to the host primitives, hypervisor backends, and native
-  graphics isolation layer.
+- Follow the [workspace boundaries](docs/ARCHITECTURE.md). Keep CPU semantics,
+  native code generation and board assembly in their owning packages. Put
+  host system calls in the host, hypervisor or native graphics implementation.
+- Name internal packages `fyrun-<domain>[-<implementation>]` and match the
+  directory to the Cargo name. Use underscores in Rust imports. Prefer a
+  module until there is a separate dependency boundary and a way to test it.
+- Register new members and paths in the root manifest. Review normal and
+  development edges in `tools/checks/check_dependencies.py` and test ownership
+  in `tools/checks/check_test_targets.py`. Move a test with its behavior and
+  update the mutation catalog when its source or exact test name changes.
+- Run `python -B tools/checks/verify.py --tier full` before merging. Use
+  `--tier l1 --base <commit>` for a focused check during development.
+  Report skipped hardware and guest tests separately from compilation.
 - Keep source files focused and readable, avoid unverified placeholders or
   silent panics in runtime paths, and ensure new features are covered by
   automated tests.

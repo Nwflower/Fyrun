@@ -49,6 +49,7 @@
 - **引导与平台**：`--image`（别名 `--kernel`）、`--machine-profile <linux-virt|vmapple>`、`--firmware`、`--load-addr`、`--entry`、`--initrd`、`--cmdline`、`--dtb-out`、`--load-blob <路径>@<物理地址>`。
 - **Apple 兼容平台专用**：`--vmapple-aux <路径>[,ro]`、`--ecid <十六进制>`、`--serial <字符串>`、`--xnu-boot`、`--xnu-ramdisk`、`--xnu-trustcache`、`--boot-fb-ppm`。
 - **执行与调度**：`--cpus`（1–64；兼容平台上限 32）、`--memory-mib`（至少 16）、`--engine <jit|interp>`、`--pauth <full|impdef|null>`、`--slice-budget`、`--budget`、`--realtime`。
+  冷启动和恢复快照时，显式指定的执行器不可用会报错退出。省略 `--engine` 时按平台和配置自动选择。例如，在支持 AVX2 的宿主上使用 SSE2 上限会自动选择解释器。标准错误输出记录请求和选择结果，最终运行摘要中的 `engine` 表示实际执行器。
 - **存储、网络与图形**：`--nvme <路径>[,ro]`、`--virtio-blk <路径>[,ro]`、`--net-nat`、`--net-mac`、`--vsock-cid`、`--vsock-socket`、`--window`、`--native-fullscreen`、`--exit-hotkey`、`--display <宽x高>`、`--display-width`、`--display-height`。
 - **快照、控制与观测**：`--load-state`、`--save-state-on-exit`、`--control`、`--profile`、`--plugin-spec`、`--serial-log`、`--quiet-serial`、`--expect`、`--send`、`--send-after`、`--send-delay-ms`、`--timeout-secs`、`--emit-jit-stats`、`--telemetry-log`、`--trace-pc`、`--trace-el0-svc`。
 

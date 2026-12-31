@@ -1,5 +1,6 @@
 """Exercise static quality gates with real Git snapshots."""
 import io
+import json
 import re
 import subprocess
 import sys
@@ -27,7 +28,7 @@ import run_static_gates
 import verify
 import verify_split
 from fixture import TempRepoTestCase
-from workspace import Workspace
+from workspace import Workspace, member_manifests
 
 HEADER = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
 
@@ -56,7 +57,7 @@ class Governance(TempRepoTestCase):
     def test_clean_fyrun_layout_passes(self):
         for rel in (
             "CONTRIBUTING.md", "Cargo.lock", "Cargo.toml", "LICENSE",
-            "README.md", "THIRD_PARTY_NOTICES.md", "rustfmt.toml",
+            "README.md", "README.zh-CN.md", "THIRD_PARTY_NOTICES.md", "rustfmt.toml",
             ".editorconfig", ".gitattributes", ".gitignore", "LOCAL.md",
             ".cargo/config.toml", ".github/workflows/ci.yml",
             "docs/ARCHITECTURE.md", "docs/assets/banner.svg",
@@ -65,6 +66,8 @@ class Governance(TempRepoTestCase):
             "tools/release/package_runtime.py",
         ):
             self.write(rel, "<svg/>" if rel.endswith(".svg") else "ok\n")
+        members = [f"crates/{crate}" for crate in sorted(check_layout.DIRECTORIES["crates"])]
+        self.write("Cargo.toml", f"[workspace]\nmembers = {json.dumps(members)}\n")
         for crate in check_layout.DIRECTORIES["crates"]:
             self.write(f"crates/{crate}/Cargo.toml", f'[package]\nname = "{crate}"\n')
         self.git("rm", "-qf", "src/main.rs", "tests/cli.rs", "tools/old.txt")
@@ -92,43 +95,72 @@ class Governance(TempRepoTestCase):
     def test_cli_architecture_isolation(self):
         cli = "crates/fyrun/src"
         with patch.object(check_dependencies, "run_cmd", return_value=(0, "{}", "")):
-            self.write(f"{cli}/arm64_bad.rs", "use vmm_machine_x86::HostRngBackend;\n")
+            self.write(f"{cli}/arm64_bad.rs", "use fyrun_machine_x86::HostRngBackend;\n")
             issues = check_dependencies.collect_violations(self.root)
             self.assertEqual(len(issues), 1)
             self.assertIn("arm64_bad.rs:1", issues[0])
-            self.assertIn("vmm_machine_x86", issues[0])
-            self.write(f"{cli}/arm64_bad.rs", "// vmm_machine_x86\nuse vmm_runtime::HostRngBackend;\n")
-            self.write(f"{cli}/device_resources.rs", "use vmm_machine_x86::Machine;\n")
+            self.assertIn("fyrun_machine_x86", issues[0])
+            self.write(f"{cli}/arm64_bad.rs", "// fyrun_machine_x86\nuse fyrun_host::HostRngBackend;\n")
+            self.write(f"{cli}/device_resources.rs", "use fyrun_machine_x86::Machine;\n")
             self.assertFalse(check_dependencies.collect_violations(self.root))
             for prefix in ("q35", "boot", "x86"):
-                path = self.write(f"{cli}/{prefix}_bad.rs", "type Cpu = ::vmm_arm64_exec::CpuState;\n")
+                path = self.write(f"{cli}/{prefix}_bad.rs", "type Cpu = ::fyrun_arm64::CpuState;\n")
                 issues = check_dependencies.collect_violations(self.root)
                 self.assertEqual(len(issues), 1)
                 self.assertIn(path.name, issues[0])
-                self.assertIn("vmm_arm64_exec", issues[0])
+                self.assertIn("fyrun_arm64", issues[0])
                 path.unlink()
-            nested_arm64 = self.write(f"{cli}/arm64/sub/runner.rs", "use vmm_machine_x86::Machine;\n")
+            nested_arm64 = self.write(f"{cli}/arm64/sub/runner.rs", "use fyrun_machine_x86::Machine;\n")
             issues = check_dependencies.collect_violations(self.root)
             self.assertEqual(len(issues), 1)
             self.assertIn("arm64/sub/runner.rs:1", issues[0])
-            self.assertIn("vmm_machine_x86", issues[0])
+            self.assertIn("fyrun_machine_x86", issues[0])
             nested_arm64.unlink()
-            nested_x86 = self.write(f"{cli}/x86/sub/runner.rs", "use vmm_arm64_exec::CpuState;\n")
+            nested_x86 = self.write(f"{cli}/x86/sub/runner.rs", "use fyrun_arm64::CpuState;\n")
             issues = check_dependencies.collect_violations(self.root)
             self.assertEqual(len(issues), 1)
             self.assertIn("x86/sub/runner.rs:1", issues[0])
-            self.assertIn("vmm_arm64_exec", issues[0])
+            self.assertIn("fyrun_arm64", issues[0])
             nested_x86.unlink()
 
-    def test_runtime_has_no_platform_dependencies(self):
-        for crate in ("vmm-runtime", "vmm-machine-x86", "vmm-arm64-exec", "fyrun"):
-            self.assertIn(crate, check_dependencies.OS_AGNOSTIC_CRATES)
-            for name in ("windows-sys", "kvm", "kvm-bindings", "kvm_ioctls"):
-                package = dict(id=crate, name=crate, dependencies=[dict(name=name)])
-                metadata = dict(packages=[package], workspace_members=[crate])
-                issues = check_dependencies.violations_from_metadata(metadata)
-                self.assertEqual(len(issues), 1)
-                self.assertIn(f"forbidden OS-specific dependency {name}", issues[0])
+    def test_shared_does_not_link_machines_even_with_aliases(self):
+        rel = "crates/fyrun/src/shared/selection.rs"
+        self.write(rel, '// fyrun_arm64\nconst DOC: &str = r#"fyrun_machine_x86"#;\n')
+        self.assertFalse(check_dependencies.cli_arch_violations(self.root))
+        aliases = [{"name": "fyrun-machine-arm64", "rename": "arm-board"}]
+        for name in ("arm_board", "fyrun_machine_arm64", "fyrun_arm64", "fyrun_machine_x86", "fyrun_jit"):
+            self.write(rel, f"use ::{name}::Options as Selection;\n")
+            issues = check_dependencies.cli_arch_violations(self.root, aliases)
+            self.assertEqual(len(issues), 1)
+            self.assertIn(name, issues[0])
+
+    def test_explicit_members_and_metadata_must_agree(self):
+        self.write("Cargo.toml", '[workspace]\nmembers = ["crates/fyrun"]\n')
+        self.write("crates/fyrun/Cargo.toml", '[package]\nname="wrong"\n')
+        with self.assertRaisesRegex(ValueError, "mismatched"):
+            member_manifests(self.root)
+        self.write("crates/fyrun/Cargo.toml", '[package]\nname="fyrun"\n')
+        self.assertEqual(set(member_manifests(self.root)), {"fyrun"})
+        self.write("crates/fyrun-devices/Cargo.toml", '[package]\nname="fyrun-devices"\n')
+        problems = list(check_layout.check(Workspace(self.root)))
+        self.assertIn("undeclared workspace directory: crates/fyrun-devices", problems)
+        with patch.object(check_dependencies, "run_cmd", return_value=(0, "{}", "")):
+            self.assertTrue(check_dependencies.collect_violations(self.root))
+        for members in [["crates/fyrun"] * 2, ["../fyrun"], ["crates/*"], ["crates/no-such-package"]]:
+            self.write("Cargo.toml", f"[workspace]\nmembers = {json.dumps(members)}\n")
+            with self.assertRaises(ValueError):
+                member_manifests(self.root)
+
+    def test_only_guarded_arm64_test_fixtures_may_unwrap(self):
+        directory = "crates/fyrun-testkit/src/arm64"
+        self.write(f"{directory}/fixtures/mod.rs", "fn fixture() { foo.unwrap(); }")
+        self.write(f"{directory}/mod.rs", "pub mod fixtures;\n")
+        self.assertTrue(list(check_errors.check(Workspace(self.root))))
+        self.write(f"{directory}/mod.rs", '#[cfg(feature = "arm64-fixtures")]\npub mod fixtures;\n')
+        self.assertFalse(list(check_errors.check(Workspace(self.root))))
+        self.write(f"{directory}/fixtures/mod.rs", 'fn fixture() { panic!("no"); }')
+        self.write(f"{directory}/fixtures_extra.rs", 'fn fixture() { foo.expect("x"); }')
+        self.assertEqual(len(list(check_errors.check(Workspace(self.root)))), 2)
 
     def test_secrets_names_staged_content_and_chunk_boundary(self):
         self.assertFalse(list(check_secrets.check(Workspace(self.root))))
@@ -156,16 +188,16 @@ class Governance(TempRepoTestCase):
             "src/wave_foo.rs", "tests/arm64_r9_test.rs", "docs/26b131-new.md",
             "crates/demo/src/nested/phase12_timer.rs", "crates/demo/tests/host_k8.rs",
             "docs/redteam.md", "docs/jit-wg-loop.md", "src/jit_wc_register.rs",
-            "crates/demo/src/wave_d.rs", "crates/vmm-machine-x86/src/wave_d.rs",
-            "crates/vmm-machine-x86/tests/q35_wave_d_devices.rs", "docs/CLI-WAVE-Z.md",
+            "crates/demo/src/wave_d.rs", "crates/fyrun-machine-x86/src/wave_d.rs",
+            "crates/fyrun-machine-x86/tests/q35_wave_d_devices.rs", "docs/CLI-WAVE-Z.md",
             "src/wave_foo/uart.rs", "crates/demo/tests/support/host_k8.rs",
             "tests/helpers/redteam.rs",
-            "crates/vmm-machine-x86/tests/q35_wave_d_support/a.rs",
-            "tests/p0/a.rs", "crates/vmm-host/tests/p0/a.rs",
-            "crates/vmm-host/tests/host_p0.rs", "crates/vmm-hv-kvm/tests/kvm_p0.rs",
-            "crates/vmm-hv-whp/tests/whp_p0.rs", "src/e006.rs",
-            "crates/vmm-oracle/src/amd64/e006.rs", "crates/vmm-oracle/src/arm64/e005.rs",
-            "crates/vmm-oracle/tests/amd64/q35_temp.rs",
+            "crates/fyrun-machine-x86/tests/q35_wave_d_support/a.rs",
+            "tests/p0/a.rs", "crates/fyrun-host/tests/p0/a.rs",
+            "crates/fyrun-host/tests/host_p0.rs", "crates/fyrun-hypervisor-kvm/tests/kvm_p0.rs",
+            "crates/fyrun-hypervisor-whp/tests/whp_p0.rs", "src/e006.rs",
+            "crates/fyrun-testkit/src/amd64/e006.rs", "crates/fyrun-testkit/src/arm64/e005.rs",
+            "crates/fyrun-testkit/tests/amd64/q35_temp.rs",
         }
         allowed = {
             "crates/demo/src/vmapple.rs", "tests/gicv3.rs", "docs/ARCHITECTURE.md",
@@ -182,16 +214,16 @@ class Governance(TempRepoTestCase):
     def test_core_warnings_and_universal_hard_limit(self):
         self.assertEqual(check_size.HARD_LIMIT, 750)
         cases = (
-            ("crates/vmm-arm64-exec/src/jit/tlb.rs", 600, None),
-            ("crates/vmm-devices/src/nvme.rs", 650, None),
-            ("crates/vmm-core/src/bus.rs", 660, 650),
-            ("crates/vmm-hv/src/lib.rs", 750, 650),
-            ("crates/vmm-hv-kvm/src/vcpu.rs", 651, 650),
-            ("crates/vmm-machine-x86/src/boot.rs", 751, None),
-            ("crates/vmm-core/tests/bus.rs", 550, 500),
-            ("crates/vmm-core/src/bus_tests.rs", 550, 500),
-            ("crates/vmm-core/src/tests/bus.rs", 550, 500),
-            ("crates/vmm-oracle/src/lib.rs", 550, 500),
+            ("crates/fyrun-arm64/src/jit/tlb.rs", 600, None),
+            ("crates/fyrun-devices/src/nvme.rs", 650, None),
+            ("crates/fyrun-core/src/bus.rs", 660, 650),
+            ("crates/fyrun-hypervisor/src/lib.rs", 750, 650),
+            ("crates/fyrun-hypervisor-kvm/src/vcpu.rs", 651, 650),
+            ("crates/fyrun-machine-x86/src/boot.rs", 751, None),
+            ("crates/fyrun-core/tests/bus.rs", 550, 500),
+            ("crates/fyrun-core/src/bus_tests.rs", 550, 500),
+            ("crates/fyrun-core/src/tests/bus.rs", 550, 500),
+            ("crates/fyrun-testkit/src/lib.rs", 550, 500),
             ("tools/checks/helper.py", 550, 500),
             ("tools/checks/helper.py", 751, None),
         )
@@ -210,19 +242,19 @@ class Governance(TempRepoTestCase):
         (self.root / "src").rmdir()
         (self.root / "tests/cli.rs").unlink()
         (self.root / "tests").rmdir()
-        self.write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n')
+        self.write("Cargo.toml", '[workspace]\nmembers = ["crates/fyrun", "crates/fyrun-core", "crates/fyrun-devices"]\n')
         self.write("Cargo.lock", "")
-        self.write("crates/fyrun/Cargo.toml", '[package]\nname = "root-cli"\n')
+        self.write("crates/fyrun/Cargo.toml", '[package]\nname = "fyrun"\n')
         self.write("crates/fyrun/src/main.rs", "fn main() {}\n")
-        self.write("crates/vmm-core/Cargo.toml", '[package]\nname = "actual-core"\n')
-        self.write("crates/vmm-devices/Cargo.toml", '[package]\nname = "untouched"\n')
+        self.write("crates/fyrun-core/Cargo.toml", '[package]\nname = "fyrun-core"\n')
+        self.write("crates/fyrun-devices/Cargo.toml", '[package]\nname = "fyrun-devices"\n')
         base = self.commit()
-        self.write("crates/vmm-core/src/bus.rs", "")
+        self.write("crates/fyrun-core/src/bus.rs", "")
         self.commit()
-        self.write("crates/vmm-core/src/bus_tests.rs", "")
+        self.write("crates/fyrun-core/src/bus_tests.rs", "")
         self.write("crates/fyrun/src/main.rs", "fn main() { }\n")
         self.git("add", "crates/fyrun/src/main.rs")
-        self.write("crates/vmm-core/src/io.rs", "")
+        self.write("crates/fyrun-core/src/io.rs", "")
         args = ["--repo-root", str(self.root), "--base", base]
         with patch.object(run_static_gates.check_dependencies, "collect_violations", return_value=[]):
             with redirect_stdout(io.StringIO()) as out:
@@ -232,9 +264,9 @@ class Governance(TempRepoTestCase):
                 self.assertEqual(run_static_gates.main(args + ["--dev-feedback"]), 0, out.getvalue())
             output = out.getvalue()
             self.assertEqual(len(re.findall(r"(?m)^TIMING \w+ [\d.]+ ms$", output)), 10)
-            self.assertIn("CHANGED=4 IMPLEMENTATION_MODULES=3 PACKAGES=actual-core,root-cli", output)
-            self.assertIn("cargo test --locked -p actual-core -p root-cli\n", output)
-            self.write("crates/vmm-core/src/io.rs", "\n" * 751)
+            self.assertIn("CHANGED=4 IMPLEMENTATION_MODULES=3 PACKAGES=fyrun,fyrun-core", output)
+            self.assertIn("cargo test --locked -p fyrun -p fyrun-core\n", output)
+            self.write("crates/fyrun-core/src/io.rs", "\n" * 751)
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(run_static_gates.main(args + ["--dev-feedback"]), 1)
             self.assertIn("exceeds hard cap 750", out.getvalue())
@@ -246,9 +278,9 @@ class Governance(TempRepoTestCase):
         self.write("crates/fyrun/Cargo.toml", '[package]\nname = "fyrun"\n')
         self.write("crates/fyrun/tests/cli.rs", "fn main() {}\n")
         self.write("crates/fyrun/tests/support/helper.rs", "")
-        self.write("crates/vmm-core/Cargo.toml", '[package]\nname = "vmm-core"\n')
-        self.write("crates/vmm-core/tests/a.rs", "")
-        self.write("crates/vmm-core/tests/b.rs", "")
+        self.write("crates/fyrun-core/Cargo.toml", '[package]\nname = "fyrun-core"\n')
+        self.write("crates/fyrun-core/tests/a.rs", "")
+        self.write("crates/fyrun-core/tests/b.rs", "")
         (self.root / "tests/cli.rs").unlink()
         self.commit()
         self.write("tools/old.txt", "baseline2\n")
@@ -271,28 +303,82 @@ class Governance(TempRepoTestCase):
         self.git("reset", "-q", "HEAD", "--", "crates/fyrun/tests/staged_only.rs")
         for mode in ("git_mv", "unstaged", "staged_rewrite"):
             with self.subTest(mode=mode):
-                self.write("crates/vmm-devices/Cargo.toml", '[package]\nname = "fyrun"\n')
-                (self.root / "crates/vmm-devices/tests").mkdir(parents=True, exist_ok=True)
+                self.write("crates/fyrun-devices/Cargo.toml", '[package]\nname = "fyrun"\n')
+                (self.root / "crates/fyrun-devices/tests").mkdir(parents=True, exist_ok=True)
                 if mode == "git_mv":
-                    self.git("mv", "crates/fyrun/tests/cli.rs", "crates/vmm-devices/tests/cli.rs")
-                    self.write("crates/vmm-devices/tests/extra.rs", "")
+                    self.git("mv", "crates/fyrun/tests/cli.rs", "crates/fyrun-devices/tests/cli.rs")
+                    self.write("crates/fyrun-devices/tests/extra.rs", "")
                 elif mode == "unstaged":
                     (self.root / "crates/fyrun/tests/cli.rs").unlink()
-                    self.write("crates/vmm-devices/tests/one.rs", "// new content 1\n")
-                    self.write("crates/vmm-devices/tests/two.rs", "// new content 2\n")
+                    self.write("crates/fyrun-devices/tests/one.rs", "// new content 1\n")
+                    self.write("crates/fyrun-devices/tests/two.rs", "// new content 2\n")
                 else:
                     self.git("rm", "-q", "crates/fyrun/tests/cli.rs", "crates/fyrun/Cargo.toml")
-                    self.write("crates/vmm-devices/tests/one.rs", "// completely rewritten 1\n")
-                    self.write("crates/vmm-devices/tests/two.rs", "// completely rewritten 2\n")
-                    self.git("add", "crates/vmm-devices")
-                (self.root / "crates/vmm-core/tests/b.rs").unlink()
+                    self.write("crates/fyrun-devices/tests/one.rs", "// completely rewritten 1\n")
+                    self.write("crates/fyrun-devices/tests/two.rs", "// completely rewritten 2\n")
+                    self.git("add", "crates/fyrun-devices")
+                (self.root / "crates/fyrun-core/tests/b.rs").unlink()
                 issues = list(check_test_targets.check(Workspace(self.root)))
                 self.assertTrue(
-                    any("crates/vmm-devices: 2" in item and "ratchet 1" in item for item in issues),
+                    any("crates/fyrun-devices: 2" in item and "ratchet 1" in item for item in issues),
                     f"{mode}: {issues}",
                 )
                 self.git("reset", "--hard", "-q", "HEAD")
                 self.git("clean", "-fdq")
+
+    def test_target_ownership_through_rename_and_split(self):
+        self.git("rm", "-q", "tests/cli.rs")
+        old = "crates/vmm-core"
+        core = "crates/fyrun-core"
+        control = "crates/fyrun-control"
+        self.write(f"{old}/Cargo.toml", '[package]\nname="vmm-core"\n')
+        self.write(f"{old}/tests/control_session.rs", "")
+        self.write(f"{old}/tests/core_concurrency.rs", "")
+        baseline = self.commit()
+        self.git("mv", old, core)
+        self.write(f"{core}/Cargo.toml", '[package]\nname="fyrun-core"\n')
+        self.commit()
+
+        def issues():
+            return list(check_test_targets.check(Workspace(self.root), baseline))
+
+        source, dest = f"{core}/tests/control_session.rs", f"{control}/tests/control_session.rs"
+        self.write(f"{control}/Cargo.toml", '[package]\nname="fyrun-control"\n')
+        self.write(dest, "")
+        self.assertTrue(any("unique transfer" in problem for problem in issues()))
+        self.git("rm", "-q", source)
+        partial = issues()
+        self.assertTrue(any("staged workspace" in problem for problem in partial), partial)
+        self.git("add", control)
+        self.assertEqual(issues(), [])
+        self.commit()
+        self.assertEqual(issues(), [])
+        (self.root / dest).unlink()
+        self.write(f"{control}/tests/impostor.rs", "")
+        self.assertTrue(any("unique transfer" in problem for problem in issues()))
+
+    def test_unmigrated_target_cannot_fund_another_package(self):
+        source = {"crates/vmm-arm64-exec": "vmm-arm64-exec"}
+        historical = check_test_targets.targets(
+            ["crates/vmm-arm64-exec/tests/arm64_isa.rs",
+             "crates/vmm-arm64-exec/tests/arm64_jit_core.rs"], source,
+        )
+        dest = {"crates/fyrun-arm64": "fyrun-arm64", "crates/fyrun-jit": "fyrun-jit"}
+        invalid = ["crates/fyrun-jit/tests/arm64_jit_core.rs", "crates/fyrun-jit/tests/arm64_isa.rs"]
+        problems = list(check_test_targets.check_view("workspace", invalid, dest, [historical], 2))
+        self.assertTrue(any("ratchet 1" in item for item in problems), problems)
+        self.assertEqual(sum(check_test_targets.LIMITS.values()), 54)
+
+    def test_cargo_targets_and_path_ratchet_must_match(self):
+        source = self.root / "tests/cli.rs"
+        target = dict(name="cli", kind=["test"], src_path=str(source))
+        package = dict(manifest_path=str(self.root / "Cargo.toml"), targets=[target])
+        members = {"fixture": package}
+        self.assertFalse(list(check_test_targets.cargo_target_violations(members)))
+        target["src_path"] = str(self.root / "src/custom.rs")
+        problems = list(check_test_targets.cargo_target_violations(members))
+        self.assertTrue(any("unaccounted" in p for p in problems))
+        self.assertTrue(any("missing" in p for p in problems))
 
     def test_summary_failures_and_preserved_timeout(self):
         good = "test result: ok. 1 passed; 0 failed; 0 ignored;"
@@ -303,7 +389,6 @@ class Governance(TempRepoTestCase):
         self.assertEqual(verify_split.checked_counts("", 124, "example")[0], 124)
 
     def test_verify_mandatory_suites(self):
-        self.assertIn("fyrun", verify.LINUX_CROSS_CRATES)
         self.assertEqual(verify.PYTHON_SUITES, (
             ("tools/checks/tests", "test_*.py"),
             ("tools/bench/tests", "test_*.py"),

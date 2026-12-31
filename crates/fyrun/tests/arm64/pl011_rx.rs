@@ -1,4 +1,5 @@
 //! Scripted PL011 input through both public ARM64 entry points.
+use fyrun_testkit::process::ManagedChild;
 use std::{
     fs::{self, File},
     path::PathBuf,
@@ -6,7 +7,6 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
-use vmm_oracle::process::ManagedChild;
 
 struct Rig(PathBuf);
 impl Drop for Rig {

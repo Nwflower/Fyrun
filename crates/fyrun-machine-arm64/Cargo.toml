@@ -1,0 +1,26 @@
+[package]
+name = "fyrun-machine-arm64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+jit-stats = ["fyrun-jit/jit-stats"]
+
+[dependencies]
+fyrun-control = { workspace = true, features = ["server"] }
+fyrun-memory.workspace = true
+fyrun-types.workspace = true
+fyrun-core.workspace = true
+fyrun-hypervisor.workspace = true
+fyrun-host.workspace = true
+fyrun-storage.workspace = true
+fyrun-devices.workspace = true
+fyrun-gpu-reims.workspace = true
+fyrun-gpu-native.workspace = true
+fyrun-arm64.workspace = true
+fyrun-jit.workspace = true
+
+[dev-dependencies]
+fyrun-testkit = { workspace = true, features = ["arm64-fixtures"] }

@@ -1,10 +1,10 @@
 //! CLI validation and executable Linux Image handover probes.
+use fyrun_testkit::process::ManagedChild;
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use vmm_oracle::process::ManagedChild;
 
 const BIN: &str = env!("CARGO_BIN_EXE_fyrun");
 

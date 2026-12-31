@@ -1,11 +1,11 @@
 //! Snapshot and serial regression tests for `fyrun arm64`.
+use fyrun_machine_arm64::platform::{ENTRY_DEFAULT_OFFSET, PL011_BASE, RAM_BASE};
+use fyrun_testkit::process::ManagedChild;
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use vmm_arm64_exec::platform::{ENTRY_DEFAULT_OFFSET, PL011_BASE, RAM_BASE};
-use vmm_oracle::process::ManagedChild;
 
 const ENTRY_PA: u64 = RAM_BASE + ENTRY_DEFAULT_OFFSET;
 const SEC_OFFSET: usize = 0x200;
@@ -215,17 +215,17 @@ fn u51_b01_pl011_over_64k_cross_batch_and_post_restore() {
     }
 
     // Direct post-restore full-capacity (64 KiB) PL011 TX buffer recovery test.
-    let cfg = vmm_arm64_exec::platform::Arm64MachineConfig::new(RAM_BASE, 16 << 20);
-    let m1 = vmm_arm64_exec::platform::Arm64Machine::new(cfg.clone()).unwrap();
+    let cfg = fyrun_machine_arm64::platform::Arm64MachineConfig::new(RAM_BASE, 16 << 20);
+    let m1 = fyrun_machine_arm64::platform::Arm64Machine::new(cfg.clone()).unwrap();
     for _ in 0..65_536 {
-        vmm_contracts::MmioHandler::mmio_write(m1.uart().as_ref(), 0, &b'F'.to_le_bytes());
+        fyrun_types::MmioHandler::mmio_write(m1.uart().as_ref(), 0, &b'F'.to_le_bytes());
     }
     assert_eq!(m1.uart().tx_bytes().unwrap().len(), 65_536);
     let snap = m1.save_smp_vmstate(&[m1.initial_cpu_state()]).unwrap();
-    let m2 = vmm_arm64_exec::platform::Arm64Machine::new(cfg).unwrap();
+    let m2 = fyrun_machine_arm64::platform::Arm64Machine::new(cfg).unwrap();
     let _cpus = m2.restore_smp_vmstate(&snap).unwrap();
     assert_eq!(m2.uart().drain_tx().unwrap().len(), 65_536);
-    vmm_contracts::MmioHandler::mmio_write(m2.uart().as_ref(), 0, &b'Z'.to_le_bytes());
+    fyrun_types::MmioHandler::mmio_write(m2.uart().as_ref(), 0, &b'Z'.to_le_bytes());
     assert_eq!(m2.uart().drain_tx().unwrap(), b"Z");
     // Also verify CLI restore drains pre-snapshot bytes and emits post-restore output.
     let mut fill_then_snap = Asm::default();

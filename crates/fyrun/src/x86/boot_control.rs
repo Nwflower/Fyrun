@@ -6,17 +6,17 @@ use crate::shared::native_mode::WindowArgs;
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use std::time::Instant;
 
-use vmm_contracts::VmmError;
-use vmm_core::control::{
+use fyrun_control::protocol::{
     CAP_DISPLAY_FIRST_FRAME, CAP_DISPLAY_WINDOW_STATE, CAP_INPUT_HOTKEY, CAP_MEMORY_PRIORITY_HIGH,
     CAP_VM_LOAD_STATE, ControlEndpointSpec, ControlError, ControlEvent, ControlEventHub,
     ControlHandler, DisplayInfoSnapshot, DisplayWindowState, PortForwardInfo, StatusSnapshot,
     VmInfoSnapshot,
 };
-use vmm_host::IpcAddress;
-use vmm_host::net::BoundPortForward;
-use vmm_host::window::{AgentCursorState, WindowThread};
-use vmm_machine_x86::{ControlServer, MachineControlHandle};
+use fyrun_host::IpcAddress;
+use fyrun_host::net::BoundPortForward;
+use fyrun_host::window::{AgentCursorState, WindowThread};
+use fyrun_machine_x86::{ControlServer, MachineControlHandle};
+use fyrun_types::VmmError;
 
 /// Converts bound host port forwards into Control Plane wire payloads.
 pub(crate) fn to_forward_infos(forwards: &[BoundPortForward]) -> Vec<PortForwardInfo> {

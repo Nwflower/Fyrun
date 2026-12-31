@@ -1,13 +1,13 @@
 //! Bounded configuration input. Worker::launch checks the executable it actually starts.
+use fyrun_host::IpcAddress;
+use fyrun_machine_x86::PluginSpec;
+use fyrun_types::RdbpHandshake;
 use serde::Deserialize;
 use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
-use vmm_contracts::RdbpHandshake;
-use vmm_host::IpcAddress;
-use vmm_machine_x86::PluginSpec;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -3,8 +3,23 @@ use super::boot_control::{BootControlHandler, start_control_server};
 use super::boot_window::BootWindowHandles;
 use super::q35_args::Args;
 use super::snapshot::{publish, restore, validate_snapshot_target};
-use crate::arm64::snapshot::combine;
 use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
+use fyrun_control::protocol::{ControlEndpointSpec, ControlHandler, PortForwardInfo};
+use fyrun_devices::{
+    PciSlot,
+    pc::routing::slot_gsi,
+    virtio::{NetBackend, SendOutcome},
+};
+use fyrun_host::HostLibrary;
+use fyrun_host::output::combine;
+use fyrun_machine_x86::{
+    BootMedia, Machine, MachineControlHandle, NativeGpuOptions, PlatformOptions, Topology,
+    X86GuestProfile, native_gpu_factory,
+};
+use fyrun_types::{
+    AudioBackend, AudioDirection, AudioFormat, DisplayMode, Gpa, GuestArch, ReimsGpuConfig,
+    VcpuRunControl as Run, VmmError,
+};
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -16,21 +31,6 @@ use std::{
         mpsc::{Receiver, RecvTimeoutError},
     },
     time::{Duration, Instant},
-};
-use vmm_contracts::{
-    AudioBackend, AudioDirection, AudioFormat, DisplayMode, Gpa, GuestArch, ReimsGpuConfig,
-    VcpuRunControl as Run, VmConfig, VmmError,
-};
-use vmm_core::control::{ControlEndpointSpec, ControlHandler, PortForwardInfo};
-use vmm_devices::{
-    PciSlot,
-    pc::routing::slot_gsi,
-    virtio::{NetBackend, SendOutcome},
-};
-use vmm_host::HostLibrary;
-use vmm_machine_x86::{
-    Boot, Machine, MachineControlHandle, NativeGpuOptions, PlatformOptions, Topology,
-    X86GuestProfile, native_gpu_factory,
 };
 
 type Result<T> = std::result::Result<T, VmmError>;
@@ -88,23 +88,13 @@ fn read(p: &Path) -> Result<Vec<u8>> {
 
 fn machine(a: &mut Args<'_>) -> Result<Machine> {
     #[cfg(target_os = "linux")]
-    vmm_machine_x86::probe_kvm()?;
-    let cfg = VmConfig {
-        arch: GuestArch::X86_64,
-        vcpu_count: a.cpus,
-        enable_x2apic: false,
-        intercept_msr_gp: a.code.is_some(),
-        cpuid_policy: vec![],
-    };
+    fyrun_machine_x86::probe_kvm()?;
     let profile = if a.apple.is_some() {
         X86GuestProfile::MacOsQ35
     } else {
         X86GuestProfile::LinuxGpu
     };
-    let mut topology = Topology::new(profile.blueprint(a.cpus)?, a.ram, None)?;
-    if let Some(bytes) = a.pool {
-        topology = topology.with_pool_size(bytes)?;
-    }
+    let topology = Topology::for_profile(profile, a.cpus, a.ram, a.pool)?;
     let platform = PlatformOptions {
         mmio64: a.mmio64,
         nographic: a.apple.is_none()
@@ -118,42 +108,18 @@ fn machine(a: &mut Args<'_>) -> Result<Machine> {
         bootorder: a.bootorder.take(),
         ..Default::default()
     };
-    let (image, aux);
-    let boot = if let Some(path) = a.code {
-        image = read(path)?;
-        aux = match a.vars {
-            Some(p) => read(p)?,
-            None => {
-                // Fill the remainder of a split 2/4 MiB flash with erased bytes.
-                let span: usize = if image.len() < 2 << 20 {
-                    2 << 20
-                } else {
-                    4 << 20
-                };
-                vec![0xff; span.saturating_sub(image.len()).max(4096)]
-            }
-        };
-        Boot::Ovmf {
-            code: &image,
-            vars: &aux,
-        }
+    let media = if let Some(path) = a.code {
+        BootMedia::firmware(read(path)?, a.vars.map(read).transpose()?)
     } else {
-        image = read(a.kernel.ok_or_else(|| error("missing kernel"))?)?;
-        aux = a.initrd.map(read).transpose()?.unwrap_or_default();
-        Boot::Linux {
-            bzimage: &image,
-            initrd: &aux,
-            cmdline: a.cmdline.unwrap_or("console=ttyS0,115200n8"),
-        }
+        BootMedia::linux(
+            read(a.kernel.ok_or_else(|| error("missing kernel"))?)?,
+            a.initrd.map(read).transpose()?.unwrap_or_default(),
+            a.cmdline.unwrap_or("console=ttyS0,115200n8").to_owned(),
+            None,
+        )
+        .map_err(error)?
     };
-    #[cfg(windows)]
-    {
-        Machine::whp_with_platform(topology, cfg, boot, platform)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Machine::kvm_with_platform(topology, cfg, boot, platform)
-    }
+    Machine::boot_native(topology, &media, platform)
 }
 
 fn attach(m: &mut Machine, a: &Args<'_>, library: Option<Arc<HostLibrary>>) -> Result<()> {
@@ -181,11 +147,11 @@ fn attach(m: &mut Machine, a: &Args<'_>, library: Option<Arc<HostLibrary>>) -> R
     if let Some(cid) = a.cid {
         if a.plugin
             .as_ref()
-            .is_some_and(|p| p.hello.kind == vmm_contracts::RdbpDeviceKind::Vsock)
+            .is_some_and(|p| p.hello.kind == fyrun_types::RdbpDeviceKind::Vsock)
         {
             m.attach_plugin_vsock(cid)?;
         } else {
-            m.attach_virtio_vsock(vmm_machine_x86::VsockPort::new(cid, a.socket.as_ref())?)?;
+            m.attach_virtio_vsock(fyrun_machine_x86::VsockPort::new(cid, a.socket.as_ref())?)?;
         }
     }
     if let Some(lib) = library {
@@ -289,7 +255,7 @@ fn prepare<'a>(
     let virtio = a.gpu.or(a.wave.gpu).is_none() && (a.display.is_some() || a.screenshot.is_some());
     let window = if a.native.requested() {
         let handles = BootWindowHandles {
-            gpu: m.attach_virtio_gpu(vmm_devices::virtio::GpuDisplayConfig {
+            gpu: m.attach_virtio_gpu(fyrun_devices::virtio::GpuDisplayConfig {
                 width,
                 height,
                 scanouts: 1,
@@ -302,7 +268,7 @@ fn prepare<'a>(
         Some(("FyRun".into(), handles))
     } else {
         if virtio {
-            m.attach_virtio_gpu(vmm_devices::virtio::GpuDisplayConfig {
+            m.attach_virtio_gpu(fyrun_devices::virtio::GpuDisplayConfig {
                 width,
                 height,
                 scanouts: 1,
@@ -383,7 +349,7 @@ fn execute(
                 return Err(error("--screenshot-out: inactive scanout 0"));
             }
             let png = frame.encode_png()?;
-            crate::arm64::snapshot::publish_with(path, "q35-screen", |out| {
+            fyrun_host::output::publish_with(path, "q35-screen", |out| {
                 out.write_all(&png).map_err(error)
             })?;
         }
@@ -413,12 +379,12 @@ fn start(
             profile.id
         );
     }
-    crate::arm64::io::ensure_distinct_disks(a.nvme.as_ref(), a.blk.as_ref())?;
-    let devices = crate::shared::device_resources::Devices::open(&a.wave, false)?;
-    let forwards = devices.forwards();
+    crate::shared::device_resources::ensure_distinct_disks(a.nvme.as_ref(), a.blk.as_ref())?;
+    let devices = super::devices::open(&a.wave)?;
+    let forwards = super::devices::forwards(&devices);
     let mut m = machine(a)?;
     attach(&mut m, a, lib)?;
-    if let Err(e) = devices.attach_q35(&mut m, &a.wave) {
+    if let Err(e) = super::devices::attach(devices, &mut m, &a.wave) {
         return combine(Err(e), close(m, quiesced));
     }
     execute(m, a, forwards, quiesced)

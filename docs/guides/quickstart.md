@@ -1,31 +1,27 @@
 # FyRun（符译）快速上手指南
 
-本指南面向首次使用 **FyRun（符译）v0.1.0** 的用户，介绍如何从源码构建、检测宿主机虚拟化环境、启动 x86-64 与 ARM64 Linux 客体、管理本地虚拟磁盘，以及为 `Reims-Go` 等外部前端打包便携运行时归档。
-
-> 所有操作系统内核、初始化内存盘、固件和虚拟磁盘镜像均需由用户自行准备，并置于代码仓库之外。
+只想查看命令或管理虚拟磁盘，可以跳过虚拟化检查。启动系统时，请自行准备所需的内核、固件或磁盘镜像，并将文件放在仓库之外。
 
 ## 1. 环境要求
 
-- **操作系统与虚拟化接口**：
-  - **Windows x64**：启用「Windows 虚拟机监控程序平台」（Windows Hypervisor Platform，WHP）。
-  - **Linux x64**：启用 KVM 并确保当前用户可访问 `/dev/kvm`。
-- **构建工具**：stable Rust 工具链（`cargo` 与 `rustc`）。
-- **可选运行期组件**：如需开启外部图形加速后端（例如 `reims-vgpu` 或 VirGL 3D），可在启动时通过显式参数指定用户自备的渲染库路径。
+FyRun 支持 Windows x64 和 Linux x64。从源码构建需要稳定版 Rust。已有可执行文件的用户可以跳过构建步骤。
+
+运行 x86-64 虚拟机还需要开启系统的硬件虚拟化支持。Windows 用户请启用“Windows 虚拟机监控程序平台”（WHP）。Linux 用户请启用 KVM，并确认当前用户可访问 `/dev/kvm`。
 
 ## 2. 从源码构建
 
-在仓库根目录执行锁定依赖的发布模式构建：
+在仓库根目录运行以下命令。
 
-```bash
+```sh
 cargo build --locked --release --bin fyrun
 ```
 
-构建完成后，可执行文件位于：
+下文用 `fyrun` 代表编译好的程序。如果没有将它加入 `PATH`，可以在仓库根目录用下面的路径代替命令中的 `fyrun`。
 
-- Windows：`target/release/fyrun.exe`
-- Linux：`target/release/fyrun`
-
-建议将上述目录加入系统环境变量 `PATH`，或使用完整路径调用 `fyrun`。
+| 系统 | 查看版本 |
+| --- | --- |
+| Windows（PowerShell） | `.\.debug\target\release\fyrun.exe --version` |
+| Linux | `./.debug/target/release/fyrun --version` |
 
 ## 3. 探测宿主机虚拟化能力
 
@@ -41,9 +37,9 @@ fyrun probe
 
 ## 4. 启动 Linux 客体
 
-### 4.1 x86-64 Linux（Windows WHP）
+### 4.1 x86-64 Linux
 
-使用 `fyrun boot` 通过标准 PC（Q35）平台直接引导 Linux `bzImage` 内核：
+以下示例在 Windows 上用 `fyrun boot` 直接启动 Linux 内核。请将示例路径替换为自己的文件路径。
 
 ```powershell
 fyrun boot `
@@ -58,9 +54,9 @@ fyrun boot `
 
 也可以将 `--kernel` 替换为 `--firmware-code path\to\OVMF_CODE_4M.fd`（可选搭配 `--firmware-vars`）以 UEFI 方式启动。如需使用跨平台 Q35 入口，可在 Windows 或 Linux 上改用 `fyrun run --arch x86_64`。
 
-### 4.2 ARM64 Linux（Windows / Linux）
+### 4.2 ARM64 Linux
 
-使用 `fyrun arm64`（等价于 `fyrun run --arch arm64`）启动 ARM64 Linux 内核（如 Alpine Linux 6.12）：
+在 Windows 或 Linux 上都可以用 `fyrun arm64` 启动 ARM64 版 Linux。以下示例使用 Bash 的换行写法，在 PowerShell 中请把命令写在一行并去掉行末的反斜杠。
 
 ```bash
 fyrun arm64 \
@@ -80,7 +76,7 @@ fyrun arm64 \
 - `--engine jit|interp`：选择即时编译引擎（x86-64 宿主默认）或参考解释器。
 - `--pauth full|impdef|null`：设置指针认证策略（默认 `full`）。
 - `--serial-log <路径>`：将串口输出写入新文件；搭配 `--expect <文本>` 可在看到预期关键字后自动正常退出。
-- `--timeout-secs <秒>`：设定运行超时上限（超时退出码为 `3`）。
+- `--timeout-secs <秒>`：设定运行超时上限。
 
 如需运行实验性的 Apple 虚拟化兼容平台，请指定 `--machine-profile vmapple` 并提供相应固件或引导参数。
 

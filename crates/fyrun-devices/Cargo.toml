@@ -1,0 +1,13 @@
+[package]
+name = "fyrun-devices"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fyrun-types.workspace = true
+
+[dev-dependencies]
+fyrun-memory.workspace = true
+fyrun-storage.workspace = true

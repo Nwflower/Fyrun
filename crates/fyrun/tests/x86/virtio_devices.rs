@@ -1,4 +1,11 @@
 //! Real CLI children, bounded waits, and on-wire checks independent of host hardware.
+use fyrun_host::{
+    IpcAddress, IpcListener, IpcStream,
+    net::{NetSend, SwitchPort},
+    usb::*,
+    wireless::{Advertising, Queue, Reception, Transmission, WirelessBusPeer},
+};
+use fyrun_testkit::process::ManagedChild;
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -7,13 +14,6 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
-use vmm_host::{
-    IpcAddress, IpcListener, IpcStream,
-    net::{NetSend, SwitchPort},
-    usb::*,
-    wireless::{Advertising, Queue, Reception, Transmission, WirelessBusPeer},
-};
-use vmm_oracle::process::ManagedChild;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -287,8 +287,8 @@ fn usb_relay_transfers_bytes_and_releases_listener() {
 
 // A failed comparison traps via HVC #1 before writing any success marker.
 fn guest() -> Vec<u8> {
-    use vmm_arm64_exec::platform::{ECAM_BASE, PL011_BASE};
-    use vmm_devices::PciSlot;
+    use fyrun_devices::PciSlot;
+    use fyrun_machine_arm64::platform::{ECAM_BASE, PL011_BASE};
     fn mov(reg: u32, value: u32) -> [u32; 2] {
         [
             0x52800000 | (value & 0xffff) << 5 | reg,

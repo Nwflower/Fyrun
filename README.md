@@ -64,4 +64,4 @@ The ARM64 Git checkout times include about five seconds of hostname resolution. 
 
 ---
 
-[Contributing](CONTRIBUTING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [License](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Workspace migration (Chinese)](docs/guides/workspace-refactoring.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [License](LICENSE)

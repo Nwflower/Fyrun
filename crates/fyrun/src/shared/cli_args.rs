@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-use vmm_core::control::ControlEndpointSpec;
+use fyrun_control::protocol::ControlEndpointSpec;
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-use vmm_host::net::{DEFAULT_GUEST_MAC, PortForwardSpec, parse_mac};
+use fyrun_devices::virtio::GpuBackendKind;
 #[cfg(any(all(windows, target_arch = "x86_64"), test))]
-use vmm_machine_x86::GpuBackendKind;
+use fyrun_host::net::{DEFAULT_GUEST_MAC, PortForwardSpec, parse_mac};
 
 pub(crate) const EXIT_OK: u8 = 0;
 pub(crate) const EXIT_RUNTIME_ERR: u8 = 1;

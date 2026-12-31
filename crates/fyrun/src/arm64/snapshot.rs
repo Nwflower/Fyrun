@@ -1,22 +1,22 @@
 //! Exit snapshots and control RPCs share the same ARM64 snapshot format.
-pub(crate) use vmm_arm64_exec::platform::snapshot::{
-    PAGE, combine, load_snapshot, publish_with, save_snapshot, validate_new_target,
+pub(crate) use fyrun_machine_arm64::platform::snapshot::{
+    PAGE, combine, publish_with, save_snapshot, validate_new_target,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
-    use vmm_arm64_exec::platform::{
+    use fyrun_machine_arm64::platform::{
         Arm64Machine,
         snapshot::{load_snapshot_with_cap, save_snapshot_with_cap},
     };
-    use vmm_contracts::VmmError;
+    use fyrun_types::VmmError;
+    use std::{fs, path::PathBuf};
     type Result<T> = std::result::Result<T, VmmError>;
     use crate::arm64::io::flush_writable_disks;
+    use fyrun_machine_arm64::platform::{Arm64MachineConfig, RAM_BASE};
+    use fyrun_types::{BlockBackend, BlockCaps, DiskFormat};
     use std::sync::Arc;
-    use vmm_arm64_exec::platform::{Arm64MachineConfig, RAM_BASE};
-    use vmm_contracts::{BlockBackend, BlockCaps, DiskFormat};
 
     struct FailFlushDisk;
     impl BlockBackend for FailFlushDisk {

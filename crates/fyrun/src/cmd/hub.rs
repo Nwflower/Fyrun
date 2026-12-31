@@ -1,6 +1,8 @@
 //! Standalone local interconnects. Only the main thread owns the hub.
 use super::usb_cable::Cable;
 use crate::shared::{cli_args::AppError, device_options};
+use fyrun_host::{net::VirtualSwitchHub, wireless::WirelessBusHub};
+use fyrun_types::VmmError;
 use std::{
     io::{self, BufRead, Write},
     process::ExitCode,
@@ -10,8 +12,6 @@ use std::{
     },
     time::Duration,
 };
-use vmm_contracts::VmmError;
-use vmm_host::{net::VirtualSwitchHub, wireless::WirelessBusHub};
 
 const HELP: &str = r"Usage: fyrun hub net-switch --listen <addr> [--nat]
        fyrun hub usb-cable --listen <addr>
@@ -146,7 +146,7 @@ pub fn run(args: &[String]) -> Result<ExitCode, AppError> {
         ),
         _ => return Err(AppError::Cli(format!("unknown hub {kind}\n{HELP}"))),
     };
-    vmm_host::console::install_ctrl_c_flag(&INTERRUPTED)
+    fyrun_host::console::install_ctrl_c_flag(&INTERRUPTED)
         .map_err(|e| AppError::Runtime(e.to_string()))?;
     let mut hub = if let Some(host) = host {
         Cable::bind(&addr, host).map(Box::new).map(Hub::Cable)

@@ -110,15 +110,6 @@ def slow_tail(rows):
     return sorted(slow, key=lambda row: (-row["duration_ms"], row["kind"], row["name"]))
 
 
-ALTERNATIVE_SOURCES = {
-    "mmu.rs": ("exec/mmu.rs", "platform/mmu.rs"),
-    "atomic.rs": ("exec/atomic.rs",),
-    "jit/fast_traps.rs": ("jit/lower/fast_traps.rs", "jit/emit/fast_traps.rs", "jit/tlb/fast_traps.rs"),
-    "jit/lower_mem.rs": ("jit/lower/mem.rs", "jit/lower/lower_mem.rs"),
-    "jit/asid_banks.rs": ("jit/tlb/asid_banks.rs", "jit/lower/asid_banks.rs"),
-}
-
-
 @dataclass(frozen=True)
 class Mutation:
     name: str
@@ -126,35 +117,24 @@ class Mutation:
     before: str
     after: str
     test: str
+    package: str
+    test_package: str
+    target: str | None
 
     def path(self, root):
-        base = root / "crates/vmm-arm64-exec/src"
-        base_resolved = base.resolve()
-        source_rel = Path(self.source)
-        if source_rel.is_absolute():
+        if not re.fullmatch(r"fyrun-[a-z0-9-]+", self.package):
+            raise ValueError(f"invalid source package {self.package}")
+        base = root / "crates" / self.package / "src"
+        relative = Path(self.source)
+        path = base / relative
+        if (relative.is_absolute() or not base.resolve().is_relative_to(root.resolve())
+                or not path.resolve().is_relative_to(base.resolve())):
             raise ValueError(f"invalid source {self.source}")
-        primary = base / source_rel
-        if not primary.resolve().is_relative_to(base_resolved):
-            raise ValueError(f"invalid source {self.source}")
-        if primary.is_file():
-            return primary
-        for alt in ALTERNATIVE_SOURCES.get(self.source, ()):
-            candidate = base / Path(alt)
-            if candidate.resolve().is_relative_to(base_resolved) and candidate.is_file():
-                return candidate
-        if base.is_dir():
-            matches = [
-                p for p in sorted(base.rglob(source_rel.name))
-                if p.is_file() and p.resolve().is_relative_to(base_resolved)
-            ]
-            if len(matches) == 1:
-                return matches[0]
-        return primary
+        return path
 
     def command(self):
-        target = self.test.partition("::")[0]
-        selector = ["--lib"] if target == "jit" else ["--test", "arm64_" + target]
-        return ["cargo", "test", "--locked", "-p", "vmm-arm64-exec", *selector,
+        selector = ["--lib"] if self.target is None else ["--test", self.target]
+        return ["cargo", "test", "--locked", "-p", self.test_package, *selector,
                 "--", "--exact", self.test]
 
 
@@ -163,19 +143,24 @@ BANK_TEST = ("jit_memory::invalidation::persistent_banks_survive_svc_eret_pan_tt
 CATALOG = (
     Mutation("write_as_read", "mmu.rs",
              "AccessKind::Write => mapping.write,", "AccessKind::Write => mapping.read,",
-             "isa::mmu::cached_read_permission_does_not_grant_write_and_fault_suppresses_writeback"),
+             "isa::mmu::cached_read_permission_does_not_grant_write_and_fault_suppresses_writeback",
+             "fyrun-arm64", "fyrun-arm64", "arm64_isa"),
     Mutation("miss_crossing_store", "atomic.rs",
              "self.size != 0 && self.pa - pa < size", "self.size != 0 && self.pa == pa",
-             "jit_core::parity::independent_monitor_lines_do_not_serialize_and_crossing_range_invalidates"),
-    Mutation("svc_syndrome", "jit/fast_traps.rs",
+             "jit_core::parity::independent_monitor_lines_do_not_serialize_and_crossing_range_invalidates",
+             "fyrun-arm64", "fyrun-jit", "arm64_jit_core"),
+    Mutation("svc_syndrome", "fast_traps.rs",
              "0x5600_0000 | u64::from(imm),", "0x5400_0000 | u64::from(imm),",
-             "jit::fast_traps::tests::svc_mrs_esr_pauth_sp_el0_eret_loop_zero_slow_steps"),
-    Mutation("post_index_writeback", "jit/lower_mem.rs",
+             "fast_traps::tests::svc_mrs_esr_pauth_sp_el0_eret_loop_zero_slow_steps",
+             "fyrun-jit", "fyrun-jit", None),
+    Mutation("post_index_writeback", "lower/mem.rs",
              "Index::Post => self.lea(R11, Ax, off as i32),",
              "Index::Post => self.lea(R11, Ax, 0),",
-             "jit_memory::access::base_clobber_writeback_and_overlapping_signed_loads"),
-    Mutation("merge_pan_banks", "jit/asid_banks.rs",
-             "(_, true) => BANK_EL1_PAN1,", "(_, true) => BANK_EL1_PAN0,", BANK_TEST),
+             "jit_memory::access::base_clobber_writeback_and_overlapping_signed_loads",
+             "fyrun-jit", "fyrun-jit", "arm64_jit_memory"),
+    Mutation("merge_pan_banks", "tlb/asid_banks.rs",
+             "(_, true) => BANK_EL1_PAN1,", "(_, true) => BANK_EL1_PAN0,", BANK_TEST,
+             "fyrun-jit", "fyrun-jit", "arm64_jit_memory"),
 )
 
 
@@ -232,9 +217,10 @@ def audit(root, timeout, catalog=CATALOG):
         verify_catalog(copy, catalog)
         controls = set()
         for item in catalog:
-            if item.test not in controls and run_case(copy, item, timeout) != "passed":
+            key = (item.test_package, item.target, item.test)
+            if key not in controls and run_case(copy, item, timeout) != "passed":
                 raise ValueError(f"{item.name}: baseline test failed")
-            controls.add(item.test)
+            controls.add(key)
         for item in catalog:
             path = item.path(copy)
             original = path.read_bytes()

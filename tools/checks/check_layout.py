@@ -1,12 +1,16 @@
 """Enforce root and second-level workspace directory/file whitelist."""
 from pathlib import PurePosixPath
 
+from check_dependencies import ALLOWLIST
+from workspace import git_paths, member_manifests
+
 ROOT_FILES = {
     "CONTRIBUTING.md",
     "Cargo.lock",
     "Cargo.toml",
     "LICENSE",
     "README.md",
+    "README.zh-CN.md",
     "THIRD_PARTY_NOTICES.md",
     "rustfmt.toml",
     ".editorconfig",
@@ -14,23 +18,7 @@ ROOT_FILES = {
     ".gitignore",
 }
 DIRECTORIES = {
-    "crates": {
-        "fyrun",
-        "vmm-arm64-exec",
-        "vmm-contracts",
-        "vmm-core",
-        "vmm-devices",
-        "vmm-gpu-native",
-        "vmm-host",
-        "vmm-hv",
-        "vmm-hv-kvm",
-        "vmm-hv-whp",
-        "vmm-machine-x86",
-        "vmm-oracle",
-        "vmm-reims-gpu",
-        "vmm-runtime",
-        "vmm-storage",
-    },
+    "crates": set(ALLOWLIST),
     "docs": {"assets", "guides", "reference"},
     ".github": {"workflows"},
     "tools": {"checks", "bench", "release"},
@@ -56,13 +44,25 @@ def check(ws):
         if folder.is_dir() and not folder.is_symlink():
             for child in folder.iterdir():
                 entries.add((parent, child.name, child.is_dir()))
+    # A deleted legacy directory can still exist in HEAD and the index until
+    # the move is staged. Keep checking any staged additions hidden on disk.
+    staged = git_paths(ws.root, "diff", "--cached", "--name-only", "-z", "--no-renames")
     for name in ws.files:
+        if name not in staged and not (ws.root / name).exists():
+            continue
         parts = PurePosixPath(name).parts
         if parts[0] in IGNORED_ROOT:
             continue
         entries.add(("", parts[0], len(parts) > 1))
         if len(parts) > 1 and parts[0] in DIRECTORIES:
             entries.add((parts[0], parts[1], len(parts) > 2))
+    if (ws.root / "Cargo.toml").is_file():
+        members = member_manifests(ws.root)
+        for package in sorted({n for parent, n, is_dir in entries if parent == "crates" and is_dir} - members.keys()):
+            yield f"undeclared workspace directory: crates/{package}"
+        for manifest in sorted((ws.root / "crates").rglob("Cargo.toml")):
+            if manifest not in members.values():
+                yield f"undeclared package manifest: {manifest.relative_to(ws.root).as_posix()}"
     for parent, name, directory in sorted(entries):
         allowed = DIRECTORIES[parent] if (parent and directory) else (
             DIRECTORIES if directory else (FILES.get(parent, set()) if parent else ROOT_FILES)

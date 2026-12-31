@@ -1,16 +1,16 @@
 //! Zero-`qemu-img` native RAW / QCOW2 disk image CLI (`fyrun img`).
 use super::img_ops;
 use crate::shared::cli_args::{AppError, EXIT_OK};
+use fyrun_storage::{
+    DiskFormat, RawImageBackend, convert_qcow2_to_raw, convert_raw_to_qcow2, create_qcow2,
+    inspect_image, validate_disk_size,
+};
 use serde::Serialize;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
-use vmm_storage::{
-    DiskFormat, RawImageBackend, convert_qcow2_to_raw, convert_raw_to_qcow2, create_qcow2,
-    inspect_image, validate_disk_size,
-};
 pub(super) const DEFAULT_CLUSTER_BITS: u32 = 16;
 const MAX_BACKING_DEPTH: usize = 64;
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -203,7 +203,7 @@ impl StagedOutput {
         Err(AppError::Runtime("no unique staging dir".to_owned()))
     }
     pub(super) fn commit(self) -> Result<(), AppError> {
-        self.commit_with(vmm_host::fs_ops::atomic_publish)
+        self.commit_with(fyrun_host::fs_ops::atomic_publish)
     }
     fn commit_with<F>(self, publish_fn: F) -> Result<(), AppError>
     where
@@ -324,7 +324,7 @@ fn cmd_info(args: &[String]) -> Result<(), AppError> {
     deny(o.to_format.is_some() || o.cluster_bits.is_some(), "info")?;
     deny(o.backing.is_some() || o.overwrite || o.compact, "info opts")?;
     let path = PathBuf::from(&o.pos[0]);
-    let info = vmm_storage::qcow2_img::inspect_for_maintenance(&path)
+    let info = fyrun_storage::qcow2_img::inspect_for_maintenance(&path)
         .map_err(|e| at("inspect", &path, e))?;
     let file_size = fs::metadata(&path).map_err(|e| at("stat", &path, e))?.len();
     let qcow2 = info.format == DiskFormat::Qcow2V3;

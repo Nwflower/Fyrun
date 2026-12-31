@@ -91,7 +91,7 @@ MANIFEST = {
     "tier-a": {
         "holdout": False, "allow_histogram_inspection": True,
         "workloads": [asdict(spec) for spec in build_catalog("tier-a")],
-        "export": ["cargo", "test", "--locked", "-p", "vmm-oracle", "--lib",
+        "export": ["cargo", "test", "--locked", "-p", "fyrun-testkit", "--lib",
                    "export_tier_a_images", "--", "--ignored"],
         "attribution_args": ["--suite", "tier-a", "--baremetal-dir", ".debug/oracle/tier-a"],
     },

@@ -1,6 +1,6 @@
 pub(crate) mod args;
 mod channels;
-mod control;
+mod devices;
 pub(crate) mod io;
 mod placement;
 pub(crate) mod run;

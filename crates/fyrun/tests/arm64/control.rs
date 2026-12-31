@@ -1,4 +1,6 @@
 //! End-to-end ARM64 v1 RPC over inherited pipes and native local IPC.
+use fyrun_host::{IpcAddress, IpcStream};
+use fyrun_testkit::process::ManagedChild;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -7,8 +9,6 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-use vmm_host::{IpcAddress, IpcStream};
-use vmm_oracle::process::ManagedChild;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 struct Rig(PathBuf);

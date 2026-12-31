@@ -1,0 +1,19 @@
+[package]
+name = "fyrun-jit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+jit-stats = []
+
+[dependencies]
+fyrun-arm64.workspace = true
+fyrun-host.workspace = true
+fyrun-types.workspace = true
+
+[dev-dependencies]
+fyrun-memory.workspace = true
+fyrun-machine-arm64.workspace = true
+fyrun-testkit = { workspace = true, features = ["arm64-fixtures"] }

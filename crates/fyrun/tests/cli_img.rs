@@ -1,5 +1,7 @@
 //! End-to-end integration tests for `fyrun img` (zero external `qemu-img`).
 
+use fyrun_storage::{BackingPolicy, BlockBackend, Qcow2Backend};
+use fyrun_testkit::{process::ManagedChild, x86::OwnedTempDir};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -7,8 +9,6 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use vmm_oracle::{amd64::OwnedTempDir, process::ManagedChild};
-use vmm_storage::{BackingPolicy, BlockBackend, Qcow2Backend};
 
 fn scratch() -> OwnedTempDir {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

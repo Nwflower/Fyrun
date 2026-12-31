@@ -1,5 +1,7 @@
 //! Stopped-machine snapshots for boot and run.
-use crate::arm64::snapshot::publish_with;
+use fyrun_host::output::publish_with;
+use fyrun_machine_x86::Machine;
+use fyrun_types::VmmError;
 #[cfg(windows)]
 use std::path::{Component, Prefix};
 use std::{
@@ -7,8 +9,6 @@ use std::{
     io::BufReader,
     path::Path,
 };
-use vmm_contracts::VmmError;
-use vmm_machine_x86::Machine;
 
 type Result<T> = std::result::Result<T, VmmError>;
 fn error(e: impl ToString) -> VmmError {

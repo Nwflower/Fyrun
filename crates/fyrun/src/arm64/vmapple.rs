@@ -1,7 +1,7 @@
 //! vmapple identity and media options, and raw boot payloads for either board.
 use crate::shared::device_options::Disk;
+use fyrun_machine_arm64::platform::Arm64MachineProfile;
 use std::{collections::VecDeque, path::Path, time::Duration};
-use vmm_arm64_exec::platform::Arm64MachineProfile;
 
 #[derive(Default)]
 pub(crate) struct BootOptions<'a> {
@@ -21,7 +21,7 @@ pub(crate) struct BootOptions<'a> {
 
 impl<'a> BootOptions<'a> {
     pub fn add_watch_pcs(&mut self, raw: &str) -> Result<(), String> {
-        use vmm_arm64_exec::trace::MAX_WATCH_PCS;
+        use fyrun_machine_arm64::trace::MAX_WATCH_PCS;
         for value in raw.split(',') {
             if self.watch_pcs.len() == MAX_WATCH_PCS {
                 return Err(format!(
@@ -43,7 +43,7 @@ impl<'a> BootOptions<'a> {
     }
 
     pub fn set_trace_capacity(&mut self, raw: &str) -> Result<(), String> {
-        use vmm_arm64_exec::MAX_TRACE_CAPACITY;
+        use fyrun_machine_arm64::MAX_TRACE_CAPACITY;
         self.trace_el0_svc = Some(
             raw.parse::<usize>()
                 .ok()

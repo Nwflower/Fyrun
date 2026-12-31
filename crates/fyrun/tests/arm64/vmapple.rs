@@ -1,4 +1,6 @@
 //! ARM64 diagnostic exits and guest-observed vmapple boot inputs.
+use fyrun_machine_arm64::platform::RAM_BASE;
+use fyrun_testkit::process::ManagedChild;
 use std::{
     fs::{self, File},
     path::PathBuf,
@@ -6,8 +8,6 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
-use vmm_arm64_exec::platform::RAM_BASE;
-use vmm_oracle::process::ManagedChild;
 
 struct Rig(PathBuf);
 impl Rig {
@@ -69,6 +69,19 @@ impl Drop for Rig {
 
 #[test]
 fn diagnostic_exits_keep_summary_and_report_architectural_state() {
+    fn first_diagnostic(stderr: &str) -> &str {
+        let mut lines = stderr.lines();
+        if cfg!(feature = "jit-stats") {
+            assert!(
+                lines
+                    .next()
+                    .unwrap()
+                    .starts_with("[fyrun] jit_stats guest_insns=")
+            );
+        }
+        lines.next().expect("missing ARM64 diagnostic")
+    }
+
     let r = Rig::new();
     let diag = "[fyrun] ARM64 diag vcpu=0 pc=0x100001000 el=1 esr=0x0 far=0x0 vbar=0x0 sctlr=0x0 ttbr0=0x0 elr=0x0";
     let run = |word, code| {
@@ -76,23 +89,20 @@ fn diagnostic_exits_keep_summary_and_report_architectural_state() {
         r.run(&["--image", "probe", "--budget", "8"], code)
     };
     let budget = run(0x1400_0000, 0);
-    assert_eq!(budget.lines().next(), Some(diag));
+    assert_eq!(first_diagnostic(&budget), diag);
     assert!(
         budget.contains("cpus=1 engine=interp Budget PL011=0"),
         "{budget}"
     );
     let sve = run(0x04a0_0000, 1);
-    assert_eq!(
-        sve.lines().next().unwrap(),
-        format!("{diag} insn=0x04a00000")
-    );
+    assert_eq!(first_diagnostic(&sve), format!("{diag} insn=0x04a00000"));
     assert!(sve.contains("unimplemented ARM64 insn 0x04a00000"));
     let hvc = run(0xd400_0022, 1);
     assert!(hvc.contains("ARM64 diag vcpu=0") && hvc.contains("unhandled HVC immediate 0x1"));
     r.image(&[0xd400_2461]); // svc #0x123, stop immediately on entry to the vector
     let trap = r.run(&["--image", "probe", "--budget", "1"], 0);
     assert_eq!(
-        trap.lines().next().unwrap(),
+        first_diagnostic(&trap),
         "[fyrun] ARM64 diag vcpu=0 pc=0x200 el=1 esr=0x56000123 far=0x0 vbar=0x0 sctlr=0x0 ttbr0=0x0 elr=0x100001004"
     );
     r.image(&[0x1400_0000]);
@@ -147,8 +157,9 @@ fn firmware_reads_cfg_blob_and_aux_sector_through_bdif() {
     r.write("media.raw", aux);
     fs::create_dir(r.0.join("work")).unwrap();
     let overlay = r.0.join("work/overlay");
-    vmm_storage::create_qcow2(&overlay, 1024, 16, None).unwrap();
-    vmm_storage::Qcow2Backend::rebase_backing(&overlay, Some("../media.raw"), Some("raw")).unwrap();
+    fyrun_storage::create_qcow2(&overlay, 1024, 16, None).unwrap();
+    fyrun_storage::Qcow2Backend::rebase_backing(&overlay, Some("../media.raw"), Some("raw"))
+        .unwrap();
     let mut words = Vec::new();
     mov(&mut words, 1, 0x2001_0000);
     mov(&mut words, 2, 0x3001_0408); // BDIF DEVID_AUX doorbell

@@ -1,4 +1,5 @@
 //! Exercise the shipped binary, including real WHP and local control IPC.
+use fyrun_testkit::process::ManagedChild;
 use std::{
     fs::{self, File},
     path::PathBuf,
@@ -6,7 +7,6 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::Duration,
 };
-use vmm_oracle::process::ManagedChild;
 
 struct Rig(PathBuf);
 impl Rig {
@@ -135,9 +135,9 @@ fn run_usage_and_validation() {
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod whp {
     use super::*;
+    use fyrun_host::{IpcAddress, IpcStream};
     use serde_json::{Value, json};
     use std::io::{BufRead, BufReader, Write};
-    use vmm_host::{IpcAddress, IpcStream};
 
     struct Client(BufReader<IpcStream>);
     impl Client {
@@ -211,9 +211,9 @@ mod whp {
         );
         let r = Rig::new();
         r.check(&["img", "create", "-f", "qcow2", "system.qcow2", "4MiB"], 0);
-        let info = vmm_storage::inspect_image(r.0.join("system.qcow2")).unwrap();
+        let info = fyrun_storage::inspect_image(r.0.join("system.qcow2")).unwrap();
         assert_eq!(info.virtual_size, 4 << 20);
-        assert_eq!(info.format, vmm_contracts::DiskFormat::Qcow2V3);
+        assert_eq!(info.format, fyrun_types::DiskFormat::Qcow2V3);
         let pipe = format!(r"\\.\pipe\fyrun-cli-q35-{}", std::process::id());
         let control = format!("pipe:{pipe}");
         let base = [
@@ -259,7 +259,7 @@ mod whp {
             String::from_utf8_lossy(&log)
         );
         let mut file = File::open(r.0.join("state")).unwrap();
-        let h = vmm_core::vmstate::inspect_header(&mut file).unwrap();
+        let h = fyrun_core::vmstate::inspect_header(&mut file).unwrap();
         assert_eq!(h.ram_bytes, 256 << 20);
         assert_eq!(h.vcpu_count, 1);
         eprintln!(
@@ -289,9 +289,9 @@ mod whp {
 
     // A timer tick can wake the live vCPU during save. Check the actual serialized word.
     fn saved_halted(r: &Rig, snap: &str, report: &str) -> bool {
-        use vmm_machine_x86::{Topology, X86GuestProfile};
+        use fyrun_machine_x86::{Topology, X86GuestProfile};
         let bytes = fs::read(r.0.join(snap)).unwrap();
-        let h = vmm_core::vmstate::inspect_header(&mut bytes.as_slice()).unwrap();
+        let h = fyrun_core::vmstate::inspect_header(&mut bytes.as_slice()).unwrap();
         let t = Topology::new(
             X86GuestProfile::LinuxGpu.blueprint(1).unwrap(),
             h.ram_bytes,
@@ -299,7 +299,7 @@ mod whp {
         )
         .unwrap();
         let ranges = t.plan().ranges.len() + 3; // MMIO64, CODE and VARS
-        let spans = vmm_oracle::amd64::q35_snapshot_spans(&bytes, ranges).unwrap();
+        let spans = fyrun_testkit::x86::q35_snapshot_spans(&bytes, ranges).unwrap();
         let word = |name| {
             let s = spans.iter().find(|s| s.label == name).unwrap();
             u64::from_le_bytes(bytes[s.start..s.end].try_into().unwrap())

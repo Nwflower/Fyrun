@@ -1,0 +1,15 @@
+[package]
+name = "fyrun-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fyrun-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+fyrun-host = { workspace = true, optional = true }
+
+[features]
+server = ["dep:fyrun-host"]

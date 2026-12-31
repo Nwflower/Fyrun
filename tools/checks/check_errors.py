@@ -4,10 +4,15 @@ import re
 
 RUST_CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
 RUST_INNER_CFG_TEST = re.compile(r"^\s*#!\[cfg\(test\)\]")
-RUST_PANIC_PATTERNS = (
+RUST_UNWRAP_PATTERNS = (
     (re.compile(r"\.(?:unwrap|expect)\s*\("), "production .unwrap()/.expect() forbidden"),
     (re.compile(r"\b(?:Result|Option)::(?:unwrap|expect)\s*\("), "production UFCS unwrap/expect forbidden"),
-    (re.compile(r"\bpanic!\s*[\[({]"), "production panic!() forbidden (return Result)"),
+)
+RUST_PANIC = (re.compile(r"\bpanic!\s*[\[({]"), "production panic!() forbidden (return Result)")
+FIXTURE_ROOT = "crates/fyrun-testkit/src/arm64/fixtures/"
+FIXTURE_MODULE = re.compile(
+    r'^\s*#\[cfg\(feature\s*=\s*"arm64-fixtures"\)\]\s*pub\s+mod\s+fixtures\s*;',
+    re.MULTILINE,
 )
 
 
@@ -45,7 +50,8 @@ def check_python_swallow(name, source):
                 yield f"{name}:{node.lineno}: bare except pass forbidden"
 
 
-def check_rust_production(name, source):
+def check_rust_production(name, source, *, fixture=False):
+    patterns = (RUST_PANIC,) if fixture else (*RUST_UNWRAP_PATTERNS, RUST_PANIC)
     if any(RUST_INNER_CFG_TEST.match(strip_line_comment(line)) for line in source.splitlines()):
         return
     skip_depth = 0
@@ -74,14 +80,19 @@ def check_rust_production(name, source):
             elif ";" not in code:
                 pending_test_item = True
             continue
-        for pat, msg in RUST_PANIC_PATTERNS:
+        for pat, msg in patterns:
             if pat.search(code):
                 yield f"{name}:{lineno}: {msg}"
 
 
 def check(ws):
+    directory = ws.root / FIXTURE_ROOT
+    if directory.is_dir():
+        parent = directory.parent / "mod.rs"
+        if not parent.is_file() or not FIXTURE_MODULE.search(parent.read_text(encoding="utf-8")):
+            yield "ARM64 test fixtures must be gated by the arm64-fixtures feature"
     for name, source in ws.sources():
         if name.endswith(".py"):
             yield from check_python_swallow(name, source)
         elif name.startswith(("crates/", "src/")) and name.endswith(".rs") and "/tests/" not in name:
-            yield from check_rust_production(name, source)
+            yield from check_rust_production(name, source, fixture=name.startswith(FIXTURE_ROOT))

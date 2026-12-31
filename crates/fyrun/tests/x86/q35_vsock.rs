@@ -1,4 +1,5 @@
 //! Error paths must complete before a kernel, hypervisor or worker is opened.
+use fyrun_testkit::process::ManagedChild;
 use serde_json::json;
 use std::{
     fs,
@@ -6,7 +7,6 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use vmm_oracle::process::ManagedChild;
 struct Rig(PathBuf);
 impl Rig {
     fn new() -> Self {

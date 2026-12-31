@@ -46,6 +46,9 @@ class TierTests(TempRepoTestCase):
             self.assertIn(["cargo", "test", "--locked", "--workspace"], self.commands)
             self.assertIn("--workspace", self.commands[n + 1])
             self.assertIn("cargo", self.commands[n])
+            for command in self.commands:
+                if verify.LINUX_TARGET in command:
+                    self.assertIn("--workspace", command)
         self.diff.assert_not_called()
 
     def test_python_and_docs_still_run_every_suite_and_static_gates(self):
@@ -76,6 +79,25 @@ class TierTests(TempRepoTestCase):
         for path in ("Cargo.lock", "Cargo.toml", ".cargo/config.toml", "docs/x.rs", "tools/x/Cargo.toml",
                      "crates/removed/src/lib.rs"):
             self.assertEqual(verify.l1_targets(self.root, {path}), ["--workspace"])
+
+    def test_fixture_changes_select_all_arm_consumers_in_l1_and_feedback(self):
+        names = ["fyrun-arm64", "fyrun-jit", "fyrun-machine-arm64", "fyrun-testkit"]
+        members = [f"crates/{name}" for name in names]
+        self.write("Cargo.toml", f"[workspace]\nmembers={members!r}\n")
+        for name in names:
+            self.write(f"crates/{name}/Cargo.toml", f'[package]\nname="{name}"\n')
+        arm = "crates/fyrun-testkit/src/arm64"
+        self.diff.return_value = {f"{arm}/fixtures/harness.rs"}
+        self.assertEqual(self.invoke("--tier", "l1", "--base", "base"), 0)
+        flags = [arg for name in names for arg in ("-p", name)]
+        self.assertIn(["cargo", "clippy", "--locked", *flags, "--all-targets", "--", "-D", "warnings"],
+                      self.commands)
+        self.assertIn(["cargo", "test", "--locked", *flags], self.commands)
+        with patch.object(verify.run_static_gates, "changed_paths", self.diff), redirect_stdout(io.StringIO()) as out:
+            verify.run_static_gates.feedback(self.root, "base")
+        self.assertIn("cargo test --locked " + " ".join(flags), out.getvalue())
+        for sibling in ("tier2_diff.rs", "fixtures_other/mod.rs"):
+            self.assertEqual(verify.l1_targets(self.root, {f"{arm}/{sibling}"}), ["-p", "fyrun-testkit"])
 
     def test_parallel_files_are_isolated_and_diagnostics_are_sorted(self):
         for name in ("b", "a"):

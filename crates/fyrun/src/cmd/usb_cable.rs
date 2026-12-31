@@ -1,11 +1,11 @@
 //! UCB1 has a connecting gadget and an accepting host. Rendezvous on the hub
 //! and dial only the fixed sibling address owned by that VM, never a client path.
+use fyrun_host::{IpcAddress, IpcListener, IpcStream, usb::VirtualUsbCableHost};
+use fyrun_types::VmmError;
 use std::{
     io::{self, Read, Write},
     time::{Duration, Instant},
 };
-use vmm_contracts::VmmError;
-use vmm_host::{IpcAddress, IpcListener, IpcStream, usb::VirtualUsbCableHost};
 
 const WAIT: Duration = Duration::from_secs(5);
 const IO: Duration = Duration::from_millis(250);

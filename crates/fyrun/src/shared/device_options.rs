@@ -1,9 +1,9 @@
 //! Common opt-in peripherals for Q35 and vmapple. Parsing never opens a device.
-use std::path::Path;
-use vmm_host::{
+use fyrun_host::{
     IpcAddress,
     net::{HostNetConfig, NetMode},
 };
+use std::path::Path;
 
 pub const HELP: &str = r"  --net-mode nat|switch:<addr>[:nat]|bridge:<iface>  VirtIO Ethernet
   --backing-root <dir>   Restrict QCOW2 backing files to this canonical directory
@@ -176,9 +176,9 @@ impl<'a> Options<'a> {
     }
 }
 
-pub fn profile(path: &str) -> Result<vmm_contracts::TuningProfile, String> {
+pub fn profile(path: &str) -> Result<fyrun_types::TuningProfile, String> {
+    use fyrun_types::MAX_TUNING_PROFILE_BYTES;
     use std::{fs::File, io::Read};
-    use vmm_contracts::MAX_TUNING_PROFILE_BYTES;
     let file = File::open(path).map_err(|e| format!("--profile {path}: {e}"))?;
     if !file
         .metadata()
@@ -191,7 +191,7 @@ pub fn profile(path: &str) -> Result<vmm_contracts::TuningProfile, String> {
     file.take(MAX_TUNING_PROFILE_BYTES as u64 + 1)
         .read_to_string(&mut raw)
         .map_err(|e| format!("--profile: {e}"))?;
-    vmm_host::parse_tuning_profile(&raw).map_err(|e| format!("--profile: {e}"))
+    fyrun_host::parse_tuning_profile(&raw).map_err(|e| format!("--profile: {e}"))
 }
 
 pub fn schema_v1() -> u32 {

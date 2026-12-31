@@ -14,11 +14,11 @@ mod win_s4 {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    use vmm_contracts::{BlockBackend, DiskFormat};
-    use vmm_core::sha256;
-    use vmm_host::fill_random;
-    use vmm_oracle::process::ManagedChild;
-    use vmm_storage::{Qcow2ReadBackend, RawImageBackend, inspect_image};
+    use fyrun_core::sha256;
+    use fyrun_host::fill_random;
+    use fyrun_storage::{Qcow2ReadBackend, RawImageBackend, inspect_image};
+    use fyrun_testkit::process::ManagedChild;
+    use fyrun_types::{BlockBackend, DiskFormat};
 
     fn guest_images_dir() -> Option<PathBuf> {
         let Some(dir) = std::env::var_os("FYRUN_TEST_IMAGES_DIR") else {
@@ -59,7 +59,7 @@ mod win_s4 {
         "sleep 1; poweroff -f",
     ];
 
-    fn open_ro_image(path: &Path) -> Result<Box<dyn BlockBackend>, vmm_contracts::VmmError> {
+    fn open_ro_image(path: &Path) -> Result<Box<dyn BlockBackend>, fyrun_types::VmmError> {
         let info = inspect_image(path)?;
         Ok(match info.format {
             DiskFormat::RawSparse => Box::new(RawImageBackend::open_read_only(path, 512)?),

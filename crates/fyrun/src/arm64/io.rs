@@ -1,16 +1,14 @@
-//! Disk identity/flushing and PL011 TX streaming and scripted RX for `fyrun arm64`.
-use super::args::DiskArg;
+//! Disk flushing and PL011 TX streaming and scripted RX for `fyrun arm64`.
 use super::snapshot::combine;
 use super::vmapple::ScriptedRxStep;
+use fyrun_machine_arm64::platform::{Pl011TxSink, pl011::Pl011};
+use fyrun_machine_arm64::smp::VcpuWake;
+use fyrun_types::{BlockBackend, VmmError};
 use std::io::{self, BufWriter, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::{collections::VecDeque, fs::File};
-use vmm_arm64_exec::platform::{Pl011TxSink, pl011::Pl011};
-use vmm_arm64_exec::smp::VcpuWake;
-use vmm_contracts::{BlockBackend, VmmError};
-use vmm_host::fs_ops::file_identity;
 
 type Result<T> = std::result::Result<T, VmmError>;
 
@@ -21,25 +19,6 @@ const LOG_BUF_BYTES: usize = 64 << 10;
 
 fn err(msg: impl ToString) -> VmmError {
     VmmError::Device(msg.to_string())
-}
-
-/// Rejects mounting the same underlying file in both slots when either slot is writable.
-pub(crate) fn ensure_distinct_disks(
-    nvme: Option<&DiskArg<'_>>,
-    virtio_blk: Option<&DiskArg<'_>>,
-) -> Result<()> {
-    let (Some(a), Some(b)) = (nvme, virtio_blk) else {
-        return Ok(());
-    };
-    if a.ro && b.ro {
-        return Ok(());
-    }
-    if file_identity(a.path)? == file_identity(b.path)? {
-        return Err(err(
-            "a writable image cannot occupy both disk slots (same underlying file)",
-        ));
-    }
-    Ok(())
 }
 
 /// Flushes every writable attached disk and reports all errors without dropping the first.

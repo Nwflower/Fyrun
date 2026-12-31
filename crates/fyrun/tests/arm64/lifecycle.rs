@@ -1,12 +1,12 @@
 //! Lifecycle and stdout backpressure regression tests for `fyrun arm64`.
+use fyrun_machine_arm64::platform::{ENTRY_DEFAULT_OFFSET, PL011_BASE, RAM_BASE};
+use fyrun_testkit::process::ManagedChild;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
-use vmm_arm64_exec::platform::{ENTRY_DEFAULT_OFFSET, PL011_BASE, RAM_BASE};
-use vmm_oracle::process::ManagedChild;
 
 const ENTRY_PA: u64 = RAM_BASE + ENTRY_DEFAULT_OFFSET;
 const SEC_OFFSET: usize = 0x200;
