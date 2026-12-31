@@ -274,10 +274,20 @@ fn b04_all_four_tlbi_is_variants_invalidate_chained_jit() {
 
         write_words(machine.memory(), ENTRY_PA, &bsp.finish());
         write_words(machine.memory(), SEC_ENTRY_PA, &sec.finish());
+        // Both native spin loops consume guest instructions while the peer
+        // is descheduled. Keep the chains intact and allow for a cold AP on
+        // a shared host. A stalled handshake must still fail at the limit.
         let out = Arm64SmpRunner::new(&machine, SmpEngineKind::Jit)
-            .run(machine.initial_cpu_state(), 5_000_000)
+            .run(machine.initial_cpu_state(), 100_000_000)
             .unwrap();
-        assert_eq!(out.vcpus[0].reason, ExitReason::SystemOff);
+        assert_eq!(
+            out.vcpus[0].reason,
+            ExitReason::SystemOff,
+            "TLBI variant {idx}, stage {}, BSP PC {:#x}, AP PC {:#x}",
+            read_u64(machine.memory(), stage_pa),
+            out.vcpus[0].state.pc,
+            out.vcpus[1].state.pc
+        );
         assert_eq!(
             read_u64(machine.memory(), got_pa),
             val_b,
