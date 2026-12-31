@@ -60,8 +60,8 @@ We tested 12 workloads on an i7-12700K with one vCPU. The three ARM64 engines us
 
 The ARM64 Git checkout times include about five seconds of hostname resolution. The x86-64 run used the corrected fixture with a local Git identity. The corrected ARM64 runs exceeded the noise limit.
 
-[Measurements and sources](tools/bench/baselines/README.md) · [Separate x86-64 results](tools/bench/baselines/x86_64.md) · [Reproduce](tools/bench/README.md) · [Historical chart](docs/assets/bench-overview.en.svg)
+[ARM64 measurements and sources](tools/bench/baselines/README.md) · [x86-64 reference](tools/bench/baselines/x86_64.md) · [Reproduce](tools/bench/README.md)
 
 ---
 
-[Contributing](CONTRIBUTING.md) · [Workspace migration (Chinese)](docs/guides/workspace-refactoring.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [License](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [License](LICENSE)

@@ -58,8 +58,8 @@ cargo run --locked --release -- --help
 
 图中 ARM64 的 Git 检出耗时含约 5 秒的主机名解析等待。x86-64 已使用修正后的夹具，修正后的 ARM64 数据尚未通过噪声检查。
 
-[查看数据与来源](tools/bench/baselines/README.md) · [x86-64 单独测量](tools/bench/baselines/x86_64.md) · [复现方法](tools/bench/README.md) · [历史图表](docs/assets/bench-overview.svg)
+[ARM64 数据与来源](tools/bench/baselines/README.md) · [x86-64 参考数据](tools/bench/baselines/x86_64.md) · [复现方法](tools/bench/README.md)
 
 ---
 
-[贡献指南](CONTRIBUTING.md) · [迁移记录](docs/guides/workspace-refactoring.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [许可证](LICENSE)
+[贡献指南](CONTRIBUTING.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [许可证](LICENSE)

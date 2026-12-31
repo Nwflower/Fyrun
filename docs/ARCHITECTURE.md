@@ -52,4 +52,17 @@
 
 外部前端继续使用进程控制协议。社区硬件扩展通过独立进程或声明式配置接入。操作系统镜像、固件、磁盘和预编译渲染库留在仓库之外。
 
-包名迁移、验收口径和基线见[工作区重构记录](guides/workspace-refactoring.md)。
+## 工作区迁移记录
+
+从 `2b06820` 到 [`2df8da9`](https://github.com/Nwflower/Fyrun/commit/2df8da94fa99a9f57f069561ca1ef917adbd27f4)，工作区由 15 个包调整为 18 个包，命令行入口仍为 `fyrun`。查找旧代码时，多数包将 `vmm-` 前缀换成了 `fyrun-`，其余变更见下表。
+
+| 迁移前 | 迁移后 |
+| --- | --- |
+| `vmm-arm64-exec` | `fyrun-arm64`、`fyrun-jit`、`fyrun-machine-arm64` |
+| `vmm-core` | `fyrun-core`、`fyrun-memory`、`fyrun-control` |
+| `vmm-runtime` | 控制服务迁至 `fyrun-control`，宿主适配器迁至 `fyrun-host` |
+| `vmm-contracts`、`vmm-oracle` | 分别迁至 `fyrun-types`、`fyrun-testkit` |
+| `vmm-hv`、`vmm-hv-whp`、`vmm-hv-kvm` | 分别迁至 `fyrun-hypervisor`、`fyrun-hypervisor-whp`、`fyrun-hypervisor-kvm` |
+| `vmm-reims-gpu` | `fyrun-gpu-reims` |
+
+迁移验收在 Windows x86-64 默认特性下逐项核对了基线测试。原有 1,679 个可执行用例全部通过，13 个忽略项及 54 个集成测试入口均保留。解释器和 JIT 都能恢复旧版 ARM64 快照，旧 QCOW2 镜像的检查结果一致。验收还覆盖了 13 条控制消息和两种运行包。Linux 宿主只做了交叉编译检查，未在 KVM 实机上验证。
