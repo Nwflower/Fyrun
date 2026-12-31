@@ -147,6 +147,47 @@ impl Encoder {
         self.bytes.push(imm);
     }
 
+    pub(crate) fn movss(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0xf3, 0x10, dst, src);
+    }
+
+    pub(crate) fn movsd(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0xf2, 0x10, dst, src);
+    }
+
+    pub(crate) fn shufpd(&mut self, dst: Xmm, src: Xmm, imm: u8) {
+        self.xmm_rr(0x66, 0xc6, dst, src);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pextrw(&mut self, dst: Reg, src: Xmm, imm: u8) {
+        self.simd_rr(0x66, false, &[0x0f, 0xc5], dst as u8, src as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pinsrw(&mut self, dst: Xmm, src: Reg, imm: u8) {
+        self.simd_rr(0x66, false, &[0x0f, 0xc4], dst as u8, src as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pextrb_sse41(&mut self, dst: Reg, src: Xmm, imm: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x14], src as u8, dst as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pinsrb_sse41(&mut self, dst: Xmm, src: Reg, imm: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x20], dst as u8, src as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn insertps_sse41(&mut self, dst: Xmm, src: Xmm, imm: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x21], dst as u8, src as u8);
+        self.bytes.push(imm);
+    }
+
     pub fn punpcklbw(&mut self, dst: Xmm, src: Xmm) {
         self.xmm_rr(0x66, 0x60, dst, src);
     }
