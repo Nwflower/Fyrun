@@ -1,14 +1,10 @@
 //! Shared CLI exit codes, top-level error type, usage text, and `boot` argument parsing.
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 use fyrun_control::protocol::ControlEndpointSpec;
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 use fyrun_devices::virtio::GpuBackendKind;
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 use fyrun_host::net::{DEFAULT_GUEST_MAC, PortForwardSpec, parse_mac};
 
 pub(crate) const EXIT_OK: u8 = 0;
@@ -24,14 +20,12 @@ const DEFAULT_CMDLINE: &str = "console=ttyS0,115200n8 earlycon=uart8250,io,0x3f8
 const MAX_CPUS: u8 = 8;
 
 /// Comma-safe block disk CLI argument (`<path>[,ro|,rw]`).
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiskArg {
     pub(crate) path: PathBuf,
     pub(crate) read_only: bool,
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 impl DiskArg {
     pub(crate) fn parse(spec: &str) -> Result<Self, String> {
         let (path_str, read_only) = if let Some(s) = spec.strip_suffix(",ro") {
@@ -128,7 +122,6 @@ Exit codes: 0 clean stop, 1 runtime error, 2 CLI error, 3 timeout/hypervisor una
     );
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 pub(crate) struct BootArgs {
     pub(crate) kernel_path: Option<PathBuf>,
     pub(crate) firmware_code_path: Option<PathBuf>,
@@ -164,7 +157,6 @@ pub(crate) struct BootArgs {
     pub(crate) verbose: bool,
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 impl BootArgs {
     pub(crate) fn has_cloud_init(&self) -> bool {
         self.ci_user_data_path.is_some()
@@ -173,7 +165,6 @@ impl BootArgs {
     }
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 fn next_arg<'a>(args: &'a [String], i: &mut usize) -> Result<&'a str, AppError> {
     *i += 1;
     let flag = &args[*i - 1];
@@ -182,13 +173,11 @@ fn next_arg<'a>(args: &'a [String], i: &mut usize) -> Result<&'a str, AppError> 
         .ok_or_else(|| AppError::Cli(format!("{flag} requires a value")))
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 fn parse_u64(raw: &str, flag: &str) -> Result<u64, AppError> {
     raw.parse()
         .map_err(|e| AppError::Cli(format!("invalid {flag}: {e}")))
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 pub(crate) fn parse_boot_args(args: &[String]) -> Result<Option<BootArgs>, AppError> {
     let mut b = BootArgs {
         kernel_path: None,
@@ -366,7 +355,6 @@ pub(crate) fn parse_boot_args(args: &[String]) -> Result<Option<BootArgs>, AppEr
     Ok(Some(b))
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 fn validate_boot_args(b: &BootArgs) -> Result<(), AppError> {
     if b.kernel_path.is_some() && b.firmware_code_path.is_some() {
         return Err(AppError::Cli(
@@ -409,7 +397,6 @@ pub(crate) fn parse_display(raw: &str) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
-#[cfg(any(all(windows, target_arch = "x86_64"), test))]
 pub(crate) fn parse_cpus(raw: &str) -> Result<u8, String> {
     let n: u8 = raw
         .parse()

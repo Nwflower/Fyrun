@@ -124,6 +124,13 @@ fn boot_help_and_validation_errors() {
     );
     assert!(mmio_err.contains("VirtIO-PCI"), "{mmio_err}");
 
+    // Only a valid boot request should reach the platform check.
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        let (_, err) = r.run(&["boot", "--kernel", "k"], Stdio::null(), 3);
+        assert!(err.contains("requires Windows x64"), "{err}");
+    }
+
     // Reject malformed stdio endpoints.
     r.run(
         &["run", "--kernel", "k", "--control", "stdio:invalid"],
