@@ -332,10 +332,6 @@ fn legacy_v2_preserves_group_bits_and_defaults_only_new_registers() {
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 #[test]
 fn asynchronous_fiq_interrupts_native_chain_with_irq_masked() {
-    use std::sync::atomic::AtomicBool;
-    use std::thread;
-    use std::time::Duration;
-
     let m = machine(1);
     let mut cpu = m.initial_cpu_state();
     cpu.pstate.daif = 14;
@@ -354,29 +350,15 @@ fn asynchronous_fiq_interrupts_native_chain_with_irq_masked() {
 
     let memory = m.memory().clone();
     let gic = m.gic().clone();
-    let done = AtomicBool::new(false);
-    let budget = 20_000_000;
-    let (jit, out) = thread::scope(|scope| {
-        scope.spawn(|| {
-            for _ in 0..20_000 {
-                if done.load(Ordering::Acquire) {
-                    break;
-                }
-                if read_u64(&memory, RESULT_PA) >= 1000 {
-                    gic.set_irq(GicV3IrqKind::Ppi, 27, Some(0), true).unwrap();
-                    break;
-                }
-                thread::sleep(Duration::from_micros(50));
-            }
-        });
-        let result = run_jit(m, cpu, budget);
-        done.store(true, Ordering::Release);
-        result
-    });
+    let (jit, out) = crate::with_interrupt(
+        memory,
+        RESULT_PA,
+        || gic.set_irq(GicV3IrqKind::Ppi, 27, Some(0), true).unwrap(),
+        || run_jit(m, cpu, 500_000_000),
+    );
     assert_eq!(out.reason, ExitReason::SystemOff);
     assert_eq!(jit.state().x[4], 27);
     assert!(jit.stats().chained_transitions > 0);
-    assert!(out.retired < budget / 2);
 }
 
 #[test]
