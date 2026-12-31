@@ -175,7 +175,7 @@ fn parse_control(raw: &str) -> Result<ControlEndpointSpec, String> {
                 || path.encode_utf16().count() > 256
                 || matches!(path.rsplit('\\').next(), Some("." | "..")) =>
         {
-            return Err("expected local Windows --control pipe".into());
+            Err("expected local Windows --control pipe".into())
         }
         ControlEndpointSpec::UnixSocket(path)
             if !cfg!(target_os = "linux")
@@ -183,7 +183,7 @@ fn parse_control(raw: &str) -> Result<ControlEndpointSpec, String> {
                 || path.ends_with('/')
                 || Path::new(path).file_name().is_none() =>
         {
-            return Err("expected local Linux --control socket".into());
+            Err("expected local Linux --control socket".into())
         }
         _ => Ok(spec),
     }
