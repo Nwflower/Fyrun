@@ -354,6 +354,20 @@ impl Encoder {
     pub(crate) fn pshufb(&mut self, dst: Xmm, src: Xmm) {
         self.simd_rr(0x66, false, &[0x0f, 0x38, 0x00], dst as u8, src as u8);
     }
+
+    /// SSE4.1 `PEXTRD dst, src, lane`.
+    pub(crate) fn pextrd(&mut self, dst: Reg, src: Xmm, lane: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x16], src as u8, dst as u8);
+        self.bytes.push(lane);
+    }
+
+    /// SSE4.1 `PINSRD dst, src, lane`.
+    pub(crate) fn pinsrd(&mut self, dst: Xmm, src: Reg, lane: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x22], dst as u8, src as u8);
+        self.bytes.push(lane);
+    }
     pub(crate) fn pmovmskb(&mut self, dst: Reg, src: Xmm) {
         self.simd_rr(0x66, false, &[0x0f, 0xd7], dst as u8, src as u8);
     }

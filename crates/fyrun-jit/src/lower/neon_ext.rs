@@ -2,8 +2,8 @@
 //! Its Kind is private to neon, so use masked instruction fields here.
 use crate::emit::sse::Xmm::{self, *};
 use crate::emit::x64::{
-    Alu::{And, Or},
-    Encoder,
+    Alu::{And, Or, Xor},
+    Cc, Encoder,
     Reg::{Ax, Dx},
     Shift,
 };
@@ -109,6 +109,7 @@ impl Encoder {
                     0x0e20_1800 => self.rev_lanes(bits, 16),
                     0x2e20_0800 => self.rev_lanes(bits, 32),
                     0x0e20_0800 => self.rev_lanes(bits, 64),
+                    0x2e20_4800 if bits < 64 => self.clz_lanes(bits, q),
                     0x0e30_a800 | 0x2e30_a800 | 0x0e31_a800 | 0x2e31_a800 => {
                         self.extrema_across(bits, q, w & (1 << 29) == 0, w & (1 << 16) != 0);
                     }
@@ -257,15 +258,117 @@ impl Encoder {
         self.write_vector(rd);
         Ok(true)
     }
+
+    fn clz32_ax(&mut self) {
+        self.scan_reverse(Ax, false);
+        if !self.simd.lzcnt {
+            // Caller preloads Dx with 63 so BSR(0) maps to 63 ^ 31 == 32.
+            self.cmov(Cc::Equal, Ax, Dx, false);
+            self.alu_immediate(Xor, Ax, 31, false);
+        }
+    }
+
+    fn clz_bytes(&mut self) {
+        if self.simd.ssse3 {
+            self.borrow_scratch(X3);
+            self.byte_mask(0x0f);
+            self.movdqa(X1, X0);
+            self.psrl_imm(16, X1, 4);
+            self.pand(X1, X2);
+            self.pand(X0, X2);
+            // clz4 LUT for 0..=15: [4,3,2,2,1,1,1,1] in low qword, zeros above.
+            self.imm(Ax, 0x0101_0101_0202_0304);
+            self.movq_to_xmm(X3, Ax);
+            self.movdqa(X2, X3);
+            self.pshufb(X2, X1);
+            self.pshufb(X3, X0);
+            self.pxor(X0, X0);
+            self.pcmpeq(8, X0, X1);
+            self.pand(X0, X3);
+            self.padd(8, X0, X2);
+        } else {
+            // Smear each byte's highest set bit right, invert, then count ones.
+            for (shift, mask) in [(1, 0x7f), (2, 0x3f), (4, 0x0f)] {
+                self.movdqa(X1, X0);
+                self.psrl_imm(16, X1, shift);
+                self.byte_mask(mask);
+                self.pand(X1, X2);
+                self.por(X0, X1);
+            }
+            self.pcmpeq(8, X1, X1);
+            self.pxor(X0, X1);
+            self.count_bytes();
+        }
+    }
+
+    fn clz_lanes(&mut self, bits: u8, q: bool) {
+        if bits == 32 {
+            let lanes = if q { 4 } else { 2 };
+            if !self.simd.lzcnt {
+                self.imm(Dx, 63);
+            }
+            if self.simd.sse41 {
+                for lane in 0..lanes {
+                    if lane == 0 {
+                        self.movd_from_xmm(Ax, X0);
+                    } else {
+                        self.pextrd(Ax, X0, lane);
+                    }
+                    self.clz32_ax();
+                    if lane == 0 {
+                        self.movd_to_xmm(X1, Ax);
+                    } else {
+                        self.pinsrd(X1, Ax, lane);
+                    }
+                }
+            } else {
+                for lane in 0..lanes {
+                    if lane > 0 {
+                        self.psrldq(X0, 4);
+                    }
+                    self.movd_from_xmm(Ax, X0);
+                    self.clz32_ax();
+                    if lane == 0 {
+                        self.movd_to_xmm(X1, Ax);
+                    } else {
+                        self.movd_to_xmm(X2, Ax);
+                        self.pslldq(X2, lane * 4);
+                        self.por(X1, X2);
+                    }
+                }
+            }
+            self.movdqa(X0, X1);
+            return;
+        }
+        self.clz_bytes();
+        if bits == 16 {
+            self.movdqa(X1, X0);
+            self.psrl_imm(16, X1, 8);
+            self.imm(Ax, 0x00ff_00ff);
+            self.splat_gpr(X2, Ax, 32);
+            self.pand(X0, X2);
+            // Add low-byte CLZ only when the high byte was zero (clz8 == 8).
+            self.imm(Ax, 0x0008_0008);
+            self.splat_gpr(X2, Ax, 32);
+            self.pcmpeq(16, X2, X1);
+            self.pand(X0, X2);
+            self.padd(16, X0, X1);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Encoder;
     use crate::{LeasedRam, Tier1JitEngine};
-    use fyrun_arm64::{CpuState, Interpreter, TranslationMode, decode, default_macos_config};
+    use fyrun_arm64::{
+        CpuState, DecodeFault, Interpreter, TranslationMode, decode, default_macos_config,
+    };
     use fyrun_memory::GuestMemoryManager;
     use fyrun_types::{Gpa, GuestMemory, HostSimdCap, MemoryLayout, VmmError};
+
+    const Q: u32 = 1 << 30;
+    const DIRTY: u128 = 0xfedc_ba98_7654_3210_0123_4567_89ab_cdef;
 
     fn ins_word(tz: u32, dst: u32, src: u32, rn: u32, rd: u32, low_imm4: u32) -> u32 {
         let imm5 = (dst << (tz + 1)) | (1 << tz);
@@ -344,6 +447,55 @@ mod tests {
         Ok(())
     }
 
+    fn clz_word(size: u32, q: bool, rn: u32, rd: u32) -> u32 {
+        0x2e20_4800 | (u32::from(q) << 30) | (size << 22) | (rn << 5) | rd
+    }
+
+    fn pack_lanes(bits: u32, vals: &[u64]) -> u128 {
+        let mut out = 0u128;
+        let mask = (1u128 << bits) - 1;
+        for (i, &v) in vals.iter().enumerate() {
+            out |= (u128::from(v) & mask) << (i as u32 * bits);
+        }
+        out
+    }
+
+    #[test]
+    fn clz_all_shapes_edges_and_aliasing() -> Result<(), VmmError> {
+        for (size, bits) in [(0u32, 8u32), (1, 16), (2, 32)] {
+            let max = (1u64 << bits) - 1;
+            let msb = 1u64 << (bits - 1);
+            let mut values = vec![0, 1, msb, max, msb | 1, msb - 1, 0x0f, 0x10];
+            for b in 0..bits {
+                values.push(1u64 << b);
+                values.push(max >> b);
+            }
+            for q in [false, true] {
+                let lanes = (if q { 128 } else { 64 }) / bits as usize;
+                for (chunk_idx, chunk) in values.chunks(lanes).enumerate() {
+                    let mut padded = chunk.to_vec();
+                    padded.resize(lanes, 0);
+                    let mut cpu = CpuState::default();
+                    cpu.sys.cpacr_el1 = 3 << 20;
+                    // Dirty destination upper halves verify D-form zeroing.
+                    cpu.v = [DIRTY; 32];
+                    let rn = (chunk_idx as u32) % 16;
+                    let rd = rn + 16;
+                    cpu.v[rn as usize] = pack_lanes(bits, &padded);
+                    if !q {
+                        cpu.v[rn as usize] |= 0xaaaa_bbbb_cccc_dddd_u128 << 64;
+                    }
+                    // Verify distinct destination and in-place aliasing (rd == rn).
+                    parity(&[clz_word(size, q, rn, rd), clz_word(size, q, rn, rn)], cpu)?;
+                }
+            }
+        }
+        // Size 3 (64-bit) CLZ is not decoded as CLZ.
+        assert_eq!(decode(0x2ee0_4800), Err(DecodeFault::Unimplemented));
+        assert_eq!(decode(0x6ee0_4800), Err(DecodeFault::Unimplemented));
+        Ok(())
+    }
+
     #[test]
     fn ins_elem_openblas_sgemm_oncopy_transpose() -> Result<(), VmmError> {
         let mut words = Vec::with_capacity(16);
@@ -414,6 +566,48 @@ mod tests {
                 .windows(4)
                 .any(|b| b == [0x66, 0x0f, 0x3a, 0x20])
         );
+        Ok(())
+    }
+
+    #[test]
+    fn clz_all_byte_values_and_fp_guard() -> Result<(), VmmError> {
+        let mut cpu = CpuState::default();
+        cpu.sys.cpacr_el1 = 3 << 20;
+        let mut words = Vec::new();
+        for r in 0..16u32 {
+            cpu.v[r as usize] =
+                u128::from_le_bytes(std::array::from_fn(|i| (r as usize * 16 + i) as u8));
+            words.push(clz_word(0, true, r, r + 16));
+        }
+        parity(&words, cpu)?;
+
+        // Warm the vector cache with NOT before CLZ borrows X3 on SSSE3.
+        let mut warm = CpuState::default();
+        warm.sys.cpacr_el1 = 3 << 20;
+        warm.v = std::array::from_fn(|i| DIRTY.rotate_left(i as u32 * 5));
+        parity(
+            &[
+                0x2e20_5bff | Q,
+                clz_word(0, true, 31, 16),
+                clz_word(1, true, 31, 17),
+            ],
+            warm,
+        )?;
+
+        // CPACR_EL1 == 0 must trap identically to interpreter.
+        for word in [
+            clz_word(0, false, 1, 2),
+            clz_word(0, true, 1, 2),
+            clz_word(1, false, 1, 2),
+            clz_word(1, true, 1, 2),
+            clz_word(2, false, 1, 2),
+            clz_word(2, true, 1, 2),
+        ] {
+            let mut trapped = CpuState::default();
+            trapped.sys.cpacr_el1 = 0;
+            trapped.v[1] = DIRTY;
+            parity(&[word], trapped)?;
+        }
         Ok(())
     }
 }
