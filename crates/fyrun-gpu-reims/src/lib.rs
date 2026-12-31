@@ -133,17 +133,15 @@ impl ReimsGpu {
         bells: DoorbellOptions,
         factory: BackendFactory,
     ) -> Result<Arc<Self>, VmmError> {
-        Self::create(
+        Self::new_with_options(
             id,
             config,
-            ReimsGpuResources {
-                bus,
-                mem,
-                hv,
-                irq,
-                bells,
-                factory,
-            },
+            bus,
+            mem,
+            hv,
+            irq,
+            bells,
+            factory,
             ReimsGpuOptions::default(),
         )
     }
@@ -162,17 +160,15 @@ impl ReimsGpu {
         factory: BackendFactory,
         enabled: bool,
     ) -> Result<Arc<Self>, VmmError> {
-        Self::create(
+        Self::new_with_options(
             id,
             config,
-            ReimsGpuResources {
-                bus,
-                mem,
-                hv,
-                irq,
-                bells,
-                factory,
-            },
+            bus,
+            mem,
+            hv,
+            irq,
+            bells,
+            factory,
             ReimsGpuOptions {
                 timeline: enabled,
                 ..Default::default()

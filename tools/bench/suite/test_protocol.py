@@ -105,6 +105,31 @@ class Planning(TestCase):
             with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, message):
                 bench.execute(self.args(*argv))
 
+    def test_pin_and_compare_leave_the_source_record_unchanged(self):
+        run = "20261231T102000Z-abc"
+        record = dict(
+            id=run, protocol="test", host={"cpu": "test", "mask": "auto"}, cores=1,
+            level="quick", fixture="abc", manifest="fixture.json", cases=[],
+            engines={"fyrun": dict(status="OK", times={"boot": 1})},
+        )
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(results, "RUNS", Path(tmp) / "runs"),
+            mock.patch.object(results, "REFS", Path(tmp) / "refs"),
+        ):
+            folder = results.RUNS / run
+            folder.mkdir(parents=True)
+            source = folder / "result.json"
+            bench.save(source, record)
+            original = source.read_bytes()
+            for action in ("pin", "compare"):
+                self.assertEqual(bench.execute(self.args(action, "--run", run)), 0)
+            self.assertEqual(results.reference(record, "fyrun")["run"], run)
+            comparison = bench.load(folder / "comparison" / "result.json")
+            self.assertEqual(comparison["manifest"], "../fixture.json")
+            self.assertTrue((folder / "comparison" / "report.md").is_file())
+            self.assertEqual(source.read_bytes(), original)
+
     def test_selection_and_replay(self):
         args = self.args("affected", "--changed", "jit/tlb.rs", "--level", "full")
         selected = bench.plan_run(args, None)
