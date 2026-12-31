@@ -4,7 +4,9 @@ use super::emit::x64::{Encoder, Reg, Rel32};
 use super::tlb::banks::FastTlbBanks;
 use fyrun_host::DualMappedCodeRegion;
 use fyrun_types::VmmError;
-use std::collections::{HashMap, HashSet};
+#[path = "cache_hash.rs"]
+mod cache_hash;
+use cache_hash::{FxMap, FxSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -226,13 +228,13 @@ pub struct Cache {
     pub epoch: u64,
     pub evict_seq: u64,
     published_pages: Vec<u64>,
-    entries: HashMap<Key, EntryPoint>,
+    entries: FxMap<Key, EntryPoint>,
     // Most cold targets have one forward edge. Keep it inline until linked.
-    incoming: HashMap<Key, (Rel32, Vec<Rel32>)>,
-    granule_keys: HashMap<u64, Vec<Key>>,
-    granule_incoming: HashMap<u64, Vec<Key>>,
-    pages: HashSet<u64>,
-    dirty_code_pages: HashSet<u64>,
+    incoming: FxMap<Key, (Rel32, Vec<Rel32>)>,
+    granule_keys: FxMap<u64, Vec<Key>>,
+    granule_incoming: FxMap<u64, Vec<Key>>,
+    pages: FxSet<u64>,
+    dirty_code_pages: FxSet<u64>,
 }
 
 impl Cache {
@@ -280,12 +282,12 @@ impl Cache {
             epoch: 0,
             evict_seq: 0,
             published_pages: Vec::new(),
-            entries: HashMap::new(),
-            incoming: HashMap::new(),
-            granule_keys: HashMap::new(),
-            granule_incoming: HashMap::new(),
-            pages: HashSet::new(),
-            dirty_code_pages: HashSet::new(),
+            entries: FxMap::default(),
+            incoming: FxMap::default(),
+            granule_keys: FxMap::default(),
+            granule_incoming: FxMap::default(),
+            pages: FxSet::default(),
+            dirty_code_pages: FxSet::default(),
         })
     }
     pub fn reset(&mut self, stats: &mut super::JitStats) {
@@ -643,5 +645,61 @@ mod tests {
         }
         println!("call-stack hot={hot} total={total}");
         Ok(())
+    }
+
+    #[test]
+    fn fxhash_distinguishes_key_variations_and_pages() {
+        use std::hash::{BuildHasher, Hasher};
+        let bh = cache_hash::FxBuildHasher::default();
+        let layout = Layout::new(&fyrun_arm64::CpuState::default(), 1024);
+        let base = key(0x4000_0000, layout);
+        let tweaks: [fn(&mut Key); 17] = [
+            |k| k.pc += 4,
+            |k| k.physical_page += 4096,
+            |k| k.epoch += 1,
+            |k| k.limit = 16,
+            |k| k.baseline = true,
+            |k| k.probe = true,
+            |k| k.context.el ^= 1,
+            |k| k.context.mmu ^= true,
+            |k| k.context.layout.lower = 14,
+            |k| k.context.layout.check_sp ^= true,
+            |k| k.context.policy ^= 1,
+            |k| k.context.smp ^= true,
+            |k| k.context.pan ^= true,
+            |k| k.context.uao ^= true,
+            |k| k.context.watch ^= true,
+            |k| k.context.mode.lockfree_smp_store ^= true,
+            |k| k.context.mode.check_irq ^= true,
+        ];
+        let mut seen = FxSet::default();
+        let (mut low, mut high) = (FxSet::default(), FxSet::default());
+        for f in [None].into_iter().chain(tweaks.into_iter().map(Some)) {
+            let mut k = base;
+            if let Some(f) = f {
+                f(&mut k);
+            }
+            let h = bh.hash_one(k);
+            assert!(seen.insert(h));
+            low.insert(h & 63);
+            high.insert(h >> 57);
+        }
+        assert!(low.len() >= 9 && high.len() >= 9);
+
+        let (mut pages, mut plow) = (FxSet::default(), FxSet::default());
+        for i in 0..64u64 {
+            let h = bh.hash_one(0x4000_0000 + (i << 12));
+            assert!(pages.insert(h));
+            plow.insert(h & 63);
+        }
+        assert!(plow.len() >= 32);
+
+        let bytes = b"0123456789abcdef!";
+        let mut slice_hashes = FxSet::default();
+        for n in 0..=bytes.len() {
+            let mut h = bh.build_hasher();
+            h.write(&bytes[..n]);
+            assert!(slice_hashes.insert(h.finish()));
+        }
     }
 }
