@@ -1,0 +1,55 @@
+# No local measurements are bundled. Replace the warning with verdict = "CLEAN"
+# only after checking the corresponding quiet-window record. Omitted keys = null.
+[[targets]]
+name = "FyRun x86-64 WHP + reims-vgpu"
+hardware = "i7-12700K + RTX 4070 Ti + 32 GiB RAM + Windows 10 Pro 19045"
+provenance = "same_host"
+flagship = true
+unquiet_warning = true
+
+[[targets]]
+name = "FyRun ARM64 JIT v3"
+hardware = "i7-12700K + RTX 4070 Ti + 32 GiB RAM + Windows 10 Pro 19045"
+provenance = "same_host"
+unquiet_warning = true
+
+[[targets]]
+name = "Reims-Go x86-64 QEMU + reims-vgpu"
+hardware = "i7-12700K + RTX 4070 Ti + 32 GiB RAM + Windows 10 Pro 19045"
+provenance = "same_host"
+unquiet_warning = true
+
+[[targets]]
+name = "QEMU WHPX"
+hardware = "i7-12700K + RTX 4070 Ti + 32 GiB RAM + Windows 10 Pro 19045"
+provenance = "same_host"
+unquiet_warning = true
+
+[[targets]]
+name = "QEMU TCG"
+hardware = "i7-12700K + RTX 4070 Ti + 32 GiB RAM + Windows 10 Pro 19045"
+provenance = "same_host"
+unquiet_warning = true
+
+[[targets]]
+name = "MacBook Air M5 24GB"
+hardware = "Apple M5 · 24 GB · Metal · SSD · macOS"
+provenance = "cross_device_local"
+
+[[targets]]
+name = "OPPO Pad 4 Pro"
+hardware = "Snapdragon 8 Elite · Vulkan · UFS · ColorOS/Android"
+provenance = "cross_device_local"
+
+[[targets]]
+name = "OnePlus Pad 2 Pro (macOS)"
+hardware = "Snapdragon 8 Elite · Adreno 830 · bare-metal ARM64 XNU · TurnipMetal"
+provenance = "cross_device_disclosed"
+source_date = 2026-12-27
+source_url = "https://github.com/yzddmr6/onepluspad-2pro-macos/blob/d0ef2adfa647da6e9aab1207185ca37984c9a8a8/docs/CAPABILITIES.md"
+supplement_url = "https://github.com/yzddmr6/onepluspad-2pro-macos/blob/d0ef2adfa647da6e9aab1207185ca37984c9a8a8/CHANGELOG.md"
+footnote_key = "*"
+note = "Safari · MLX 286 GFLOPS (changelog ~290). F12 cites 120 Hz UI 110–114 fps*, not a P99 measurement."
+[targets.values]
+browser_motionmark = { approx = 4500 }
+gpu_gemm_fp32 = { min = 286, max = 290 }

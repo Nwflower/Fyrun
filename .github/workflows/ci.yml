@@ -1,0 +1,53 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: "4"
+  RUST_TEST_THREADS: "4"
+  PYTHONUTF8: "1"
+
+# Real WHP, KVM, GPU, and OS image verification runs only on controlled local hardware.
+# Never provision proprietary images, firmware, or drivers in public CI.
+jobs:
+  static-and-python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: rustup component add rustfmt
+      - run: python -B tools/checks/run_static_gates.py
+      - run: cargo fmt --all -- --check
+      - run: python -B -m unittest discover -s tools/checks/tests -p "test_*.py" -v
+      - run: python -B -m unittest discover -s tools/bench/tests -p "test_*.py" -v
+      - run: python -B -m unittest discover -s tools/release/tests -p "test_*.py" -v
+
+  build-and-test:
+    needs: static-and-python
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: rustup component add clippy
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - if: runner.os == 'Windows'
+        run: rustup target add x86_64-unknown-linux-gnu
+      - name: Cross-check Linux from Windows
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked --workspace --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
