@@ -139,6 +139,16 @@ impl Host {
     }
 }
 
+/// Host resources supplied by the machine for one GPU instance.
+pub struct ReimsGpuResources {
+    pub bus: Arc<DeviceBus>,
+    pub mem: Arc<GuestMemoryManager>,
+    pub hv: Arc<dyn HypervisorVm>,
+    pub irq: Arc<dyn IrqSink>,
+    pub bells: DoorbellOptions,
+    pub factory: BackendFactory,
+}
+
 impl ReimsGpu {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -151,7 +161,19 @@ impl ReimsGpu {
         bells: DoorbellOptions,
         factory: BackendFactory,
     ) -> Result<Arc<Self>, VmmError> {
-        Self::new_with_timeline(id, config, bus, mem, hv, irq, bells, factory, false)
+        Self::create(
+            id,
+            config,
+            ReimsGpuResources {
+                bus,
+                mem,
+                hv,
+                irq,
+                bells,
+                factory,
+            },
+            ReimsGpuOptions::default(),
+        )
     }
 
     /// Opt in at construction so the VMState version is stable for the
@@ -168,15 +190,17 @@ impl ReimsGpu {
         factory: BackendFactory,
         enabled: bool,
     ) -> Result<Arc<Self>, VmmError> {
-        Self::new_with_options(
+        Self::create(
             id,
             config,
-            bus,
-            mem,
-            hv,
-            irq,
-            bells,
-            factory,
+            ReimsGpuResources {
+                bus,
+                mem,
+                hv,
+                irq,
+                bells,
+                factory,
+            },
             ReimsGpuOptions {
                 timeline: enabled,
                 ..Default::default()
@@ -196,6 +220,36 @@ impl ReimsGpu {
         factory: BackendFactory,
         options: ReimsGpuOptions,
     ) -> Result<Arc<Self>, VmmError> {
+        Self::create(
+            id,
+            config,
+            ReimsGpuResources {
+                bus,
+                mem,
+                hv,
+                irq,
+                bells,
+                factory,
+            },
+            options,
+        )
+    }
+
+    /// Fix device options, including the VMState version, before binding the backend.
+    pub fn create(
+        id: String,
+        config: ReimsGpuConfig,
+        resources: ReimsGpuResources,
+        options: ReimsGpuOptions,
+    ) -> Result<Arc<Self>, VmmError> {
+        let ReimsGpuResources {
+            bus,
+            mem,
+            hv,
+            irq,
+            bells,
+            factory,
+        } = resources;
         config.validate()?;
         let ReimsGpuOptions {
             timeline,

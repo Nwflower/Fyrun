@@ -179,15 +179,17 @@ impl Machine {
             &self.topology,
             native.clone(),
         );
-        let gpu = ReimsGpuDevice::new_with_options(
+        let gpu = ReimsGpuDevice::create(
             "00:04.0".into(),
             config,
-            self.bus.clone(),
-            self.memory.mem.clone(),
-            self.memory.hv.clone(),
-            self.pci_irq(PciSlot::ReimsGraphics, 0)?.1,
-            bells,
-            factory,
+            fyrun_gpu_reims::ReimsGpuResources {
+                bus: self.bus.clone(),
+                mem: self.memory.mem.clone(),
+                hv: self.memory.hv.clone(),
+                irq: self.pci_irq(PciSlot::ReimsGraphics, 0)?.1,
+                bells,
+                factory,
+            },
             fyrun_gpu_reims::ReimsGpuOptions {
                 mmio64: self.topology.mmio64(),
                 option_rom: self.option_rom.clone(),

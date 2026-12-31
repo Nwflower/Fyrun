@@ -116,15 +116,18 @@ impl ReimsGpuEndpoint {
     ) -> Result<Self, VmmError> {
         let hv = Arm64HypervisorVm::new(pci.gic().clone(), pci_requester_id(slot, 0));
         let irq = pci.intx_sink(slot);
-        let gpu = ReimsGpu::new(
+        let gpu = ReimsGpu::create(
             format!("00:{slot:02x}.0"),
             config,
-            bus,
-            mem,
-            hv,
-            irq.clone(),
-            DoorbellOptions::default(),
-            factory,
+            fyrun_gpu_reims::ReimsGpuResources {
+                bus,
+                mem,
+                hv,
+                irq: irq.clone(),
+                bells: DoorbellOptions::default(),
+                factory,
+            },
+            Default::default(),
         )?;
         Ok(Self {
             gpu,
