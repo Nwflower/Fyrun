@@ -154,43 +154,64 @@ pub fn compile(
     let mut scratch = CompileScratch::default();
     compile_until(
         &mut scratch,
-        pc,
-        words,
-        layout,
-        layout.shift(pc),
-        policy,
+        BlockInput {
+            pc,
+            words,
+            trace: None,
+            page: None,
+            variable: false,
+        },
+        CompileConfig {
+            layout,
+            chain_shift: layout.shift(pc),
+            policy,
+            simd: options.0,
+            sys: options.1,
+            physical_page: u64::MAX,
+        },
         smp_mode,
-        options,
-        u64::MAX,
-        None,
-        None,
-        false,
     )?;
     Ok(scratch.block)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CompileConfig {
+    pub layout: Layout,
+    pub chain_shift: u8,
+    pub policy: PauthPolicy,
+    pub simd: super::probe::Simd,
+    pub sys: super::lower::sys::SysMode,
+    pub physical_page: u64,
+}
+
+/// Fetched words before truncation at the first observation point.
+pub(super) struct BlockInput<'a> {
+    pub pc: u64,
+    pub words: &'a [u32],
+    pub trace: Option<&'a fyrun_arm64::El0Trace>,
+    pub page: Option<&'a [u32]>,
+    pub variable: bool,
+}
+
 pub(super) fn compile_until(
     scratch: &mut CompileScratch,
-    pc: u64,
-    words: &[u32],
-    layout: Layout,
-    chain_shift: u8,
-    policy: fyrun_arm64::PauthPolicy,
+    input: BlockInput<'_>,
+    config: CompileConfig,
     smp_mode: bool,
-    (simd, sys): (super::probe::Simd, super::lower::sys::SysMode),
-    physical_page: u64,
-    trace: Option<&fyrun_arm64::El0Trace>,
-    page: Option<&[u32]>,
-    variable: bool,
 ) -> Result<(), VmmError> {
+    let BlockInput {
+        pc,
+        words,
+        trace,
+        page,
+        variable,
+    } = input;
     // Cut before loop recognition, flag lookahead and fused memory runs.
     let stop = trace
         .filter(|t| t.has_watch_pcs())
         .and_then(|t| (0..words.len()).find(|&i| t.is_watched_pc(pc.wrapping_add(4 * i as u64))));
     let watched = stop.map(|i| words[i]);
     let words = &words[..stop.unwrap_or(words.len())];
-    let store_guard = StoreGuard::from_mode(smp_mode, sys.lockfree_smp_store);
+    let store_guard = StoreGuard::from_mode(smp_mode, config.sys.lockfree_smp_store);
     scratch.ir.build(pc, words, page, store_guard);
     scratch.ir.optimize_fixed_path(variable);
     scratch
@@ -204,17 +225,7 @@ pub(super) fn compile_until(
         tracing: trace.is_some(),
         watched,
     };
-    lower(
-        &mut scratch.block,
-        &scratch.ir,
-        source,
-        layout,
-        chain_shift,
-        policy,
-        store_guard,
-        (simd, sys),
-        physical_page,
-    )
+    lower(&mut scratch.block, &scratch.ir, source, config, store_guard)
 }
 
 pub(super) struct Source<'a> {
@@ -225,18 +236,21 @@ pub(super) struct Source<'a> {
     pub watched: Option<u32>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn lower(
     block: &mut Block,
     ir: &Ir,
     source: Source<'_>,
-    layout: Layout,
-    chain_shift: u8,
-    policy: PauthPolicy,
+    config: CompileConfig,
     store_guard: StoreGuard,
-    (simd, sys): (super::probe::Simd, super::lower::sys::SysMode),
-    physical_page: u64,
 ) -> Result<(), VmmError> {
+    let CompileConfig {
+        layout,
+        chain_shift,
+        policy,
+        simd,
+        sys,
+        physical_page,
+    } = config;
     let Source {
         mut pc,
         words,
@@ -558,16 +572,21 @@ mod tests {
         ] {
             super::compile_until(
                 &mut scratch,
-                0,
-                words,
-                layout,
-                layout.shift(0),
-                policy,
-                false,
-                Default::default(),
-                u64::MAX,
-                None,
-                None,
+                super::BlockInput {
+                    pc: 0,
+                    words,
+                    trace: None,
+                    page: None,
+                    variable: false,
+                },
+                super::CompileConfig {
+                    layout,
+                    chain_shift: layout.shift(0),
+                    policy,
+                    simd: Default::default(),
+                    sys: Default::default(),
+                    physical_page: u64::MAX,
+                },
                 false,
             )?;
             let fresh = super::compile(0, words, layout, policy, false, Default::default())?;
