@@ -34,6 +34,9 @@ architecture, quality guidelines, and Contributor License Agreement (CLA) below.
 - Run `python -B tools/checks/verify.py --tier full` before merging. Use
   `--tier l1 --base <commit>` for a focused check during development.
   Report skipped hardware and guest tests separately from compilation.
+- Resolve runtime files from host configuration or OS paths. Production Rust
+  sources must work without the build tree. Keep Cargo manifest paths in
+  build scripts or test fixtures.
 - Keep source files focused and readable, avoid unverified placeholders or
   silent panics in runtime paths, and ensure new features are covered by
   automated tests.

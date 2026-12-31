@@ -9,6 +9,10 @@ RUST_UNWRAP_PATTERNS = (
     (re.compile(r"\b(?:Result|Option)::(?:unwrap|expect)\s*\("), "production UFCS unwrap/expect forbidden"),
 )
 RUST_PANIC = (re.compile(r"\bpanic!\s*[\[({]"), "production panic!() forbidden (return Result)")
+RUST_BUILD_PATH = (
+    re.compile(r'\b(?:option_)?env!\s*\(\s*"CARGO_MANIFEST_DIR"'),
+    "runtime paths must not depend on CARGO_MANIFEST_DIR",
+)
 FIXTURE_ROOT = "crates/fyrun-testkit/src/arm64/fixtures/"
 FIXTURE_MODULE = re.compile(
     r'^\s*#\[cfg\(feature\s*=\s*"arm64-fixtures"\)\]\s*pub\s+mod\s+fixtures\s*;',
@@ -52,6 +56,8 @@ def check_python_swallow(name, source):
 
 def check_rust_production(name, source, *, fixture=False):
     patterns = (RUST_PANIC,) if fixture else (*RUST_UNWRAP_PATTERNS, RUST_PANIC)
+    if (name.startswith("src/") or "/src/" in name) and not name.startswith("crates/fyrun-testkit/"):
+        patterns = (*patterns, RUST_BUILD_PATH)
     if any(RUST_INNER_CFG_TEST.match(strip_line_comment(line)) for line in source.splitlines()):
         return
     skip_depth = 0
