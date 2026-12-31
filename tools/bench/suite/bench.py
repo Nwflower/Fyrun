@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import policy
@@ -185,8 +186,7 @@ def parser():
     return p
 
 
-def execute(args):
-    start = time.monotonic()
+def validate_request(args):
     engines = args.engines.split(",")
     if len(set(engines)) != len(engines) or set(engines) - set(ENGINES):
         raise ValueError("unknown or repeated engine")
@@ -213,27 +213,43 @@ def execute(args):
         raise ValueError("rolling cannot add --only groups")
     if a == "macos" and args.only:
         raise ValueError("fixed macOS profile")
-    if a in ["pin", "compare"]:
-        if not args.run or not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", args.run):
-            raise ValueError("provide --run ID")
-        d = results.RUNS / args.run
-        record = load(d / "result.json")
-        if a == "pin":
-            for e in engines:
-                if e not in record["engines"] or record["engines"][e]["status"] != "OK":
-                    raise ValueError("only a quiet completed run can be pinned: " + e)
-            for e in engines:
-                results.promote(record, e)
-            print("Pinned", args.run, *engines)
-        else:
-            results.comparisons(record)
-            target = d / "comparison"
-            target.mkdir(exist_ok=True)
-            record["manifest"] = "../" + record["manifest"]
-            save(target / "result.json", record)
-            results.report(record, target)
-            print(target / "report.md")
-        return 0
+    return engines, cycle
+
+
+def archived_run(args, engines):
+    a = args.action
+    if not args.run or not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", args.run):
+        raise ValueError("provide --run ID")
+    d = results.RUNS / args.run
+    record = load(d / "result.json")
+    if a == "pin":
+        for e in engines:
+            if e not in record["engines"] or record["engines"][e]["status"] != "OK":
+                raise ValueError("only a quiet completed run can be pinned: " + e)
+        for e in engines:
+            results.promote(record, e)
+        print("Pinned", args.run, *engines)
+    else:
+        results.comparisons(record)
+        target = d / "comparison"
+        target.mkdir(exist_ok=True)
+        record["manifest"] = "../" + record["manifest"]
+        save(target / "result.json", record)
+        results.report(record, target)
+        print(target / "report.md")
+    return 0
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    level: str
+    only: list[str]
+    mask: int | None
+    cycle: int | None
+
+
+def plan_run(args, cycle):
+    a = args.action
     _, mask = runner.parse_affinity_mode(args.affinity)
     if args.wait_quiet and args.wait_quiet < 11:
         raise ValueError("--wait-quiet needs at least 11 seconds")
@@ -253,6 +269,23 @@ def execute(args):
         raise ValueError("use replay --fixture ID without overrides")
     if args.fixture and a != "replay":
         raise ValueError("use replay --fixture ID")
+    return RunPlan(level, only, mask, cycle)
+
+
+@dataclass(frozen=True)
+class Prepared:
+    level: str
+    spec: dict | list
+    cases: list
+    fixture: str
+    manifest: str
+    directory: Path | None
+
+
+def prepare_run(args, plan, engines):
+    a = args.action
+    level, only, cycle = plan.level, plan.only, plan.cycle
+    directory = None
     if a == "micro":
         spec = policy.micro(load(HERE / "micro.lock.json"), only)
         if set(only) - {j["name"] for j in spec}:
@@ -296,6 +329,19 @@ def execute(args):
             f"{spec['cores']} vCPU",
             flush=True,
         )
+    return Prepared(level, spec, cases, fixture, manifest, directory)
+
+
+def execute(args):
+    start = time.monotonic()
+    engines, cycle = validate_request(args)
+    a = args.action
+    if a in ("pin", "compare"):
+        return archived_run(args, engines)
+    plan = plan_run(args, cycle)
+    prepared = prepare_run(args, plan, engines)
+    level, spec, cases = prepared.level, prepared.spec, prepared.cases
+    fixture, manifest, mask = prepared.fixture, prepared.manifest, plan.mask
     if isinstance(spec, dict) and spec.get("rotation"):
         print("Rolling replacement:", spec["rotation"])
     print(level, ", ".join(j["name"] for j in cases), flush=True)
@@ -335,9 +381,11 @@ def execute(args):
             if a == "micro":
                 micro_run(e, folder, spec, timeout, mask, r)
             elif a == "macos":
+                import macos
+
                 macos.run(folder, spec, timeout, mask, r)
             else:
-                linux_run(e, folder, spec, directory, timeout, mask, r)
+                linux_run(e, folder, spec, prepared.directory, timeout, mask, r)
         except Exception as ex:
             r.update(status="FAILED", error=str(ex), times={})
         finally:

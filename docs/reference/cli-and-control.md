@@ -49,6 +49,7 @@
 - **引导与平台**：`--image`（别名 `--kernel`）、`--machine-profile <linux-virt|vmapple>`、`--firmware`、`--load-addr`、`--entry`、`--initrd`、`--cmdline`、`--dtb-out`、`--load-blob <路径>@<物理地址>`。
 - **Apple 兼容平台专用**：`--vmapple-aux <路径>[,ro]`、`--ecid <十六进制>`、`--serial <字符串>`、`--xnu-boot`、`--xnu-ramdisk`、`--xnu-trustcache`、`--boot-fb-ppm`。
 - **执行与调度**支持 `--cpus`（1–64，兼容平台上限 32）、`--memory-mib`（至少 16）、`--engine <jit|interp|whp>`、`--pauth <full|impdef|null>`、`--slice-budget`、`--budget`、`--realtime`。
+  省略 `--slice-budget` 时使用机型默认值。使用 `--control` 或 `--vsock-socket` 会启用实时时钟等待。未指定 `--budget` 时，只有 `--timeout-secs` 或 `--control` 会解除默认总步数限制。
   冷启动和恢复快照时，显式指定的执行器不可用会报错退出。省略 `--engine` 时按平台和配置自动选择。例如，在支持 AVX2 的宿主上使用 SSE2 上限会自动选择解释器。标准错误输出记录请求和选择结果，最终运行摘要中的 `engine` 表示实际执行器。
   实验选项 `--engine whp` 仅支持已启用 Windows Hypervisor Platform 的 Windows x64 宿主、`--machine-profile linux-virt` 和 `--cpus 1`。自动选择不会启用 WHP。分区创建失败、硬件执行失败或全程没有硬件执行的客体指令时，命令返回非零退出码。
   验证时检查 `actual_engine=whp` 和 `hardware_retired`。后者只统计硬件完成的 ARM64 指令。`hardware_pct` 是它占已完成客体指令总数 `guest_retired` 的百分比。`blocks` 统计完成的翻译块，`refills`、`loads`、`stores` 统计影子页填充和硬件访存，`slow_steps` 统计解释器步数，包括异常步骤。每块都要返回宿主，当前以正确性验证为主。
@@ -140,6 +141,12 @@ cargo test --locked -p fyrun-machine-arm64 --test arm64_smp whp -- --ignored
 | `input.key` | `{"code": <整数>, "pressed": <布尔值>}` | 注入键盘按键事件 |
 | `input.pointer` | `{"x": <整数>, "y": <整数>, "buttons": <整数>, "scroll": <整数>}` | 注入指针位置、按键位图与滚轮事件 |
 
+会话层兼容旧客户端的 `cmd` 和 `args` 字段，分别对应 `method` 和 `params`，不能重复提供。新客户端请使用上表中的正式方法。以下短名仅由会话层按字面量处理，字段名或方法名使用转义时不要依赖短名展开。
+
+- `snapshot.save` 兼容 `vm.snapshot.save`。
+- `stop` 在参数省略、为 null 或空对象时请求强制关机。
+- `quit` 仅接受空参数，在应答后结束本连接。IPC 服务可以继续接受新连接。ARM64 的唯一 stdio 会话正常退出或遇到 EOF 时，若虚拟机仍在运行，服务会请求停止。x86 控制服务未启用此断连策略。
+
 ### 4.4 控制通道错误码
 
 | 错误码 | 含义 |
@@ -151,6 +158,7 @@ cargo test --locked -p fyrun-machine-arm64 --test arm64_smp whp -- --ignored
 | `E_UNSUPPORTED` | 当前机型或运行模式未实现该方法 |
 | `E_NO_DISPLAY` | 未启用显示设备 |
 | `E_NO_INPUT` | 未启用键盘或指针输入设备 |
+| `E_INTERNAL` | 内部请求转换或响应序列化失败 |
 | `E_VM_STATE` | 当前虚拟机状态不允许执行该操作 |
 
 ## 5. 声明式 JSON 调优配置（`--profile`）

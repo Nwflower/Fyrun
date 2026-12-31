@@ -1,0 +1,129 @@
+use crate::{JitPlatform, Ram, Tier1JitEngine};
+use fyrun_arm64::atomic::ExclusiveMonitor;
+use fyrun_arm64::{Platform, coherence::TlbiBroadcast};
+use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
+use fyrun_types::{BusAccessResult, Gpa, GuestMemory, VmmError};
+use std::{cell::Cell, sync::Arc};
+
+#[test]
+fn scratch_survives_mixed_blocks_and_preserves_fresh_encoding() -> Result<(), VmmError> {
+    let layout = super::Layout::new(&fyrun_arm64::CpuState::default(), 1024);
+    let mut scratch = super::CompileScratch::for_engine();
+    let policy = fyrun_arm64::PauthPolicy::NullCompat;
+    let buffers = |s: &super::CompileScratch| {
+        let code = &s.block.code;
+        [
+            s.ir.nodes.capacity(),
+            code.bytes.capacity(),
+            code.exits.capacity(),
+            code.cold_sites.capacity(),
+            code.pc_leave_sites.capacity(),
+            code.ibtc_miss_sites.capacity(),
+            s.block.edges.capacity(),
+            s.block.loop_body.capacity(),
+        ]
+    };
+    let initial = buffers(&scratch);
+    let mut pressure = None;
+    for words in [
+        &[0xf940_03e0, 0xd65f_03c0][..],
+        &[0xf940_0024, 0xf100_0442, 0x54ff_ffc1],
+        &[0xf940_0262, 0xf940_0663, 0x9100_04a4, 0x9100_04e6],
+        &[0xd503_201f],
+        &[0xf940_0262, 0xf940_0663, 0x9100_04a4, 0x9100_04e6],
+    ] {
+        super::compile_until(
+            &mut scratch,
+            super::BlockInput {
+                pc: 0,
+                words,
+                trace: None,
+                page: None,
+                variable: false,
+            },
+            super::CompileConfig {
+                layout,
+                chain_shift: layout.shift(0),
+                policy,
+                simd: Default::default(),
+                sys: Default::default(),
+                physical_page: u64::MAX,
+            },
+            false,
+        )?;
+        let fresh = super::compile(0, words, layout, policy, false, Default::default())?;
+        assert_eq!(scratch.block.code.bytes, fresh.code.bytes);
+        assert_eq!(buffers(&scratch), initial);
+        let ir = &scratch.ir;
+        if words.len() == 4 {
+            assert_eq!(ir.next_use.len(), 4);
+            assert_eq!(ir.spans.len(), 1);
+            let storage = (ir.next_use.as_ptr(), ir.spans.as_ptr());
+            assert_eq!(*pressure.get_or_insert(storage), storage);
+        } else {
+            assert!(ir.next_use.is_empty() && ir.spans.is_empty());
+            if pressure.is_none() {
+                assert_eq!((ir.next_use.capacity(), ir.spans.capacity()), (0, 0));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn short_budget_publication_and_smp_transition() -> Result<(), VmmError> {
+    // Count down to CPU_ON during the second RAM borrow of a miss.
+    struct Bus<P>(P, Cell<u8>);
+    impl<P: Platform> Platform for Bus<P> {
+        fn read(&mut self, gpa: Gpa, b: &mut [u8]) -> Result<BusAccessResult, VmmError> {
+            self.0.read(gpa, b)
+        }
+        fn write(&mut self, gpa: Gpa, b: &[u8]) -> Result<BusAccessResult, VmmError> {
+            self.0.write(gpa, b)
+        }
+        fn is_smp(&self) -> bool {
+            self.1.get() == 0
+        }
+        fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
+            self.0.exclusive_monitor()
+        }
+        fn tlbi_sync(&self) -> Option<&Arc<TlbiBroadcast>> {
+            self.0.tlbi_sync()
+        }
+    }
+    impl<P: JitPlatform> JitPlatform for Bus<P> {
+        fn ram(&self) -> Option<Ram<'_>> {
+            self.1.set(self.1.get().saturating_sub(1));
+            self.0.ram()
+        }
+    }
+    let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
+    let pc = m.initial_cpu_state().pc;
+    let code = [0x9100_0400u32, 0x17ff_ffff].map(u32::to_le_bytes).concat(); // ADD X0, X0, #1; B -4
+    m.memory().write_gpa(Gpa(pc), &code)?;
+    let bus = Bus(m.vcpu_platform(0)?, Cell::new(u8::MAX));
+    let mut jit = Tier1JitEngine::new(m.config().exec_config, bus, 0)?;
+    jit.replace_state(m.initial_cpu_state())?;
+    let slot = super::ibtc_slot(pc);
+
+    assert_eq!(jit.run(1)?.retired, 1);
+    assert_eq!(jit.fast.active_ibtc()[slot].target, 0);
+    jit.vm.native_entry().cpu.pc = pc;
+    assert_eq!(jit.run(2)?.retired, 2);
+    assert_eq!(jit.fast.active_ibtc()[slot].pc, pc);
+    let compiled = jit.stats().compiled_blocks;
+    assert_eq!(compiled, 2);
+    assert_eq!(jit.run(64)?.retired, 64);
+    assert_eq!(jit.stats().compiled_blocks, compiled);
+
+    assert_eq!(jit.run(1)?.retired, 1); // Reuse the short key when the full block cannot fit.
+    jit.platform().1.set(2);
+    assert_eq!(jit.run(1)?.retired, 1);
+    assert!(jit.platform().is_smp());
+    assert_eq!(jit.stats().slow_steps, 1);
+    assert_eq!(jit.fast.active_ibtc()[slot].target, 0);
+    assert_eq!(jit.run(2)?.retired, 2);
+    assert_eq!(jit.stats().compiled_blocks, compiled + 2);
+    assert_eq!(jit.fast.active_ibtc()[slot].pc, pc);
+    Ok(())
+}

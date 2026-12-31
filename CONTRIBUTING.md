@@ -37,6 +37,9 @@ architecture, quality guidelines, and Contributor License Agreement (CLA) below.
 - For ARM64 performance changes, follow the [experiment checklist](tools/bench/README.md#arm64-架构实验).
   Include the hypothesis, paired results, correctness checks and decision in
   the PR. Keep unproven execution paths opt-in.
+- Resolve runtime files from host configuration or OS paths. Production Rust
+  sources must work without the build tree. Keep Cargo manifest paths in
+  build scripts or test fixtures.
 - Keep source files focused and readable, avoid unverified placeholders or
   silent panics in runtime paths, and ensure new features are covered by
   automated tests.

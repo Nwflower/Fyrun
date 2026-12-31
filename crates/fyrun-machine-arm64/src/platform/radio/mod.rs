@@ -1,10 +1,7 @@
 //! A peer is shared by xHCI Bluetooth and RWLN. IPC callbacks only wake
 //! the worker. Its gate excludes DMA retries during the entire rollback window.
-mod bt;
 mod fence;
 pub(super) use fence::{Fence, FencedWlan};
-mod state;
-mod wlan;
 
 use super::{UsbPorts, pcie::PciHost};
 use fyrun_devices::{
@@ -98,14 +95,16 @@ impl Radio {
     ) -> Result<(Arc<ReimsWlan>, Self)> {
         let peer = Arc::new(peer);
         let irq = pci.intx_sink(SLOT);
-        let backend = wlan::HostWlanAdapter::new(peer.clone())?;
+        let backend = fyrun_devices::wireless::HostWlanAdapter::new(peer.clone(), None)?;
         let wlan = Arc::new(ReimsWlan::new(
             memory,
             irq.clone(),
             Arc::new(backend),
             peer.address(),
         )?);
-        let bt = UsbReimsBt::new(Arc::new(bt::HostBtAdapter::new(peer.clone())));
+        let bt = UsbReimsBt::new(Arc::new(fyrun_devices::wireless::HostBtAdapter::new(
+            peer.clone(),
+        )));
         usb.attach_bluetooth(UsbPorts::BLUETOOTH, bt)?;
         let signal = Arc::new(Signal::default());
         let service = Service {

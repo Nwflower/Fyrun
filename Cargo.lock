@@ -216,6 +216,7 @@ dependencies = [
  "fyrun-hypervisor-whp",
  "fyrun-memory",
  "fyrun-storage",
+ "fyrun-testkit",
  "fyrun-types",
 ]
 

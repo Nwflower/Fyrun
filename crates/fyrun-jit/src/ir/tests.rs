@@ -33,12 +33,15 @@ fn emit(ir: &Ir, words: &[u32], guard: StoreGuard) -> Result<crate::compile::Blo
             tracing: false,
             watched: None,
         },
-        layout,
-        12,
-        PauthPolicy::NullCompat,
+        crate::compile::CompileConfig {
+            layout,
+            chain_shift: 12,
+            policy: PauthPolicy::NullCompat,
+            simd: Default::default(),
+            sys,
+            physical_page: u64::MAX,
+        },
         guard,
-        (Default::default(), sys),
-        u64::MAX,
     )?;
     assert_eq!(block.lowered_insns as usize, words.len());
     Ok(block)

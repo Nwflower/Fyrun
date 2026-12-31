@@ -14,6 +14,7 @@ pub mod memory;
 pub mod plugin;
 pub mod storage;
 pub mod vmstate;
+pub mod wireless;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -122,8 +123,7 @@ impl fmt::Display for VmmError {
 
 impl std::error::Error for VmmError {}
 
-/// Marks an explicitly tracked, unverified stub only permitted inside OPEN DAG tasks.
-/// `tools/checks/check_stubs.py` blocks this macro outside allowlisted open tasks.
+/// Legacy compatibility macro. The workspace stub check rejects every invocation.
 #[macro_export]
 macro_rules! vmm_unverified_stub {
     ($tag:literal) => {

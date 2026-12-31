@@ -1,52 +1,15 @@
 //! Validate detached sections first. Commit only immutable, privately staged bytes.
 use crate::{Result, lock, vmstate::state};
-use fyrun_core::vmstate::VmStateManager;
+use fyrun_core::vmstate::{VmStateManager, restore_scratch};
 use fyrun_types::{VmStateCodec, VmStateSection, VmmError};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 type Codec = Arc<dyn VmStateCodec>;
-
-// Keep RAM and sparse GPU payloads off the Rust heap. Exclusive creation and
-// immediate unlink/delete-on-close prevent replacement between validation and
-// replay. No pathname is reopened, even to roll back.
-fn scratch() -> io::Result<File> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.debug/tmp");
-    fs::create_dir_all(&root)?;
-    let path = root.join(format!(
-        "q35-restore-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        options
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&path)?;
-    #[cfg(not(windows))]
-    fs::remove_file(path)?;
-    Ok(file)
-}
 
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| state("snapshot callback panicked"))?
@@ -54,6 +17,8 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 
 // Small PCI and platform records need no file per section. Bound both
 // staging and undo to 8 KiB each per codec, spilling larger records once.
+const INLINE_LIMIT: usize = 8 * 1024;
+
 enum Image {
     Small(Vec<u8>),
     Disk(File),
@@ -61,9 +26,9 @@ enum Image {
 impl Write for Image {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         match self {
-            Self::Small(bytes) if data.len() <= 8192 - bytes.len() => bytes.write(data),
+            Self::Small(bytes) if data.len() <= INLINE_LIMIT - bytes.len() => bytes.write(data),
             Self::Small(bytes) => {
-                let mut file = scratch()?;
+                let mut file = restore_scratch()?;
                 file.write_all(bytes)?;
                 *self = Self::Disk(file);
                 self.write(data)
@@ -165,7 +130,7 @@ impl VmStateCodec for Stage {
                 image
             }
             Probe::Gpu(topology, bars) => {
-                let mut image = scratch().map_err(state)?;
+                let mut image = restore_scratch().map_err(state)?;
                 io::copy(reader, &mut image).map_err(state)?;
                 image.rewind().map_err(state)?;
                 crate::gpu::state::validate(&mut image, *topology, bars)?;
@@ -346,5 +311,28 @@ fn abort(error: VmmError, paused: &mut Vec<Codec>, poisoned: &mut bool) -> Resul
         Err(state(format!(
             "{error}, rollback resume failed (machine fenced): {failures:?}"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spilling_after_exactly_eight_kib_keeps_the_prefix() -> io::Result<()> {
+        let mut image = Image::Small(Vec::new());
+        image.write_all(&[0x5a; 8192])?;
+        assert!(matches!(image, Image::Small(_)));
+        image.write_all(&[1, 2])?;
+        image.write_all(&[3])?;
+        let Image::Disk(mut file) = image else {
+            return Err(io::Error::other("expected a spilled record"));
+        };
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        assert_eq!(&bytes[..8192], &[0x5a; 8192]);
+        assert_eq!(&bytes[8192..], &[1, 2, 3]);
+        Ok(())
     }
 }

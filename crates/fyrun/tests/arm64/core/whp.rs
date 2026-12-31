@@ -27,6 +27,8 @@ fn whp_rejects_unsupported_configurations_before_restore() {
 #[test]
 #[ignore = "requires a live Windows Hypervisor Platform partition"]
 fn whp_ram_uart_snapshot_and_engine_evidence() {
+    use fyrun_machine_arm64::platform::PL011_BASE;
+
     let r = Rig::new();
     let mut asm = Asm::default();
     asm.mov_imm(1, FLAG_READY);
