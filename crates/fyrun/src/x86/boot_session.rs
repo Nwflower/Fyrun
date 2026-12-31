@@ -324,47 +324,20 @@ pub(crate) fn run_session(
         None
     };
 
-    let mut buf = Vec::with_capacity(4096);
-    let mut last_frame: Option<GpuDisplay> = None;
-    let mut host_stop_reason: Option<BootExitReason> = None;
-    while monitor_err.is_none() {
-        match serial.rx.recv_timeout(SERIAL_TICK) {
-            Ok(byte) => {
-                buf.clear();
-                buf.push(byte);
-                buf.extend(serial.rx.try_iter().take(4095));
-                if let Err(e) = serial.process(&buf) {
-                    monitor_err = Some(e);
-                    break;
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                monitor_err = Some(device_err("COM1 channel disconnected"));
-                break;
-            }
-        }
-        snapshot_active_frame(cfg.screenshot_gpu.as_deref(), &mut last_frame);
-        if serial.matched {
-            host_stop_reason = Some(BootExitReason::ExpectedMatched);
-            thread::sleep(SERIAL_TICK);
-            break;
-        }
-        if escape_requested.load(Ordering::Acquire) {
-            host_stop_reason = Some(BootExitReason::UserEscape);
-            break;
-        }
-        if handle.stop_reason().is_some() {
-            thread::sleep(SERIAL_TICK);
-            break;
-        }
-        if cfg.timeout.is_some_and(|t| start.elapsed() >= t) {
-            host_stop_reason = Some(BootExitReason::Timeout);
-            break;
-        }
-        if cfg.control.is_none() && handle.status().state == "paused" {
-            host_stop_reason = Some(BootExitReason::Halted);
-            break;
+    let mut last_frame = None;
+    let mut host_stop_reason = None;
+    if monitor_err.is_none() {
+        let monitor = BootMonitor {
+            handle: &handle,
+            escape_requested: &escape_requested,
+            gpu: cfg.screenshot_gpu.as_deref(),
+            start,
+            timeout: cfg.timeout,
+            has_control: cfg.control.is_some(),
+        };
+        match monitor.run(&mut serial, &mut last_frame) {
+            Ok(reason) => host_stop_reason = reason,
+            Err(e) => monitor_err = Some(e),
         }
     }
 
@@ -438,6 +411,57 @@ pub(crate) fn run_session(
         serial_bytes: serial.total_bytes,
         display_frames,
     })
+}
+
+struct BootMonitor<'a> {
+    handle: &'a MachineControlHandle,
+    escape_requested: &'a AtomicBool,
+    gpu: Option<&'a VirtioPci>,
+    start: Instant,
+    timeout: Option<Duration>,
+    has_control: bool,
+}
+
+impl BootMonitor<'_> {
+    fn run(
+        &self,
+        serial: &mut SerialSink,
+        last_frame: &mut Option<GpuDisplay>,
+    ) -> Result<Option<BootExitReason>, VmmError> {
+        let mut buf = Vec::with_capacity(4096);
+        loop {
+            match serial.rx.recv_timeout(SERIAL_TICK) {
+                Ok(byte) => {
+                    buf.clear();
+                    buf.push(byte);
+                    buf.extend(serial.rx.try_iter().take(4095));
+                    serial.process(&buf)?;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(device_err("COM1 channel disconnected"));
+                }
+            }
+            snapshot_active_frame(self.gpu, last_frame);
+            if serial.matched {
+                thread::sleep(SERIAL_TICK);
+                return Ok(Some(BootExitReason::ExpectedMatched));
+            }
+            if self.escape_requested.load(Ordering::Acquire) {
+                return Ok(Some(BootExitReason::UserEscape));
+            }
+            if self.handle.stop_reason().is_some() {
+                thread::sleep(SERIAL_TICK);
+                return Ok(None);
+            }
+            if self.timeout.is_some_and(|t| self.start.elapsed() >= t) {
+                return Ok(Some(BootExitReason::Timeout));
+            }
+            if !self.has_control && self.handle.status().state == "paused" {
+                return Ok(Some(BootExitReason::Halted));
+            }
+        }
+    }
 }
 
 fn snapshot_active_frame(gpu: Option<&VirtioPci>, cache: &mut Option<GpuDisplay>) {
