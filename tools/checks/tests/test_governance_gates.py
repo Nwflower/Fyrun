@@ -405,6 +405,7 @@ class Governance(TempRepoTestCase):
         self.assertEqual(verify.PYTHON_SUITES, (
             ("tools/checks/tests", "test_*.py"),
             ("tools/bench/tests", "test_*.py"),
+            ("tools/bench/suite", "test_protocol.py"),
             ("tools/release/tests", "test_*.py"),
         ))
         with patch.object(run_static_gates, "main", return_value=0), redirect_stdout(io.StringIO()):
