@@ -3,13 +3,22 @@
 //! Ring 0 checks every fault before changing the shadow table. The fixture uses
 //! a 39-bit TTBR0 regime, three levels, Normal memory and no block mappings.
 use super::*;
+#[path = "../../../../monitor/abi.rs"]
+mod abi;
 use fyrun_jit::emit_x64::{Alu, Cc, Encoder, Reg::*, Rel32, Shift};
 use fyrun_jit::hardware::{FaultSite, lower_memory};
 
 const USER: usize = CODE + 4096;
 const HANDLER: usize = CODE + 0x500;
 const REMAP: usize = CODE + 0xc00;
-const ROOT: usize = 0x20000;
+const ROOT: usize = abi::ROOT;
+const _: () = assert!(
+    abi::SHADOW == LEAVES
+        && abi::RESULT == PF_COUNT
+        && abi::USER == USER
+        && abi::RAM == RAM
+        && abi::WINDOW == WINDOW
+);
 const MIDDLE: usize = 0x24000;
 const FINAL: usize = 0x28000;
 const LAST_PC: usize = PF_COUNT + 16;
@@ -124,7 +133,13 @@ impl Monitor {
     }
 }
 
-fn install(ram: &Ram, size: usize, va: usize, readonly: bool) -> Result<(), VmmError> {
+fn install(
+    ram: &Ram,
+    size: usize,
+    va: usize,
+    readonly: bool,
+    image: Option<&[u8]>,
+) -> Result<(), VmmError> {
     // LDR X0,[X1,#8]; STR X2,[X1,#16]; LDR X3,[X1,#16]
     let first = lower_memory(ARM_PC, &WORDS[..3])?;
     // LDR X4,[X1,#8]; STR X0,[X1,#24]; LDR X5,[X1,#24]
@@ -143,48 +158,98 @@ fn install(ram: &Ram, size: usize, va: usize, readonly: bool) -> Result<(), VmmE
     ram.write(leaf, &((DATA | USER_RW) as u64).to_le_bytes())?;
     let updated = SECOND | USER_RW | if readonly { RO } else { 0 };
 
-    let mut pf = Monitor::new();
-    pf.code.memory_imm(Alu::Cmp, Bp, 0, 0);
-    let after = pf.code.jump(Some(Cc::NotEqual));
-    pf.fault(0, USER, &first.sites[0], va, false);
-    pf.refill(size, DATA);
-    pf.code.patch(after, pf.code.label())?;
-    pf.code.memory_imm(Alu::Cmp, Bp, 0, 1);
-    let protection = pf.code.jump(Some(Cc::NotEqual));
-    pf.fault(1, resume, &next.sites[0], va, false);
-    pf.refill(size, SECOND);
-    pf.code.patch(protection, pf.code.label())?;
-    {
-        pf.fault(2, resume, &next.sites[1], va, true);
-        // Data Abort from lower EL, 32-bit instruction, write, L3 permission.
-        pf.code.imm(Ax, (0x24 << 26) | (1 << 25) | (1 << 6) | 15);
-        pf.code.store(Bp, (ESR - PF_COUNT) as i32, Ax, 8);
-        pf.code
-            .memory_imm(Alu::Add, Bp, (DENIED - PF_COUNT) as i32, 1);
-        pf.code.imm(Ax, (CODE + 0x400) as u64);
-        pf.code.jmp_reg(Ax); // terminal protection fault, never retry the store
-    }
-    pf.finish(ram, HANDLER, REMAP)?;
+    if let Some(image) = image {
+        let block_end = resume + next.code.len() + 4;
+        let boot = [
+            abi::MAGIC,
+            abi::VERSION,
+            RAM as u64,
+            image.len() as u64,
+            (block_end - USER) as u64,
+            size as u64,
+            DATA as u64,
+            SECOND as u64,
+            u64::from(readonly),
+            resume as u64,
+            (resume + next.sites[1].offset) as u64,
+            ARM_PC,
+            va as u64,
+            SOURCE,
+        ];
+        if !abi::valid(&boot)
+            || image.get(..8) != Some(&abi::MAGIC.to_le_bytes())
+            || image.get(8..16) != Some(&abi::VERSION.to_le_bytes())
+            || image.get(16..abi::ENTRY) != Some(&boot[3].to_le_bytes())
+        {
+            return Err(VmmError::InvalidConfig(
+                "incompatible monitor image or layout".into(),
+            ));
+        }
+        // Remove the old entry and handlers even though this path never calls them.
+        ram.write(CODE, &[0; 4096])?;
+        ram.write(abi::IMAGE, image)?;
+        for (index, value) in boot.iter().enumerate() {
+            ram.write(abi::BOOT + index * 8, &value.to_le_bytes())?;
+        }
+        for addr in (abi::IMAGE..abi::IMAGE + abi::LIMIT)
+            .step_by(4096)
+            .chain([abi::BOOT])
+        {
+            ram.write(0x5000 + addr / 512, &(addr as u64 | 1).to_le_bytes())?;
+        }
+        for (vector, offset, flags) in [
+            (14, 0x40, 0x8e00u64),
+            (0x81, 0x80, 0xee00),
+            (0x80, 0xc0, 0xee00),
+        ] {
+            let addr = (abi::IMAGE + offset) as u64;
+            let gate = (addr & 0xffff) | (8 << 16) | (flags << 32) | ((addr >> 16) << 48);
+            ram.write(0x8000 + vector * 16, &gate.to_le_bytes())?;
+        }
+    } else {
+        let mut pf = Monitor::new();
+        pf.code.memory_imm(Alu::Cmp, Bp, 0, 0);
+        let after = pf.code.jump(Some(Cc::NotEqual));
+        pf.fault(0, USER, &first.sites[0], va, false);
+        pf.refill(size, DATA);
+        pf.code.patch(after, pf.code.label())?;
+        pf.code.memory_imm(Alu::Cmp, Bp, 0, 1);
+        let protection = pf.code.jump(Some(Cc::NotEqual));
+        pf.fault(1, resume, &next.sites[0], va, false);
+        pf.refill(size, SECOND);
+        pf.code.patch(protection, pf.code.label())?;
+        {
+            pf.fault(2, resume, &next.sites[1], va, true);
+            // Data Abort from lower EL, 32-bit instruction, write, L3 permission.
+            pf.code.imm(Ax, (0x24 << 26) | (1 << 25) | (1 << 6) | 15);
+            pf.code.store(Bp, (ESR - PF_COUNT) as i32, Ax, 8);
+            pf.code
+                .memory_imm(Alu::Add, Bp, (DENIED - PF_COUNT) as i32, 1);
+            pf.code.imm(Ax, (CODE + 0x400) as u64);
+            pf.code.jmp_reg(Ax); // terminal protection fault, never retry the store
+        }
+        pf.finish(ram, HANDLER, REMAP)?;
 
-    let mut change = Monitor::new();
-    change.code.load(Ax, Sp, 0, 8, false);
-    change.require(Ax, resume);
-    change.code.imm(Ax, updated as u64);
-    change.code.imm(Cx, leaf as u64);
-    change.code.store(Cx, 0, Ax, 8);
-    change.code.imm(Cx, LEAVES as u64);
-    change.code.imm(Dx, 0);
-    for offset in (0..size).step_by(4096) {
-        change.code.store(Cx, (offset / 512) as i32, Dx, 8);
-        change.invalidate(offset);
+        let mut change = Monitor::new();
+        change.code.load(Ax, Sp, 0, 8, false);
+        change.require(Ax, resume);
+        change.code.imm(Ax, updated as u64);
+        change.code.imm(Cx, leaf as u64);
+        change.code.store(Cx, 0, Ax, 8);
+        change.code.imm(Cx, LEAVES as u64);
+        change.code.imm(Dx, 0);
+        for offset in (0..size).step_by(4096) {
+            change.code.store(Cx, (offset / 512) as i32, Dx, 8);
+            change.invalidate(offset);
+        }
+        change.code.bytes.extend([0x48, 0xcf]);
+        change.finish(ram, REMAP, USER)?;
+        ram.write(
+            0x8000 + 14 * 16,
+            &(0x8e00_0008_0000u64 | HANDLER as u64).to_le_bytes(),
+        )?;
+        ram.write(0x8810, &(0xee00_0008_0000u64 | REMAP as u64).to_le_bytes())?;
     }
-    change.code.bytes.extend([0x48, 0xcf]);
-    change.finish(ram, REMAP, USER)?;
-    ram.write(
-        0x8000 + 14 * 16,
-        &(0x8e00_0008_0000u64 | HANDLER as u64).to_le_bytes(),
-    )?;
-    ram.write(0x8810, &(0xee00_0008_0000u64 | REMAP as u64).to_le_bytes())?;
     // Remove user access through the original identity alias.
     for addr in (DATA..SECOND + 0x4000).step_by(4096) {
         ram.write(0x5000 + addr / 512, &(addr as u64 | 3).to_le_bytes())?;
@@ -284,20 +349,41 @@ fn compare_reference(
 /// A successful result requires two different hardware refills for the same
 /// linear address. Protection faults are terminal and separately accounted.
 pub fn verify_translated_memory(size: usize, readonly: bool) -> Result<RefillProof, VmmError> {
+    run_translated(size, readonly, None)
+}
+
+/// Run a locally built monitor image in the WHP partition. No software fallback.
+pub fn verify_monitor_image(
+    size: usize,
+    readonly: bool,
+    image: &[u8],
+) -> Result<RefillProof, VmmError> {
+    run_translated(size, readonly, Some(image))
+}
+
+fn run_translated(
+    size: usize,
+    readonly: bool,
+    image: Option<&[u8]>,
+) -> Result<RefillProof, VmmError> {
     if !matches!(size, 4096 | 16384) {
         return Err(VmmError::InvalidConfig("unsupported ARM granule".into()));
     }
     with_vm(|ram, cpu| {
         let offset = size - 4096;
         let va = WINDOW + offset;
-        install(ram, size, va, readonly)?;
+        install(ram, size, va, readonly, image)?;
         ram.write(DATA + offset + 8, &FIRST_VALUE.to_le_bytes())?;
         ram.write(SECOND + offset + 8, &SECOND_VALUE.to_le_bytes())?;
         let mut regs = long_mode(cpu.vcpu.get_x86_sregs()?);
         regs.efer |= 1 << 11; // NXE
         cpu.vcpu.set_x86_sregs(&regs)?;
         cpu.vcpu.set_x86_regs(&X86CoreRegs {
-            rip: CODE as u64,
+            rip: if image.is_some() {
+                (abi::IMAGE + abi::ENTRY) as u64
+            } else {
+                CODE as u64
+            },
             rsp: 0xc000,
             rflags: 2,
             rdi: va as u64,
@@ -309,7 +395,22 @@ pub fn verify_translated_memory(size: usize, readonly: bool) -> Result<RefillPro
             seen: AtomicU64::new(0),
             expected_io: 0,
         };
-        timed_run(cpu, &exits)?;
+        let result = timed_run(cpu, &exits);
+        if image.is_some() {
+            let status = ram.read(abi::STATUS)?;
+            if status != abi::COMPLETE {
+                let reason = match status {
+                    abi::FAILED => "rejected state",
+                    abi::READY => "interrupted",
+                    _ => "invalid completion",
+                };
+                return Err(VmmError::Device(format!(
+                    "monitor {reason}, status={status}, faults={}, run={result:?}",
+                    ram.read(PF_COUNT)?
+                )));
+            }
+        }
+        result?;
         let end = cpu.vcpu.get_x86_regs()?;
         let pf_count = ram.read(PF_COUNT)?;
         let host_vm_exits = exits.seen.load(Ordering::Relaxed);
