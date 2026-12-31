@@ -64,9 +64,10 @@ def linux_run(e, folder, spec, directory, timeout, mask, r):
     runner.preflight(r)
     data = runner.execute(cmd, folder, timeout, mask)
     r.update(data, peak=data["noise"]["peak_net_background_cpu_pct"])
+    err = (folder / "stderr.log").read_text("utf8")
+    r["execution"] = runner.execution(e, spec, cmd, err)
     check_artifacts(r["artifacts"])
     if data["rc"] != 0:
-        err = (folder / "stderr.log").read_text("utf8")
         if e == "rootstock" and "bits of address" in err:
             r.update(
                 status="UNSUPPORTED",
@@ -75,7 +76,7 @@ def linux_run(e, folder, spec, directory, timeout, mask, r):
             return
         raise ValueError("timeout" if data["rc"] is None else f"exit {data['rc']}: {err[-360:]}")
     shutdown = "[fyrun] Q35 Shutdown" if x86 else "stop=guest"
-    if e == "fyrun" and shutdown not in (folder / "stderr.log").read_text("utf8"):
+    if e == "fyrun" and shutdown not in err:
         raise ValueError("missing clean guest shutdown")
     r["times"] = runner.validate(spec, data["events"])
     if disk:
@@ -180,7 +181,7 @@ def parser():
         help="wait for 10 consecutive quiet seconds before launch, never repeat a benchmark",
     )
     p.add_argument("--timeout", type=int, help="positive seconds per external launch")
-    p.add_argument("--run", help="archived run ID for pin/compare")
+    p.add_argument("--run", nargs="+", help="one archived run to pin, one or more to compare")
     p.add_argument("--plan", action="store_true", help="prepare and inspect without executing")
     return p
 
@@ -214,9 +215,13 @@ def execute(args):
     if a == "macos" and args.only:
         raise ValueError("fixed macOS profile")
     if a in ["pin", "compare"]:
-        if not args.run or not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", args.run):
+        if not args.run or any(not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", v) for v in args.run):
             raise ValueError("provide --run ID")
-        d = results.RUNS / args.run
+        if len(args.run) > 1:
+            if a == "pin":
+                raise ValueError("pin accepts exactly one run")
+            return results.compare_runs(args.run)
+        d = results.RUNS / args.run[0]
         record = load(d / "result.json")
         if a == "pin":
             for e in engines:
@@ -224,7 +229,7 @@ def execute(args):
                     raise ValueError("only a quiet completed run can be pinned: " + e)
             for e in engines:
                 results.promote(record, e)
-            print("Pinned", args.run, *engines)
+            print("Pinned", args.run[0], *engines)
         else:
             results.comparisons(record)
             target = d / "comparison"
@@ -320,8 +325,9 @@ def execute(args):
         rounds=1,
         prepare_s=round(time.monotonic() - start, 3),
     )
-    if isinstance(spec, dict) and spec.get("arch") == "x86_64":
-        record["arch"] = "x86_64"
+    if a not in ("micro", "macos"):
+        record["arch"] = spec.get("arch", "arm64")
+        record["guest"] = results.guest_identity(spec)
     timeout = (
         args.timeout
         or {"quick": 150, "standard": 900, "full": 7200, "micro": 90, "macos": 540}[level]

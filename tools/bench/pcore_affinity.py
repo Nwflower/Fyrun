@@ -121,14 +121,14 @@ def query_process_cycles(handle_or_pid) -> int | None:
         return None
 
 
-def _current_mask(pid):
+def current_mask():
+    """CPU set inherited by a process launched from this thread."""
     if not _WINDOWS:
-        # Linux sets affinity per thread. Children inherit the launching thread's CPU set.
-        return sum(1 << i for i in os.sched_getaffinity(pid))
+        return sum(1 << i for i in os.sched_getaffinity(0))
     get_mask = _api("GetProcessAffinityMask", ct.c_int, ct.c_void_p,
                     ct.POINTER(ct.c_size_t), ct.POINTER(ct.c_size_t))
     mask, system = ct.c_size_t(), ct.c_size_t()
-    with _process(pid, _QUERY) as handle:
+    with _process(os.getpid(), _QUERY) as handle:
         if not get_mask(handle, ct.byref(mask), ct.byref(system)) or not mask.value:
             raise RuntimeError("cannot save current CPU affinity")
     return mask.value
@@ -147,7 +147,7 @@ def inherited_affinity(mask):
     else:
         import threading
         pid = threading.get_native_id()
-    original = _current_mask(pid)
+    original = current_mask()
     try:
         if not apply_process_affinity(pid, mask):
             raise RuntimeError(f"failed to apply CPU mask {mask:#x}")
