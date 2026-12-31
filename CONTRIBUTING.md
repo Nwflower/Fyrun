@@ -34,6 +34,9 @@ architecture, quality guidelines, and Contributor License Agreement (CLA) below.
 - Run `python -B tools/checks/verify.py --tier full` before merging. Use
   `--tier l1 --base <commit>` for a focused check during development.
   Report skipped hardware and guest tests separately from compilation.
+- For ARM64 performance changes, follow the [experiment checklist](tools/bench/README.md#arm64-架构实验).
+  Include the hypothesis, paired results, correctness checks and decision in
+  the PR. Keep unproven execution paths opt-in.
 - Keep source files focused and readable, avoid unverified placeholders or
   silent panics in runtime paths, and ensure new features are covered by
   automated tests.
