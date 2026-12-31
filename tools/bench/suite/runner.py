@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 import shutil
 import sys
 import threading
@@ -13,7 +14,7 @@ from fixture import CACHE, DEBUG, HERE, IMAGE
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parents[1] / "checks"))
 from job_monitor import BackgroundMonitor, CpuSampler, ProcessTree
-from pcore_affinity import inherited_affinity, parse_affinity_mode as parse_affinity_mode
+from pcore_affinity import current_mask, inherited_affinity, parse_affinity_mode as parse_affinity_mode
 
 
 def engine_files(engine, linux=True):
@@ -56,7 +57,7 @@ def host(mask):
         cpu=cpu,
         system=platform.platform(),
         logical=os.cpu_count(),
-        mask=hex(mask) if mask else "auto",
+        mask=hex(mask if mask is not None else current_mask()),
     )
 
 
@@ -134,6 +135,52 @@ def command(engine, spec, archive, timeout, kernel=IMAGE):
     elif engine == "native":
         args += [spec["name"]]
     return args
+
+
+def execution(engine, spec, cmd, stderr):
+    """Match the launch request to evidence from the process that actually ran."""
+    # Each Linux launch starts a new process with an empty translation cache.
+    info = dict(cache="cold", profiled=False)
+    if spec.get("arch") == "x86_64":
+        backend = "whp" if os.name == "nt" else "kvm"
+        completed = "[fyrun] Q35 Shutdown" in stderr
+        return dict(info, requested=backend, actual=backend if completed else None, pauth="n/a")
+    if engine == "qemu":
+        # The single -accel option has no fallback. Only a validated run can be scored.
+        accel = cmd[cmd.index("-accel") + 1].split(",")[0]
+        return dict(info, requested=accel, actual=accel, pauth="qarma5")
+    if engine == "rootstock":
+        # The external adapter does not report the guest PAuth configuration.
+        return dict(info, requested="whp", actual=None, pauth=None)
+    info.update(requested=cmd[cmd.index("--engine") + 1], pauth=cmd[cmd.index("--pauth") + 1])
+    actual = set()
+    for line in stderr.splitlines():
+        if not line.startswith("[fyrun] "):
+            continue
+        if line.startswith("[fyrun] ARM64 automatic selection:"):
+            info["fallback"] = line.partition(":")[2].strip()
+        fields = dict(re.findall(r"(\w+)=([^\s]+)", line))
+        if line.startswith("[fyrun] ARM64 "):
+            if "actual_engine" in fields:
+                actual.add(fields["actual_engine"])
+            if "engine" in fields and "stop" in fields:
+                actual.add(fields["engine"])
+            if "selected_engine" in fields:
+                info["selected"] = fields["selected_engine"]
+            if "simd_cap" in fields:
+                info["simd_cap"] = fields["simd_cap"]
+        elif line.startswith("[fyrun] jit_stats "):
+            info["profiled"] = True
+            if "compile_ms" in fields:
+                info["compile_ms"] = float(fields["compile_ms"])
+            if "slow_exits" in fields:
+                info["slow_exits"] = int(fields["slow_exits"])
+        elif line.startswith("[fyrun] exit_profile "):
+            info["profiled"] = True
+            if "total" in fields:
+                info["exit_count"] = int(fields["total"])
+    info["actual"] = actual.pop() if len(actual) == 1 else None
+    return info
 
 
 def preflight(record):
