@@ -1,5 +1,6 @@
-//! Lazy ASID ways, each with separate EL0 and EL1 PAN banks. A live ASID
-//! owns at most one way, even when its TTBR0 root changes.
+//! Lazy ASID ways, each with separate EL0 and EL1 PAN banks. With `A1 = 0`, a
+//! live ASID owns at most one way. With `A1 = 1`, ways are keyed by the full
+//! `(asid, ttbr0, ttbr1)` tag so KPTI and `cpu_do_switch_mm` preserve warm banks.
 use super::{Entry, FastTlb, Layout, Slot, asid, scan_bits};
 use crate::abi::{IBTC_LEN, IbtcEntry, ibtc_slot};
 use crate::engine::IbtcContext;
@@ -22,12 +23,27 @@ fn bank_index(el: u8, pan: bool) -> usize {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BankTag {
+    pub asid: u16,
+    pub ttbr0: u64,
+    pub ttbr1: u64,
+}
+
 #[inline]
-fn asid_tag(cpu: &CpuState) -> Option<(u16, u64)> {
+fn tag_hint_index(tag: BankTag) -> usize {
+    let h = usize::from(tag.asid) ^ ((tag.ttbr0 >> 12) as usize) ^ ((tag.ttbr1 >> 12) as usize);
+    h & 63
+}
+
+#[inline]
+fn bank_tag(cpu: &CpuState) -> Option<BankTag> {
     let sys = &cpu.sys;
-    let mmu = sys.sctlr_el1 & 1 != 0;
-    let a1 = sys.tcr_el1 & (1 << 22) != 0;
-    (mmu && !a1).then(|| (sys.asid(sys.ttbr0_el1), sys.ttbr0_el1))
+    (sys.sctlr_el1 & 1 != 0).then(|| BankTag {
+        asid: asid(cpu),
+        ttbr0: sys.ttbr0_el1,
+        ttbr1: sys.ttbr1_el1,
+    })
 }
 
 #[inline]
@@ -240,7 +256,7 @@ impl TlbBank {
 
 struct AsidBankSet {
     banks: [TlbBank; BANK_COUNT],
-    tag: Option<(u16, u64)>,
+    tag: Option<BankTag>,
     lru_tick: u64,
 }
 
@@ -270,7 +286,7 @@ impl AsidBankSet {
 
     fn matches_asid(&self, asid: u16) -> bool {
         match self.tag {
-            Some((set_asid, _)) => set_asid == asid,
+            Some(tag) => tag.asid == asid,
             None => self
                 .banks
                 .iter()
@@ -281,7 +297,7 @@ impl AsidBankSet {
 
 pub(crate) struct FastTlbBanks {
     sets: Vec<AsidBankSet>,
-    asid_hint: [u8; 64],
+    tag_hint: [u8; 64],
     active_set: usize,
     active_bank: usize,
     lru_clock: u64,
@@ -299,7 +315,7 @@ impl FastTlbBanks {
     pub fn new(count: usize) -> Self {
         Self {
             sets: vec![AsidBankSet::new(count)],
-            asid_hint: [u8::MAX; 64],
+            tag_hint: [u8::MAX; 64],
             active_set: 0,
             active_bank: BANK_EL1_PAN0,
             lru_clock: 0,
@@ -327,25 +343,24 @@ impl FastTlbBanks {
         }
     }
     #[inline]
-    fn find_asid(&self, asid: u16) -> Option<usize> {
-        let i = usize::from(self.asid_hint[usize::from(asid) & 63]);
-        let matches = |s: &AsidBankSet| s.tag.is_some_and(|t| t.0 == asid);
-        if self.sets.get(i).is_some_and(matches) {
+    fn find_tag(&self, tag: BankTag) -> Option<usize> {
+        let i = usize::from(self.tag_hint[tag_hint_index(tag)]);
+        if self.sets.get(i).is_some_and(|s| s.tag == Some(tag)) {
             Some(i)
         } else {
-            self.sets.iter().position(matches)
+            self.sets.iter().position(|s| s.tag == Some(tag))
         }
     }
-    fn retag(&mut self, i: usize, tag: Option<(u16, u64)>) {
-        if let Some((old, _)) = self.sets[i].tag {
-            let hint = &mut self.asid_hint[usize::from(old) & 63];
+    fn retag(&mut self, i: usize, tag: Option<BankTag>) {
+        if let Some(old) = self.sets[i].tag {
+            let hint = &mut self.tag_hint[tag_hint_index(old)];
             if *hint == i as u8 {
                 *hint = u8::MAX;
             }
         }
         self.sets[i].tag = tag;
-        if let Some((asid, _)) = tag {
-            self.asid_hint[usize::from(asid) & 63] = i as u8;
+        if let Some(t) = tag {
+            self.tag_hint[tag_hint_index(t)] = i as u8;
         }
     }
     #[inline]
@@ -356,7 +371,7 @@ impl FastTlbBanks {
     #[inline]
     pub fn select(&mut self, cpu: &CpuState) {
         self.active_bank = bank_index(cpu.pstate.el, cpu.pan);
-        if let Some(tag) = asid_tag(cpu) {
+        if let Some(tag) = bank_tag(cpu) {
             if self.sets[self.active_set].tag.is_none() {
                 self.retag(self.active_set, Some(tag));
                 self.touch_set(self.active_set);
@@ -405,8 +420,8 @@ impl FastTlbBanks {
     pub fn sync_active_ibtc_ctx(&mut self, ctx: IbtcContext) {
         self.active_bank_mut().sync_context(ctx);
     }
-    pub fn cached(&self, tag: (u16, u64), mut ctx: IbtcContext) -> Option<(usize, usize)> {
-        let i = self.find_asid(tag.0)?;
+    pub fn cached(&self, tag: BankTag, mut ctx: IbtcContext) -> Option<(usize, usize)> {
+        let i = self.find_tag(tag)?;
         if self.sets[i].tag != Some(tag) {
             return None;
         }
@@ -414,7 +429,7 @@ impl FastTlbBanks {
         ctx.mode.uao = ctx.uao;
         let b = bank_index(ctx.el, ctx.pan);
         self.sets[i].banks[b]
-            .matches(self.active_tlb(), tag.0, ctx)
+            .matches(self.active_tlb(), tag.asid, ctx)
             .then_some((i, b))
     }
     pub fn activate(&mut self, (set, bank): (usize, usize)) {
@@ -447,7 +462,7 @@ impl FastTlbBanks {
     }
     pub fn clear_all(&mut self) {
         self.sets.iter_mut().for_each(AsidBankSet::clear_all);
-        self.asid_hint.fill(u8::MAX);
+        self.tag_hint.fill(u8::MAX);
         (self.active_set, self.lru_clock) = (0, 0);
     }
     /// Evicts `page` across every cached ASID way and privilege/PAN bank so publishing a
@@ -456,30 +471,100 @@ impl FastTlbBanks {
         self.for_each_bank(|bank| bank.tlb.evict_physical_page(page));
     }
 
-    /// Handles `MSR TTBR0_EL1`: O(1) switch on `(asid, ttbr0_el1)` cache hit, same-ASID
-    /// lower/non-global refresh on `ttbr0_el1` reuse, or LRU eviction preserving global `TTBR1`.
+    fn switch_to_tag(&mut self, tag: BankTag, reuse_asid: bool) {
+        let idx = self
+            .find_tag(tag)
+            .or_else(|| {
+                reuse_asid
+                    .then(|| {
+                        self.sets
+                            .iter()
+                            .position(|s| s.tag.is_some_and(|t| t.asid == tag.asid))
+                    })
+                    .flatten()
+            })
+            .unwrap_or_else(|| self.allocate_way());
+        if self.sets[idx].tag != Some(tag) {
+            match self.sets[idx].tag {
+                Some(old) if old.ttbr1 == tag.ttbr1 => {
+                    self.sets[idx].invalidate_lower(tag.asid, old.asid != tag.asid);
+                }
+                Some(_) => {
+                    self.retag(idx, None);
+                    self.sets[idx].clear_all();
+                }
+                None => {}
+            }
+            self.retag(idx, Some(tag));
+        }
+        self.active_set = idx;
+        self.touch_set(idx);
+    }
+
+    /// Handles `MSR TTBR0_EL1`: O(1) switch on `BankTag` hit. With `A1 = 0`, reuses a
+    /// live way sharing the same ASID; with `A1 = 1`, allows multiple ways per ASID so
+    /// Linux `cpu_do_switch_mm` (`reserved_pg_dir`) never evicts user `pgd` ways.
     pub fn on_ttbr0_write(&mut self, cpu: &CpuState, old_ttbr0: u64) {
         let new_ttbr0 = cpu.sys.ttbr0_el1;
         if new_ttbr0 == old_ttbr0 {
             return;
         }
-        let Some(tag) = asid_tag(cpu) else {
+        let Some(tag) = bank_tag(cpu) else {
             self.active_set = 0;
             self.retag(0, None);
             self.sets[0].invalidate_lower(asid(cpu), false);
             return;
         };
+        let a1 = cpu.sys.tcr_el1 & (1 << 22) != 0;
         if self.sets[self.active_set].tag.is_none() {
-            self.retag(self.active_set, Some((cpu.sys.asid(old_ttbr0), old_ttbr0)));
+            let old_asid = if a1 {
+                tag.asid
+            } else {
+                cpu.sys.asid(old_ttbr0)
+            };
+            self.retag(
+                self.active_set,
+                Some(BankTag {
+                    asid: old_asid,
+                    ttbr0: old_ttbr0,
+                    ttbr1: tag.ttbr1,
+                }),
+            );
             self.touch_set(self.active_set);
         }
-        let idx = self.find_asid(tag.0).unwrap_or_else(|| self.allocate_way());
-        if self.sets[idx].tag != Some(tag) {
-            self.sets[idx].invalidate_lower(tag.0, true);
-            self.retag(idx, Some(tag));
+        self.switch_to_tag(tag, !a1);
+    }
+
+    /// Handles `MSR TTBR1_EL1`: no-op if unchanged; with `A1 = 1`, O(1) switch on
+    /// `BankTag` hit (preserving KPTI and `cpu_do_switch_mm` ways); with `A1 = 0`,
+    /// clears all ways (returning `true`) so upper-half translations never go stale.
+    pub fn on_ttbr1_write(&mut self, cpu: &CpuState, old_ttbr1: u64) -> bool {
+        let new_ttbr1 = cpu.sys.ttbr1_el1;
+        if new_ttbr1 == old_ttbr1 {
+            return false;
         }
-        self.active_set = idx;
-        self.touch_set(idx);
+        let Some(tag) = bank_tag(cpu) else {
+            self.active_set = 0;
+            self.retag(0, None);
+            return false;
+        };
+        if cpu.sys.tcr_el1 & (1 << 22) == 0 {
+            self.clear_all();
+            return true;
+        }
+        if self.sets[self.active_set].tag.is_none() {
+            self.retag(
+                self.active_set,
+                Some(BankTag {
+                    asid: cpu.sys.asid(old_ttbr1),
+                    ttbr0: tag.ttbr0,
+                    ttbr1: old_ttbr1,
+                }),
+            );
+            self.touch_set(self.active_set);
+        }
+        self.switch_to_tag(tag, false);
+        false
     }
 
     fn allocate_way(&mut self) -> usize {
@@ -503,16 +588,10 @@ impl FastTlbBanks {
             Invalidate::All => self.clear_all(),
             Invalidate::Asid => {
                 let target_asid = cpu.sys.asid(operand);
-                // Only the unbanked regime (MMU off or A1) can have a live
-                // untagged context. It always uses way zero.
-                let idx = self
-                    .find_asid(target_asid)
-                    .or_else(|| self.sets[0].matches_asid(target_asid).then_some(0));
-                if let Some(i) = idx {
-                    self.sets[i]
-                        .banks
-                        .iter_mut()
-                        .for_each(TlbBank::invalidate_nonglobal);
+                for set in &mut self.sets {
+                    if set.matches_asid(target_asid) {
+                        set.banks.iter_mut().for_each(TlbBank::invalidate_nonglobal);
+                    }
                 }
             }
             Invalidate::Va | Invalidate::AllAsidsVa => {
@@ -577,15 +656,27 @@ mod tests {
         }
         switch(&mut banks, 1, 0);
         switch(&mut banks, 65, 0);
-        assert_eq!(banks.find_asid(2), None);
-        assert_eq!(banks.find_asid(65), Some(1));
+        let find_asid = |b: &FastTlbBanks, asid: u16| {
+            b.sets
+                .iter()
+                .position(|s| s.tag.is_some_and(|t| t.asid == asid))
+        };
+        assert_eq!(find_asid(&banks, 2), None);
+        assert_eq!(find_asid(&banks, 65), Some(1));
         switch(&mut banks, 1, 0x4000);
         assert_eq!(banks.active_set, 0);
-        assert_eq!(banks.sets[0].tag, Some((1, (1 << 48) | 0x4000)));
+        assert_eq!(
+            banks.sets[0].tag,
+            Some(BankTag {
+                asid: 1,
+                ttbr0: (1 << 48) | 0x4000,
+                ttbr1: 0,
+            })
+        );
         assert_eq!(banks.sets.iter().filter(|s| s.matches_asid(1)).count(), 1);
-        assert_eq!(banks.find_asid(65), Some(1));
+        assert_eq!(find_asid(&banks, 65), Some(1));
         banks.clear_all();
-        assert!(banks.asid_hint.iter().all(|&h| h == u8::MAX));
+        assert!(banks.tag_hint.iter().all(|&h| h == u8::MAX));
         assert!(banks.sets.iter().all(|s| s.tag.is_none()));
         for i in 1..=ASID_WAYS {
             switch(&mut banks, i as u64, 0);
