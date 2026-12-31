@@ -90,13 +90,48 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_inputs_cannot_yield_partial_code() {
-        for word in [
-            0xf9400021, 0xf94003e0, 0xf940003f, 0xf8408420, 0xa9400820, 0xc85f7c20, 0xf8400820,
-            0x3dc00020, 0,
+    fn direct_memory_rejects_unsupported_operands_even_after_a_valid_prefix() {
+        const LOAD: u32 = 0xf940_0420; // LDR X0, [X1, #8]
+        for (asm, word) in [
+            ("LDR X0, [X2, #8]", 0xf940_0440),
+            ("LDUR X0, [X1, #7]", 0xf840_7020),
+            ("STUR X2, [X1, #1]", 0xf800_1022),
+            ("LDR X0, [SP]", 0xf940_03e0),
+            ("STR X2, [SP]", 0xf900_03e2),
+            ("LDR X0, [X1], #8", 0xf840_8420),
+            ("STR X2, [X1, #8]!", 0xf800_8c22),
+            ("LDR X1, [X1]", 0xf940_0021), // would overwrite the invariant base
+            ("LDR X6, [X1]", 0xf940_0026), // outside the live register set
+            ("LDR XZR, [X1]", 0xf940_003f),
+            ("LDP X0, X2, [X1]", 0xa940_0820),
+            ("LDXR X0, [X1]", 0xc85f_7c20),
+            ("LDTR X0, [X1]", 0xf840_0820),
+            ("LDR Q0, [X1]", 0x3dc0_0020),
+            ("UDF #0", 0),
         ] {
-            assert!(lower_memory(0, &[0xf9400420, word]).is_err(), "{word:#x}");
+            for words in [&[word][..], &[LOAD, word][..]] {
+                assert!(
+                    matches!(lower_memory(0, words), Err(VmmError::Unsupported(_))),
+                    "{asm} ({word:#010x}) in {words:x?}"
+                );
+            }
         }
-        assert!(lower_memory(u64::MAX - 3, &[0xf9400420; 2]).is_err());
+        assert!(lower_memory(u64::MAX - 3, &[LOAD; 2]).is_err());
+    }
+
+    #[test]
+    fn aligned_unscaled_access_and_store_of_the_base_are_supported() {
+        let words = [
+            0xf840_8020, // LDUR X0, [X1, #8]
+            0xf800_8022, // STUR X2, [X1, #8]
+            0xf900_0021, // STR X1, [X1] reads the base without changing it
+        ];
+        let block = lower_memory(0x1000, &words).unwrap();
+        assert_eq!(block.sites.len(), words.len());
+        for (i, site) in block.sites.iter().enumerate() {
+            assert_eq!(site.pc, 0x1000 + 4 * i as u64);
+            assert_eq!(site.write, i != 0);
+            assert_eq!(site.displacement, [8, 8, 0][i]);
+        }
     }
 }
