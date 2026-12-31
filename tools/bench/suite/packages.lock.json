@@ -1,0 +1,442 @@
+{
+  "binutils": {
+    "C": "Q1tbDvWbEEj59j9Hw3uPBDbQNEaHI=",
+    "P": "binutils",
+    "V": "2.44-r3",
+    "requires": [
+      "jansson",
+      "libgcc",
+      "libstdc++",
+      "musl",
+      "zlib",
+      "zstd-libs"
+    ],
+    "sha256": "4e08a500a402ffef9bc9bd4adf4fea5ff72446767b59f0177df6de46708a3b52"
+  },
+  "brotli-libs": {
+    "C": "Q1TzwqisX6yj7rDGapdD0iClDF8bQ=",
+    "P": "brotli-libs",
+    "V": "1.1.1-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "c4ecb26f02ab93c7e41c019c98bf024bd6d90593be308a003bc516806732500e"
+  },
+  "c-ares": {
+    "C": "Q1dF9T2nSu2B9NS+/qwIcKkvDuO48=",
+    "P": "c-ares",
+    "V": "1.34.9-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "9ff2336ef422f2278e0f854ab914c5115747e5621205f85b4d1290c755923e05"
+  },
+  "ca-certificates-bundle": {
+    "C": "Q17ORuv6F7EJmrv4Y4wnO8L7pZwbE=",
+    "P": "ca-certificates-bundle",
+    "V": "20261020-r0",
+    "requires": [],
+    "sha256": "eb15a8dba0e6ae8c540d172836d44fe058d6c64adc4a2fca5d2c6eaffa015f1c"
+  },
+  "gcc": {
+    "C": "Q1Za30jKeumk1zvykl0+9zIIFrgzs=",
+    "P": "gcc",
+    "V": "14.2.0-r6",
+    "requires": [
+      "binutils",
+      "gmp",
+      "isl26",
+      "libatomic",
+      "libgcc",
+      "libgomp",
+      "libstdc++",
+      "mpc1",
+      "mpfr4",
+      "musl",
+      "zlib"
+    ],
+    "sha256": "0224b985a055ef90324dee9a65c5683f28499f0798db23cae90b40ebba620772"
+  },
+  "gdbm": {
+    "C": "Q1zmGlh77Pgu6M9Pgl6iEMQNUSBzQ=",
+    "P": "gdbm",
+    "V": "1.24-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "dd9525bc443d995b86bc0671f6ac4384cff9e3e3d28822ac6279d08796ed7acc"
+  },
+  "git": {
+    "C": "Q10i6xCA5O6ll2MMAKE71bM/wbTs8=",
+    "P": "git",
+    "V": "2.49.1-r0",
+    "requires": [
+      "libcurl",
+      "libexpat",
+      "musl",
+      "pcre2",
+      "zlib"
+    ],
+    "sha256": "9d27f0e5e57b234e6d6a8a2b635ba82286e1dd441ea26c280aba4c8e416b4f60"
+  },
+  "gmp": {
+    "C": "Q17sl7kg8x9RIIESvAae0CdT0fd84=",
+    "P": "gmp",
+    "V": "6.3.0-r3",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "0d2eb1079b1b5692e9e6652ff0e269caeb9c812f483e34c88d461c03bcf75460"
+  },
+  "isl26": {
+    "C": "Q16RjcTR/j0zHUAnA8UCOMxVdAxZA=",
+    "P": "isl26",
+    "V": "0.26-r1",
+    "requires": [
+      "gmp",
+      "musl"
+    ],
+    "sha256": "1283f7ec497ea57044a8ca0a55baf687ed8e36467ba91d9c2f3ee8df7de38c23"
+  },
+  "jansson": {
+    "C": "Q14oUK3hLwMo08gzeHwYV6noOpxrw=",
+    "P": "jansson",
+    "V": "2.14.1-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "f57c3bceb823add72ee0ccbf17aa7fc98596ff9eb0c11d0e5a2c28260ea87dcd"
+  },
+  "libatomic": {
+    "C": "Q1WddANBcUbCfmVtWRLjbSSGfDlTw=",
+    "P": "libatomic",
+    "V": "14.2.0-r6",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "7b4427d24bf2e3418a1a3ea97eef81aedbe7aa060ad186ad5387b3a597931c4e"
+  },
+  "libbz2": {
+    "C": "Q1RCSiyyDV+oISVSGFDCOPrSRS3bs=",
+    "P": "libbz2",
+    "V": "1.0.8-r6",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "1d588037cc45108acafdbb1507e9f683019a8816fb74d9aba9b0a2dc099463c4"
+  },
+  "libcrypto3": {
+    "C": "Q1+BqpTHAJHMEYg/R6+SBVURcvkLM=",
+    "P": "libcrypto3",
+    "V": "3.5.10-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "a22ab2d4e0413ea6ac2d2050b84c7ac609b581d1ecdb3abbc86a350c5fc37c64"
+  },
+  "libcurl": {
+    "C": "Q1sezvz6IYYgXNhaPHlZ9o8vMoMgU=",
+    "P": "libcurl",
+    "V": "8.14.1-r4",
+    "requires": [
+      "brotli-libs",
+      "c-ares",
+      "ca-certificates-bundle",
+      "libcrypto3",
+      "libidn2",
+      "libpsl",
+      "libssl3",
+      "musl",
+      "nghttp2-libs",
+      "zlib",
+      "zstd-libs"
+    ],
+    "sha256": "99768d3f61dc96ac3b35049a0df4107d9cc6c51e118e865628fa8fa781e0b419"
+  },
+  "libexpat": {
+    "C": "Q1HYvmz3wzQHsbRTAA4014DbspEB8=",
+    "P": "libexpat",
+    "V": "2.11.0-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "fd28ec2d3e5d8c6e424d957f4cdbf69c02725c3ac56b19bf7267c02facaaa7ec"
+  },
+  "libffi": {
+    "C": "Q1wuUJlnfunvnlD8kOCQBcjQpcXKA=",
+    "P": "libffi",
+    "V": "3.8.3-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "15e5b21fb91a80fca9c42101dc8289bc58ce9e176353b8c030f9aac45320575c"
+  },
+  "libgcc": {
+    "C": "Q1gWAlqlkuoc3AxelSD9Lh3Fi3gX0=",
+    "P": "libgcc",
+    "V": "14.2.0-r6",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "ba1835eec3ad8a120efd3d5020e561d53553a0513763a08f509e3ce6d4baa9ca"
+  },
+  "libgomp": {
+    "C": "Q1dT9bkQ3cs7A2DzUHq3feudu2JHQ=",
+    "P": "libgomp",
+    "V": "14.2.0-r6",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "97a2f9a89d8b3cc7714e1d5a0ab2e01bce711e8a3b330db36b5f876d9aa4ec8c"
+  },
+  "libidn2": {
+    "C": "Q146jXg1uHMNmdXuA6hJd1EdOSbw0=",
+    "P": "libidn2",
+    "V": "2.3.7-r0",
+    "requires": [
+      "libunistring",
+      "musl"
+    ],
+    "sha256": "9ddc248988707da96752077d05bacbda751d46cc1f7aa1460b3a40c4fbf66a6e"
+  },
+  "libncursesw": {
+    "C": "Q1eN0aix+QSEdxEBdhzpINhIYfU34=",
+    "P": "libncursesw",
+    "V": "6.5_p20250503-r0",
+    "requires": [
+      "musl",
+      "ncurses-terminfo-base"
+    ],
+    "sha256": "419b375e8a4345e7172b1f0f3a3c57db61374f5408cdb875d9e860bd4c243aca"
+  },
+  "libpanelw": {
+    "C": "Q1LHccUHQpPuyI3Xxne3rm4vavhx8=",
+    "P": "libpanelw",
+    "V": "6.5_p20250503-r0",
+    "requires": [
+      "libncursesw",
+      "musl",
+      "ncurses-terminfo-base"
+    ],
+    "sha256": "e09049ba44385a53ad9c39386a1868ef677c025859ea38fe286072263799537c"
+  },
+  "libpsl": {
+    "C": "Q1gvngljfHxRyQux53UvZ0S6UjICU=",
+    "P": "libpsl",
+    "V": "0.21.5-r3",
+    "requires": [
+      "libidn2",
+      "libunistring",
+      "musl"
+    ],
+    "sha256": "b9f7270cb2980876f57360f38ca11093aefaf7f5eb4b777dfbc4e5738449e438"
+  },
+  "libssl3": {
+    "C": "Q1qbJVmPQ9j1zZbiy8ShN2L6cbqJA=",
+    "P": "libssl3",
+    "V": "3.5.10-r0",
+    "requires": [
+      "libcrypto3",
+      "musl"
+    ],
+    "sha256": "2a45d4a4023329815c6fc1c4a18ad59584f00b9cd82a8d64b90519b1034ab399"
+  },
+  "libstdc++": {
+    "C": "Q1m+yT9cA6w+D55pj502hftj3qOVY=",
+    "P": "libstdc++",
+    "V": "14.2.0-r6",
+    "requires": [
+      "libgcc",
+      "musl"
+    ],
+    "sha256": "0d2f054057a4f932e985a129eccb79908b40964185139a0a609aed3032aba064"
+  },
+  "libunistring": {
+    "C": "Q1OE/xoMAHqByd/0KhQee/Dc82lSg=",
+    "P": "libunistring",
+    "V": "1.3-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "6b6631284b25fa28bb9e63f9d423145e96d0f7aeb55a592f5cd5d54fb39380f7"
+  },
+  "linux-headers": {
+    "C": "Q1EPztwpwuaGshrW8YBsPTwTFpe/k=",
+    "P": "linux-headers",
+    "V": "6.14.2-r0",
+    "requires": [],
+    "sha256": "08bc7264055d4ceca249e21f47875ccd7ae2dc7eaf49e235a83b1059e06d9089"
+  },
+  "make": {
+    "C": "Q1hrkYuKCVCra4te+JmTmi2lXbd4k=",
+    "P": "make",
+    "V": "4.4.1-r3",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "5f9be4c947b967b060ea665907b7d0bf159baf78d6972c9e3e617f2061bbe4a7"
+  },
+  "mpc1": {
+    "C": "Q1I9BmXLAmfIjLRnTPr1JjAhQWJ2I=",
+    "P": "mpc1",
+    "V": "1.3.1-r1",
+    "requires": [
+      "gmp",
+      "mpfr4",
+      "musl"
+    ],
+    "sha256": "20dca4b0a808aef7d5d9e59eaa1dea59b929f65b103107a1396acab81c2ad278"
+  },
+  "mpdecimal": {
+    "C": "Q1OpwlnaSHFblbZ27YOIBPUc2huu8=",
+    "P": "mpdecimal",
+    "V": "4.0.1-r0",
+    "requires": [
+      "libgcc",
+      "libstdc++",
+      "musl"
+    ],
+    "sha256": "c299cd2c5d39c452054257965fb13e307562038f948b761030abbc55d1346223"
+  },
+  "mpfr4": {
+    "C": "Q1yd8F5LaNTA/BKsP607QAGonPTOI=",
+    "P": "mpfr4",
+    "V": "4.2.1_p1-r0",
+    "requires": [
+      "gmp",
+      "musl"
+    ],
+    "sha256": "258d57fa9c59eee21110a2d3f44a96f893a132e77febb7a5c0abca8512c6fc30"
+  },
+  "musl": {
+    "C": "Q1n0pXZHpG77wjsn8cwFNUm8YcRmY=",
+    "P": "musl",
+    "V": "1.2.5-r14",
+    "requires": [],
+    "sha256": "de806fea5ac826f4afbdb66419b089bf449027efa11df442359d90d0f846df59"
+  },
+  "musl-dev": {
+    "C": "Q1KpmnlP0uVYCdSl1uKG7eHt9fpHM=",
+    "P": "musl-dev",
+    "V": "1.2.5-r14",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "05893b5ee0b24b77997a8e57e653d3215b3c466d2fda77dc4f7240dd0b102015"
+  },
+  "ncurses-terminfo-base": {
+    "C": "Q11Yrfe1KShgLsmr6BN7B/JKdEVBg=",
+    "P": "ncurses-terminfo-base",
+    "V": "6.5_p20250503-r0",
+    "requires": [],
+    "sha256": "3d37403e0b5ab9eb0c1ce269444e4a385faec9fe6af452c1c6956806b13d2bd6"
+  },
+  "nghttp2-libs": {
+    "C": "Q1GcbUfgcs4svIujfznR1hv4GqDgM=",
+    "P": "nghttp2-libs",
+    "V": "1.69.0-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "19db967a36f1e041e96240484d94063354f5c837e36d50daa017c2e96393a5e7"
+  },
+  "pcre2": {
+    "C": "Q1S6GDkTm/lj443h26Wva3ZJqO2dI=",
+    "P": "pcre2",
+    "V": "10.46-r1",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "7c24699bbfc009e02c23577071a09c80f687c051138f3863eb732eeb45da1f36"
+  },
+  "python3": {
+    "C": "Q1hMNCLt9bBmM3XedZcyiZLtHF9JQ=",
+    "P": "python3",
+    "V": "3.12.16-r0",
+    "requires": [
+      "gdbm",
+      "libbz2",
+      "libcrypto3",
+      "libexpat",
+      "libffi",
+      "libncursesw",
+      "libpanelw",
+      "libssl3",
+      "mpdecimal",
+      "musl",
+      "readline",
+      "sqlite-libs",
+      "xz-libs",
+      "zlib"
+    ],
+    "sha256": "d21dd05b578d14c84a735d66d8623e9454bdc18a1b3841815b37948ce3e2aa92"
+  },
+  "readline": {
+    "C": "Q11P7g/8LJDb/cao/Qy5MSOuLJMss=",
+    "P": "readline",
+    "V": "8.2.13-r1",
+    "requires": [
+      "libncursesw",
+      "musl"
+    ],
+    "sha256": "334af29dbf6b5a71a87af4d6a58e2967a8f711a51d00093de0e1498daf83ceb2"
+  },
+  "sqlite": {
+    "C": "Q1Q1PNAPfvnHrdkONU3BlzNlkCxW0=",
+    "P": "sqlite",
+    "V": "3.49.2-r2",
+    "requires": [
+      "musl",
+      "readline"
+    ],
+    "sha256": "fa8720a459a2d177c91ea2db890bc6a4b9126aec7107a067e819d737481ad36d"
+  },
+  "sqlite-libs": {
+    "C": "Q1O+1mR6cp0aTNuI4eV83dYV2I1bk=",
+    "P": "sqlite-libs",
+    "V": "3.49.2-r2",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "46eb6bb0fd2aeef5190c5ad78bb82b7acb52475aef6f64b9a87cd118c677a2eb"
+  },
+  "xz-libs": {
+    "C": "Q1C/lL6ETzBs8RYGXpkr6xBG7Ch/I=",
+    "P": "xz-libs",
+    "V": "5.8.5-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "7ada1c654d85dda5a9569defad0d243cf560a127e0211fd6e50a3c95f40e76d6"
+  },
+  "zlib": {
+    "C": "Q1glRmClLnLYKSk3awpujFfvKkW0o=",
+    "P": "zlib",
+    "V": "1.4-r0",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "279972bab4f817182d9617984880bc29471f1d3016f92265be10d71e6f95ca74"
+  },
+  "zstd": {
+    "C": "Q1oEPVc3whF2Ke1F8OtMjgyMC4JAw=",
+    "P": "zstd",
+    "V": "1.6.0-r1",
+    "requires": [
+      "libgcc",
+      "libstdc++",
+      "musl",
+      "zstd-libs"
+    ],
+    "sha256": "8240fab3a4187ba670637e1ce4500fef75732104fe55e8f8746f9d7e3273f481"
+  },
+  "zstd-libs": {
+    "C": "Q1Ly3LfRM7LKA/GtLCYPI9c0DlzJw=",
+    "P": "zstd-libs",
+    "V": "1.6.0-r1",
+    "requires": [
+      "musl"
+    ],
+    "sha256": "0d614fab1cf67b1a1258c979a6d3e9875084731ada7bfd499090f083ca506bed"
+  }
+}

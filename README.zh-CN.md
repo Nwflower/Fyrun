@@ -1,0 +1,65 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/fyrun-wordmark-dark.svg" />
+    <img src="docs/assets/fyrun-wordmark-light.svg" width="390" alt="FyRun · 符译" />
+  </picture>
+</p>
+
+<p align="center">
+  在一台电脑上运行 x86-64 和 ARM64 虚拟机。
+</p>
+
+<p align="center">
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024-d86338?logo=rust&amp;style=flat" alt="Rust 2024" /></a>
+  <a href="docs/guides/quickstart.md#1-环境要求"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-2874ce?style=flat" alt="Windows 与 Linux" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-168470?style=flat" alt="AGPL-3.0-only" /></a>
+  <a href="https://github.com/Nwflower/Fyrun/stargazers"><img src="https://img.shields.io/github/stars/Nwflower/Fyrun?style=flat&amp;logo=github&amp;color=2874ce" alt="GitHub Stars" /></a>
+</p>
+
+<p align="center">
+  <a href="docs/guides/quickstart.md">使用指南</a> &nbsp;·&nbsp;
+  <a href="docs/reference/cli-and-control.md">命令参考</a> &nbsp;·&nbsp;
+  <a href="docs/ARCHITECTURE.md">系统架构</a> &nbsp;·&nbsp;
+  <a href="README.md" lang="en">English</a>
+</p>
+
+## 快速开始
+
+支持 Windows x64 和 Linux x64。安装稳定版 Rust 后，在仓库根目录[编译并查看帮助](docs/guides/quickstart.md#2-从源码构建)。
+
+```sh
+cargo run --locked --release -- --help
+```
+
+已安装 FyRun？直接运行 `fyrun --help`。
+
+## 常用命令
+
+| 命令 | 用法与示例 |
+| :--- | :--- |
+| `fyrun probe` | [检查虚拟化环境](docs/guides/quickstart.md#3-探测宿主机虚拟化能力) |
+| `fyrun run` | [启动 x86-64 Linux](docs/guides/quickstart.md#41-x86-64-linux) |
+| `fyrun arm64` | [启动 ARM64 Linux](docs/guides/quickstart.md#42-arm64-linux) |
+| `fyrun img` | [创建磁盘、扩容或恢复快照](docs/guides/quickstart.md#5-创建与管理磁盘镜像) |
+| `fyrun hub` | [连接多台虚拟机](docs/guides/quickstart.md#6-多虚拟机本地互联) |
+
+查看帮助和检查环境无需镜像。启动系统所需的镜像和固件请自行准备。
+
+## ARM64 Linux 性能对比
+
+在 i7-12700K 上用单个 vCPU 测试了 12 项负载。同一项目的三个 ARM64 引擎共用内核与客体镜像，各取一次通过校验和噪声检查的结果。
+
+**表中耗时以毫秒为单位。同一行内，数值越小越快。** 仅 ARM64 三列参与排名。灰色列为 FyRun 通过 WHP 运行 x86-64 的参考耗时，星号表示后台 CPU 占用超过 15% 的门槛。
+
+<picture>
+  <source media="(max-width: 700px)" srcset="docs/assets/bench-linux-compact.zh-CN.svg" />
+  <img src="docs/assets/bench-linux.zh-CN.svg" width="100%" alt="12 项 Linux 负载的 ARM64 耗时排名，含 FyRun、Rootstock 和 QEMU，另列不参与排名的 FyRun x86-64 参考耗时" />
+</picture>
+
+图中 ARM64 的 Git 检出耗时含约 5 秒的主机名解析等待。x86-64 已使用修正后的夹具，修正后的 ARM64 数据尚未通过噪声检查。
+
+[查看数据与来源](tools/bench/baselines/README.md) · [x86-64 单独测量](tools/bench/baselines/x86_64.md) · [复现方法](tools/bench/README.md) · [历史图表](docs/assets/bench-overview.svg)
+
+---
+
+[贡献指南](CONTRIBUTING.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [许可证](LICENSE)

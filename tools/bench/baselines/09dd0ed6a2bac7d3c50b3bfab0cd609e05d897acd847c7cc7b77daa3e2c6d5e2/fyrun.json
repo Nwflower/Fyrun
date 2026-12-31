@@ -1,0 +1,63 @@
+{
+  "arch": "x86_64",
+  "run": "20261231T144746Z-f52f4fcd",
+  "status": "OK",
+  "engine": "fyrun",
+  "cores": 1,
+  "rotation": null,
+  "noise_samples": 2,
+  "noisy_samples": 0,
+  "signature": "09dd0ed6a2bac7d3c50b3bfab0cd609e05d897acd847c7cc7b77daa3e2c6d5e2",
+  "times": {
+    "boot": 754.3789,
+    "zstd_compress": 4.683,
+    "linux_faults": 1.9604,
+    "linux_cow": 4.2093,
+    "luajit_mandelbrot": 2.9057
+  },
+  "artifacts": {
+    "fyrun.exe": "35b9ed1d3c117f668f50c7ee47872d11af68725aa192b6092e7288c5a47c5cff"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "96edcac64959b913b222bdb09a8a310e081b0be70d643226e266f6392829f105",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 13.86,
+  "peak_background_cpu_pct": 13.081,
+  "wall_ms": 845.2668,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-virt",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/netboot/vmlinuz-virt",
+      "variant": "adapted"
+    },
+    "zstd_compress": {
+      "version": "1.6.0-r1",
+      "source": "https://github.com/facebook/zstd",
+      "variant": "upstream"
+    },
+    "linux_faults": {
+      "version": "Linux v6.12 kselftest mm",
+      "source": "https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/mremap_dontunmap.c",
+      "variant": "adapted"
+    },
+    "linux_cow": {
+      "version": "Linux v6.12 kselftest mm",
+      "source": "https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/cow.c",
+      "variant": "adapted"
+    },
+    "luajit_mandelbrot": {
+      "version": "Are We Fast Yet 18be3568b637 / OpenResty LuaJIT 2.1_p20240815-r1",
+      "source": "https://github.com/smarr/are-we-fast-yet/blob/18be3568b637d26f84fb6b2d2aa108436cd7cfb9/benchmarks/Lua/mandelbrot.lua",
+      "variant": "adapted"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "Image-rpi": [
+    "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi",
+    "f6639db0315df5c3b80b46cdb20c305c72ed6959559a76f8da2a7bc1a1125126"
+  ],
+  "sqlite.zip": [
+    "https://www.sqlite.org/2025/sqlite-src-3500400.zip",
+    "b7b4dc060f36053902fb65b344bbbed592e64b2291a26ac06fe77eec097850e9"
+  ],
+  "amalgam.zip": [
+    "https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip",
+    "1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032"
+  ],
+  "busybox.tar.bz2": [
+    "https://busybox.net/downloads/busybox-1.37.0.tar.bz2",
+    "3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4"
+  ],
+  "pyperformance-1.12.0-py3-none-any.whl": [
+    "https://files.pythonhosted.org/packages/py3/p/pyperformance/pyperformance-1.12.0-py3-none-any.whl",
+    "adfacb7efa8e05d4fc9015fea94060ff019a73f7dad090de3b74bece355e9bc2"
+  ],
+  "initramfs-virt": [
+    "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/initramfs-virt",
+    "0f7da92ca19e6b87b8f0a250e3ce84cc8335c16b2369b18d96f68cc486d638b8"
+  ],
+  "vmlinuz-virt": [
+    "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-virt",
+    "ebf299aa6829b15166008db24b076ac0a8b3e778c72ed66be488742aaf05d741"
+  ]
+}

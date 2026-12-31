@@ -1,91 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="FyRun (符译) — Cross-Host Virtualization &amp; Execution Engine">
-  <defs>
-    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#111C33"/>
-      <stop offset="52%" stop-color="#172554"/>
-      <stop offset="100%" stop-color="#0B1120"/>
-    </linearGradient>
-    <linearGradient id="rim-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.72"/>
-      <stop offset="50%" stop-color="#475569" stop-opacity="0.4"/>
-      <stop offset="100%" stop-color="#FBBF24" stop-opacity="0.58"/>
-    </linearGradient>
-    <radialGradient id="glow-cyan" cx="62%" cy="54%" r="48%">
-      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.32"/>
-      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="seal-stroke" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.92"/>
-      <stop offset="55%" stop-color="#818CF8" stop-opacity="0.82"/>
-      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.9"/>
-    </linearGradient>
-    <linearGradient id="gold-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FDE68A"/>
-      <stop offset="50%" stop-color="#FBBF24"/>
-      <stop offset="100%" stop-color="#D97706"/>
-    </linearGradient>
-    <linearGradient id="rune-grad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#F8FAFC"/>
-      <stop offset="100%" stop-color="#7DD3FC"/>
-    </linearGradient>
-    <linearGradient id="chevron-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#67E8F9"/>
-      <stop offset="50%" stop-color="#22D3EE"/>
-      <stop offset="100%" stop-color="#818CF8"/>
-    </linearGradient>
-    <linearGradient id="run-text-grad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#22D3EE"/>
-      <stop offset="100%" stop-color="#818CF8"/>
-    </linearGradient>
-  </defs>
-
-  <!-- Emblem lockup -->
-  <g transform="translate(24, 22) scale(0.34375)">
-    <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#bg-grad)"/>
-    <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#glow-cyan)"/>
-    <rect x="22" y="22" width="468" height="468" rx="106" fill="none" stroke="url(#rim-grad)" stroke-width="5"/>
-    <path d="M 148 84 H 364 L 428 148 V 364 L 364 428 H 148 L 84 364 V 148 Z"
-          fill="#0B1324" fill-opacity="0.52"
-          stroke="url(#seal-stroke)" stroke-width="11" stroke-linejoin="round"/>
-    <g fill="url(#gold-grad)">
-      <polygon points="154,136 226,136 218,158 146,158"/>
-      <polygon points="172,168 194,168 182,190 160,190"/>
-      <polygon points="274,136 364,136 356,158 266,158"/>
-      <polygon points="300,168 322,168 310,190 288,190"/>
-    </g>
-    <g fill="url(#rune-grad)">
-      <polygon points="178,208 214,208 168,286 132,286"/>
-      <rect x="164" y="252" width="32" height="122" rx="8"/>
-      <rect x="196" y="302" width="26" height="22" rx="6" fill="#7DD3FC" fill-opacity="0.88"/>
-    </g>
-    <polygon points="244,218 292,218 378,296 292,374 244,374 330,296" fill="url(#chevron-grad)"/>
-    <polygon points="228,256 262,256 306,296 262,336 228,336 272,296" fill="#F0F9FF" fill-opacity="0.95"/>
-    <circle cx="242" cy="296" r="11" fill="url(#gold-grad)"/>
-  </g>
-
-  <!-- Vertical divider -->
-  <line x1="232" y1="48" x2="232" y2="172" stroke="#334155" stroke-width="2" stroke-linecap="round"/>
-
-  <!-- Wordmark -->
-  <text x="268" y="120"
-        font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
-        font-size="82" font-weight="800" letter-spacing="-2.5">
-    <tspan fill="#F8FAFC">Fy</tspan><tspan fill="url(#run-text-grad)">Run</tspan>
-  </text>
-
-  <!-- CJK seal pill (符译) -->
-  <g transform="translate(566, 66)">
-    <rect x="0" y="0" width="136" height="58" rx="14" fill="#1E293B" stroke="#334155" stroke-width="2"/>
-    <circle cx="22" cy="29" r="5" fill="#FBBF24"/>
-    <text x="82" y="41" text-anchor="middle" fill="#F8FAFC"
-          font-family="'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', sans-serif"
-          font-size="33" font-weight="700" letter-spacing="2">符译</text>
-  </g>
-
-  <!-- Subtitle -->
-  <text x="270" y="166" fill="#94A3B8"
-        font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
-        font-size="22" font-weight="500" letter-spacing="0.3">
-    Cross-Host Virtualization &amp; Execution Engine
-  </text>
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="120" viewBox="0 0 560 120" role="img" aria-label="FyRun · 符译">
+<g transform="translate(7.75 17.75) scale(.85416667)">
+<g id="mark">
+<path fill="#183db9" d="M12 32L14 30H34L44 40L24 60L12 48Z"/>
+<path fill="#2462f5" d="M12 80L22 70H46L48 72L12 108Z"/>
+<path fill="#3678ff" d="M12 32L32 12H108L88 32H12Z"/>
+<path fill="#10c5ce" d="M20 72L40 52H88L68 72Z"/>
+</g>
+</g>
+<g id="lettering">
+<g transform="translate(124 28)">
+<path fill="#f4f7ff" d="M0 0H48L45 13H15V27H41L38 40H15V64H0ZM50 16H65L76 47L87 16H102L82 66Q76 82 61 82H54V70H60Q67 70 69 63ZM109 0H136C153 0 162 8 162 22Q162 36 149 42L165 64H147L133 44H124V64H109ZM124 13V31H136Q147 31 147 22Q147 13 136 13ZM170 16H184V43Q184 53 193 53Q203 53 203 41V16H217V64H204V58Q198 65 188 65Q170 65 170 45ZM227 16H240V22Q246 15 256 15Q274 15 274 35V64H260V37Q260 27 251 27Q241 27 241 39V64H227Z" fill-rule="evenodd"/>
+</g>
+<path d="M424 37v46" stroke="#526079" stroke-width="2" stroke-linecap="butt" stroke-linejoin="miter" fill="none"/>
+<g transform="translate(450 35.15) scale(.7)">
+<path d="M13 5Q10 15 3 22M10 12H32M19 13L24 23M42 5Q39 14 33 21M39 12H65M49 12L55 23M22 26Q14 40 3 46M15 36V66M24 36H65M53 26V60Q53 64 49 64H39M29 42L38 54M79 6L91 17M75 27H87V59L98 50M100 9H132Q124 25 98 33M103 10Q113 26 137 33M102 42H133M97 54H137M117 32V66" stroke="#f4f7ff" stroke-width="6.5" stroke-linecap="butt" stroke-linejoin="miter" fill="none"/>
+</g>
+</g>
 </svg>

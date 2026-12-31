@@ -1,0 +1,57 @@
+{
+  "run": "20261231T142246Z-16bb69b0",
+  "status": "OK",
+  "engine": "rootstock",
+  "cores": 1,
+  "rotation": null,
+  "noise_samples": 4,
+  "noisy_samples": 0,
+  "signature": "3c80ad5d211a35c47a028460ead662e23a30fa21bb0cfe2738d54b99fcdde0e7",
+  "times": {
+    "boot": 1202.7312,
+    "gcc": 464.2262,
+    "hackbench_pipe": 6.6548,
+    "openblas_sgemm": 12.8038
+  },
+  "artifacts": {
+    "rootstock-cli.exe": "db6f424852bc836f8825040ef2e69eb1203bd5d2cdbb4199e30dd3e78bbadb8e",
+    "monitor": "cfb42bf24caaa28bd3acc1bf9ea9965c917c54ed7667375f43d8a429db637a39"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "2eb93c5f1c22600198046e1474bb5081cd22b26b8fef5177b13005c00a7e1e95",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 0.31,
+  "peak_background_cpu_pct": 4.505,
+  "wall_ms": 1792.8606,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-rpi",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi",
+      "variant": "adapted"
+    },
+    "gcc": {
+      "version": "GCC 14.2.0 / SQLite 3.50.4",
+      "source": "https://gcc.gnu.org/gcc-14/",
+      "variant": "adapted"
+    },
+    "hackbench_pipe": {
+      "version": "rt-tests 2.10",
+      "source": "https://cdn.kernel.org/pub/linux/utils/rt-tests/rt-tests-2.10.tar.xz",
+      "variant": "upstream"
+    },
+    "openblas_sgemm": {
+      "version": "OpenBLAS 0.3.28-r0 ARMV8 pthreads",
+      "source": "https://github.com/OpenMathLib/OpenBLAS/tree/v0.3.28",
+      "variant": "adapted"
+    }
+  }
+}

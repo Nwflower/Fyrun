@@ -1,0 +1,218 @@
+[
+  {
+    "name": "sha256_mix",
+    "cores": 1,
+    "expected": "91a10cfe7ba41df147f93dff97533ac6c6d5d90af909afd762597a70f31400b8",
+    "images": {
+      "shared": {
+        "path": "four-engine/images/sha256_mix.img",
+        "sha256": "000376d4402bbd24913568793110a3b8135324e19166e51b06f7ef6f8be7fc76"
+      }
+    }
+  },
+  {
+    "name": "call_tree",
+    "cores": 1,
+    "expected": "5355f5e3059a8cd08b041f62e8fcd483966c905d2597f4dfcc6171d777c8ae51",
+    "images": {
+      "shared": {
+        "path": "four-engine/images/call_tree.img",
+        "sha256": "8264fe1bc1b56a5bd395373fc1546797a4362ccea5e591b3d00cad06a796a518"
+      }
+    }
+  },
+  {
+    "name": "qsort_u64",
+    "cores": 1,
+    "expected": "fd8b5973e968c084c2e085502e9ef9b8f80ea0fdfa89e79d8b955fc03513fca1",
+    "images": {
+      "shared": {
+        "path": "four-engine/images/qsort_u64.img",
+        "sha256": "0c25c04676df91af07fe373f86f7fbfa386c7c8096910e51685f329217294d8b"
+      }
+    }
+  },
+  {
+    "name": "hash_probe",
+    "cores": 1,
+    "expected": "6fcc87e4f8a6212cd4c7630b1e4b715f374c622c998d2b18e1763990980e58c7",
+    "images": {
+      "shared": {
+        "path": "four-engine/images/hash_probe.img",
+        "sha256": "a97f355606050134e8f8f0e64ec7d092cf4e225337a1445de13357f33e01f4e3"
+      }
+    }
+  },
+  {
+    "name": "lz_codec",
+    "cores": 1,
+    "expected": "2cbb1d9742587f60f2a02e305d27c9114c0796c1d7896ece75d9dc6ff672fbb3",
+    "images": {
+      "shared": {
+        "path": "four-engine/images/lz_codec.img",
+        "sha256": "ef7cfb6a3bc04e2b4fc99130f128d367fcfe4673bbf88ec473026208ee544c2d"
+      }
+    }
+  },
+  {
+    "name": "matrix_f32",
+    "cores": 1,
+    "expected": "33dcb99d9e7e8db95d1c2beccb331f87eb4253d38c60aceb7cf5e8c6c1e5ecbe",
+    "images": {
+      "shared": {
+        "path": "four-engine/images/matrix_f32.img",
+        "sha256": "f15835b03d6eb3efacba5ee130712daa6612b6a7df68754d4d1cf768bfef0eec"
+      }
+    }
+  },
+  {
+    "name": "zero_page_dc-zva",
+    "cores": 1,
+    "expected": "fa5fcd07f9e3ff681f83013372a83c617f600ddd58ab171c25469016a2bf4c9f",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/zero_page_dc-zva-Reims.img",
+        "sha256": "63fa855125617a648318518cc7dfe594feb33d45f1cd1c7df9c6720f3d134f14"
+      },
+      "other": {
+        "path": "tier-a/zero_page_dc-zva-Qemu.img",
+        "sha256": "b514add5c2a292e72f47af4f4d4c68216b7ebae1ffae8569ff37b93a616fa6f8"
+      }
+    }
+  },
+  {
+    "name": "zero_page_stp",
+    "cores": 1,
+    "expected": "fa5fcd07f9e3ff681f83013372a83c617f600ddd58ab171c25469016a2bf4c9f",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/zero_page_stp-Reims.img",
+        "sha256": "f7821e273348448664cb41ee29c0fce56b3c8f2b7c9d300b5590164bf67f87d8"
+      },
+      "other": {
+        "path": "tier-a/zero_page_stp-Qemu.img",
+        "sha256": "5d2b5e07cb9e8f79df5d72762dd4ecb2bbea77b1b6f1dc645bc423541f969667"
+      }
+    }
+  },
+  {
+    "name": "cross_page_call_chain",
+    "cores": 1,
+    "expected": "b4631117698d4c0d436bf81a17687f159dd4cf45f72dab2b5af92960af43c2da",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/cross_page_call_chain-Reims.img",
+        "sha256": "62a8a49331ca999bde02c4639cb3da3830bd113c55bdf4f2effc1e9b40cdaeb9"
+      },
+      "other": {
+        "path": "tier-a/cross_page_call_chain-Qemu.img",
+        "sha256": "0c42a6b4d4c2c220c2146af35b20c2945476961ab6d8e91c2a72f25d73f01b18"
+      }
+    }
+  },
+  {
+    "name": "same_page_call_chain",
+    "cores": 1,
+    "expected": "b4631117698d4c0d436bf81a17687f159dd4cf45f72dab2b5af92960af43c2da",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/same_page_call_chain-Reims.img",
+        "sha256": "cfa720fce4715ba5f82408dfb912f5bc287e6e6737921c21472608699b593c88"
+      },
+      "other": {
+        "path": "tier-a/same_page_call_chain-Qemu.img",
+        "sha256": "6457e262b17b9a34f662cf60506745b94761d3865e8f84c22a65feeeba95ae88"
+      }
+    }
+  },
+  {
+    "name": "mmu_context_switch_granule4k",
+    "cores": 1,
+    "expected": "42fc58f33171539564d493cd59ecc2f06b384f8f66ec0adb115ab90f0836082b",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/mmu_context_switch_granule4k-Reims.img",
+        "sha256": "b858d31135a274401b6b8da986a71499416e8b32c3b7151009f3c3463624605a"
+      },
+      "other": {
+        "path": "tier-a/mmu_context_switch_granule4k-Qemu.img",
+        "sha256": "b220b0113d31f7a5152893f3db67404f8a44d2ea9ff5bbc2de643a65c821a40c"
+      }
+    }
+  },
+  {
+    "name": "mmu_context_switch_granule16k",
+    "cores": 1,
+    "expected": "42fc58f33171539564d493cd59ecc2f06b384f8f66ec0adb115ab90f0836082b",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/mmu_context_switch_granule16k-Reims.img",
+        "sha256": "264978a7a242f0801e19b932321f27a961cbce485d56ac873ba7e592ffc516b4"
+      },
+      "other": {
+        "path": "tier-a/mmu_context_switch_granule16k-Qemu.img",
+        "sha256": "d7f3986e12d2513737a6165bce195fd5dd17a2c798e08bb6c866ec3ad9d27abd"
+      }
+    }
+  },
+  {
+    "name": "mmu_context_switch_asid16",
+    "cores": 1,
+    "expected": "63462f78ade330587cd244d7582860e6e0126a80022de3990494ac08b7a19d42",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/mmu_context_switch_asid16-Reims.img",
+        "sha256": "1d7460053a41b658428ca01ea717f2e4a824755591d945e2cedbd94cfe2c0041"
+      },
+      "other": {
+        "path": "tier-a/mmu_context_switch_asid16-Qemu.img",
+        "sha256": "c8c781b4b287a19dbde750eae85180afbcb76777f9ce8e33c1c735fcdccadb31"
+      }
+    }
+  },
+  {
+    "name": "smp_store_tax_single",
+    "cores": 1,
+    "expected": "4f1354b7853f949060bcdc01b6ad23fdb97526411bc96bea331f360c26d4273f",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/smp_store_tax_single-Reims.img",
+        "sha256": "650bbb7427fc4df2f87d64e1960be41f92e91fa9b7affe552ac128743d6f92de"
+      },
+      "other": {
+        "path": "tier-a/smp_store_tax_single-Qemu.img",
+        "sha256": "c91563ba0d8a1ca1f1f2485d4470733f8876432e778df9bc9cc3e568690e2294"
+      }
+    }
+  },
+  {
+    "name": "smp_store_tax_ap-parked",
+    "cores": 2,
+    "expected": "4f1354b7853f949060bcdc01b6ad23fdb97526411bc96bea331f360c26d4273f",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/smp_store_tax_ap-parked-Reims.img",
+        "sha256": "afe3cd88af9d90221bbafca1c4ce0314d751defddba19f3185c4e6d20457e263"
+      },
+      "other": {
+        "path": "tier-a/smp_store_tax_ap-parked-Qemu.img",
+        "sha256": "f541ec05ec265dc198abd39b7fae58589f9c6f240d27aa9f8e4a4a97b97ab7c6"
+      }
+    }
+  },
+  {
+    "name": "smp_store_tax_independent-writes",
+    "cores": 2,
+    "expected": "f04e34d1cb22cf065666ece3c5481baebedb70a2d5952bac8e4c3e5070780f9e",
+    "images": {
+      "fyrun": {
+        "path": "tier-a/smp_store_tax_independent-writes-Reims.img",
+        "sha256": "e97506170478a71b0c04154a64cb914bbea696a69600748a107fcf30435042bc"
+      },
+      "other": {
+        "path": "tier-a/smp_store_tax_independent-writes-Qemu.img",
+        "sha256": "8f4a96f6c8c6017e0331cb2b5357e8bb592ae9ff7a0f3f03c5223faa917fc2c7"
+      }
+    }
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "packages": ["sqlite"],
+  "cases": [
+    {
+      "name": "sqlite_cli_smoke",
+      "source": "https://sqlite.org/cli.html",
+      "version": "Alpine sqlite 3.49.2-r2",
+      "variant": "adapted",
+      "command": "sqlite3 :memory: 'SELECT sqlite_version()' > /tmp/version",
+      "check": "grep -Fxq 3.49.2 /tmp/version"
+    }
+  ]
+}

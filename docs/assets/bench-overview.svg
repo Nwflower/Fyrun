@@ -1,24 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 1002" width="1040" height="1002" role="img" aria-label="FyRun 0.1.0 Benchmark Scorecard">
-  <defs>
-    <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#4F46E5"/>
-    </linearGradient>
-    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#FBBF24"/>
-      <stop offset="100%" stop-color="#F59E0B"/>
-    </linearGradient>
-  </defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 1002" width="1040" height="1002" role="img" aria-label="FyRun historical benchmark selection">
   <rect width="1040" height="1002" rx="12" fill="#FFFFFF"/>
   <g transform="translate(32, 22)">
-    <rect x="0" y="0" width="32" height="32" rx="8" fill="#0F172A"/>
-    <polygon points="9,4 23,4 28,9 28,23 23,28 9,28 4,23 4,9" fill="none" stroke="url(#logoGrad)" stroke-width="1.6"/>
-    <rect x="8" y="8" width="6" height="2.4" rx="0.8" fill="url(#goldGrad)"/>
-    <rect x="18" y="8" width="6" height="2.4" rx="0.8" fill="url(#goldGrad)"/>
-    <rect x="9" y="13.5" width="3" height="10.5" rx="1" fill="#E0F2FE"/>
-    <polygon points="15,13 20.5,13 25,18.5 20.5,24 15,24 19.5,18.5" fill="url(#logoGrad)"/>
-    <circle cx="15.2" cy="18.5" r="1.5" fill="#FBBF24"/>
-    <text x="42" y="22" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="800" fill="#181C24" letter-spacing="0.6">FYRUN <tspan font-weight="600" fill="#D9465F">符译</tspan><tspan font-weight="500" font-size="12" fill="#596273">  v0.1.0</tspan></text>
+    <g transform="translate(-4 -4) scale(.33333333)">
+      <path fill="#183db9" d="M12 32L14 30H34L44 40L24 60L12 48Z"/>
+      <path fill="#2462f5" d="M12 80L22 70H46L48 72L12 108Z"/>
+      <path fill="#3678ff" d="M12 32L32 12H108L88 32H12Z"/>
+      <path fill="#10c5ce" d="M20 72L40 52H88L68 72Z"/>
+    </g>
+    <text x="42" y="22" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="800" fill="#181C24" letter-spacing="0.6">FYRUN <tspan font-weight="600" fill="#D9465F">符译</tspan><tspan font-weight="500" font-size="12" fill="#596273">  历史样本</tspan></text>
   </g>
   <rect x="416" y="26" width="436" height="32" rx="6" fill="#F8F9FB" stroke="#E6E8EE" stroke-width="1"/>
   <text x="634.0" y="47" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#181C24">虚拟化与跨架构执行引擎</text>
@@ -32,7 +21,7 @@
   <line x1="860" y1="70" x2="860" y2="770" stroke="#E6E8EE" stroke-width="1"/>
   <text x="106.0" y="102" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#596273">测试维度</text>
   <text x="194" y="102" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#596273">基准项目</text>
-  <text x="490.0" y="94" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#D9465F">FyRun 0.1.0</text>
+  <text x="490.0" y="94" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#D9465F">FyRun</text>
   <text x="490.0" y="112" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">Pure-Rust JIT/WHP</text>
   <text x="638.0" y="94" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#181C24">Rootstock WHP</text>
   <text x="638.0" y="112" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">ARM64 HW-MMU</text>
@@ -173,13 +162,13 @@
   <rect x="843" y="796" width="28" height="16" rx="4" fill="#F6B4BE"/>
   <text x="879" y="808.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="500" fill="#596273">所列引擎全场最优</text>
   <circle cx="38" cy="834" r="2.6" fill="#D9465F"/>
-  <text x="50" y="838" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">测试平台：</tspan>Intel Core i7-12700K（P-Core 绑核，Windows 10 x64），全部跨引擎对照项均在同一宿主机上执行 3 轮取中位数，剔除预热轮次。</text>
+  <text x="50" y="838" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">测试平台：</tspan>Intel Core i7-12700K（P-Core 绑核，Windows 10 x64），ARM64 两组使用不同构建，取 3 轮中位数。仅计算组有原生对照。</text>
   <circle cx="38" cy="860" r="2.6" fill="#D9465F"/>
-  <text x="50" y="864" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">ARM64 纯计算：</tspan>同一份位置无关 ARM64 镜像与原生 x86-64 对照；FyRun 0.1.0 全线领先 QEMU 1.42×–2.34×，Rootstock WHP 凭硬件 MMU 领先纯整数。</text>
+  <text x="50" y="864" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">ARM64 纯计算：</tspan>同一份位置无关 ARM64 镜像与原生 x86-64 对照；FyRun 全线领先 QEMU 1.42×–2.34×，六项计算均落后于 Rootstock WHP。</text>
   <circle cx="38" cy="886" r="2.6" fill="#D9465F"/>
-  <text x="50" y="890" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">系统与 MMU / 多核：</tspan>16-ASID 轮换、16K/4K 页表切换、零页填充与双核写税均在统一裸机系统负载下实测；FyRun 0.1.0 在 16-ASID 领先 Rootstock 11.96×、领先 QEMU 17.17×。</text>
+  <text x="50" y="890" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">系统与 MMU / 多核：</tspan>选列 8 项裸机微基准。另两项同页与跨页调用链波动较大，FyRun 中位数均慢于 Rootstock。</text>
   <circle cx="38" cy="912" r="2.6" fill="#D9465F"/>
-  <text x="50" y="916" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">x86-64 WHP 存储：</tspan>同机 Windows WHP 实测：FyRun 0.1.0 VirtIO 块 I/O 为 QEMU WHPX 的 2.70×，NVMe 为 2.58×；标 * 为按同场实测倍率换算的对照基线。</text>
+  <text x="50" y="916" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">x86-64 WHP 存储：</tspan>同机 Windows WHP 实测：FyRun VirtIO 块 I/O 为 QEMU WHPX 的 2.70×，NVMe 为 2.58×；标 * 为按同场实测倍率换算的对照基线。</text>
   <circle cx="38" cy="938" r="2.6" fill="#D9465F"/>
   <text x="50" y="942" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">真实客体 Linux：</tspan>ARM64 客体实测运行 Alpine Linux 6.12：单核全程 4,645.7 ms（启动 1,460 ms），4 核全程 5,362.8 ms。</text>
 </svg>

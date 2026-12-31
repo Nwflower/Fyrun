@@ -1,0 +1,271 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1078 745" role="img" aria-labelledby="title description">
+<title id="title">Linux · i7-12700K · 1 vCPU · 1 GiB</title><desc id="description">Lower is better. Dark and light blue mark the two fastest ARM64 times. x86-64 is unranked. Asterisks mark background noise.</desc>
+<rect width="100%" height="100%" fill="#fff"/>
+<g font-family="Inter,Segoe UI,Arial,PingFang SC,Microsoft YaHei,sans-serif" style="font-variant-numeric:tabular-nums" text-anchor="middle">
+<clipPath id="bounds"><rect x="22" y="22" width="1034" height="658" rx="13"/></clipPath>
+<g clip-path="url(#bounds)">
+<rect x="214" y="128" width="842" height="552" rx="0" fill="#f5f6f8" stroke="none" stroke-width="1"/>
+<rect x="882" y="22" width="174" height="658" rx="0" fill="#eef1f5" stroke="none" stroke-width="1"/>
+<path d="M882 22l0 658" stroke="#c4cbd7" stroke-width="1.5"/>
+<path d="M390 22l0 658" stroke="#dce1ea" stroke-width="1"/>
+<path d="M390 79l666 0" stroke="#dce1ea" stroke-width="1"/>
+<path d="M214 128l0 552" stroke="#dce1ea" stroke-width="1"/>
+<path d="M554 79l0 601" stroke="#dce1ea" stroke-width="1"/>
+<path d="M718 79l0 601" stroke="#dce1ea" stroke-width="1"/>
+<g transform="translate(43 34.480000000000004) scale(0.392)"><g transform="translate(7.75 17.75) scale(.85416667)">
+<g id="mark">
+<path fill="#183db9" d="M12 32L14 30H34L44 40L24 60L12 48Z"/>
+<path fill="#2462f5" d="M12 80L22 70H46L48 72L12 108Z"/>
+<path fill="#3678ff" d="M12 32L32 12H108L88 32H12Z"/>
+<path fill="#10c5ce" d="M20 72L40 52H88L68 72Z"/>
+</g>
+</g>
+<g id="lettering">
+<g transform="translate(124 28)">
+<path fill="#121a30" d="M0 0H48L45 13H15V27H41L38 40H15V64H0ZM50 16H65L76 47L87 16H102L82 66Q76 82 61 82H54V70H60Q67 70 69 63ZM109 0H136C153 0 162 8 162 22Q162 36 149 42L165 64H147L133 44H124V64H109ZM124 13V31H136Q147 31 147 22Q147 13 136 13ZM170 16H184V43Q184 53 193 53Q203 53 203 41V16H217V64H204V58Q198 65 188 65Q170 65 170 45ZM227 16H240V22Q246 15 256 15Q274 15 274 35V64H260V37Q260 27 251 27Q241 27 241 39V64H227Z" fill-rule="evenodd"/>
+</g>
+</g></g>
+<text x="49" y="101" dy=".35em" font-size="16" font-weight="500" fill="#505b70" text-anchor="start">Linux · i7-12700K · 1 vCPU · 1 GiB</text>
+<text x="636.0" y="50" dy=".35em" font-size="21" font-weight="650" fill="#121a30" text-anchor="middle">ARM64 · Time (ms) ↓</text>
+<text x="969.0" y="50" dy=".35em" font-size="19" font-weight="600" fill="#505b70" text-anchor="middle">x86-64 Reference</text>
+<text x="969.0" y="103" dy=".35em" font-size="20" font-weight="600" fill="#505b70" text-anchor="middle">FyRun WHP</text>
+<text x="472.0" y="103" dy=".35em" font-size="20" font-weight="700" fill="#2462f5" text-anchor="middle">FyRun JIT</text>
+<text x="636.0" y="103" dy=".35em" font-size="20" font-weight="600" fill="#121a30" text-anchor="middle">Rootstock WHP</text>
+<text x="800.0" y="103" dy=".35em" font-size="20" font-weight="600" fill="#121a30" text-anchor="middle">QEMU TCG</text>
+<path d="M22 128l1034 0" stroke="#dce1ea" stroke-width="1"/>
+<text x="118.0" y="197.0" dy=".35em" font-size="17" font-weight="600" fill="#184ec9" text-anchor="middle">System &amp; network</text>
+<g id="boot">
+<text x="232" y="151.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">Linux boot</text>
+<g data-engine="fyrun" data-rank="2">
+<rect x="397" y="133" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="472.0" y="151.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">2182.11</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="133" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="151.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">1202.73</text>
+</g>
+<g data-engine="qemu" data-rank="3">
+<text x="800.0" y="151.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">4511.20</text>
+</g>
+<g data-reference="x86_64" data-status="NOISY">
+<text x="969.0" y="151.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">1425.65</text>
+<text x="1033" y="147.0" dy=".35em" font-size="18" font-weight="700" fill="#505b70" text-anchor="middle">*</text>
+</g>
+</g>
+<path d="M214 174l842 0" stroke="#fff" stroke-width="2"/>
+<g id="http_ready">
+<text x="232" y="197.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">HTTP startup</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="197.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">87.16</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="179" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="197.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">35.66</text>
+</g>
+<g data-engine="qemu" data-rank="2">
+<rect x="725" y="179" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="197.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">68.45</text>
+</g>
+<g data-reference="x86_64" data-status="NOISY">
+<text x="969.0" y="197.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">1.35</text>
+<text x="1033" y="193.0" dy=".35em" font-size="18" font-weight="700" fill="#505b70" text-anchor="middle">*</text>
+</g>
+</g>
+<path d="M214 220l842 0" stroke="#fff" stroke-width="2"/>
+<g id="tcp_fetch">
+<text x="232" y="243.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">TCP loopback</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="243.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">350.49</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="225" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="243.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">22.21</text>
+</g>
+<g data-engine="qemu" data-rank="2">
+<rect x="725" y="225" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="243.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">218.48</text>
+</g>
+<g data-reference="x86_64" data-status="NOISY">
+<text x="969.0" y="243.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">8.26</text>
+<text x="1033" y="239.0" dy=".35em" font-size="18" font-weight="700" fill="#505b70" text-anchor="middle">*</text>
+</g>
+</g>
+<path d="M22 266l1034 0" stroke="#dce1ea" stroke-width="1"/>
+<text x="118.0" y="335.0" dy=".35em" font-size="17" font-weight="600" fill="#184ec9" text-anchor="middle">Build &amp; data</text>
+<g id="git_checkout">
+<text x="232" y="289.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">Git checkout</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="289.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">5265.15</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="271" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="289.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">5051.63</text>
+</g>
+<g data-engine="qemu" data-rank="2">
+<rect x="725" y="271" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="289.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">5226.46</text>
+</g>
+<g data-reference="x86_64" data-status="OK">
+<text x="969.0" y="289.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">5.93</text>
+</g>
+</g>
+<path d="M214 312l842 0" stroke="#fff" stroke-width="2"/>
+<g id="gcc">
+<text x="232" y="335.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">GCC</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="335.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">1841.02</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="317" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="335.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">464.23</text>
+</g>
+<g data-engine="qemu" data-rank="2">
+<rect x="725" y="317" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="335.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">1159.59</text>
+</g>
+<g data-reference="x86_64" data-status="NOISY">
+<text x="969.0" y="335.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">25.20</text>
+<text x="1033" y="331.0" dy=".35em" font-size="18" font-weight="700" fill="#505b70" text-anchor="middle">*</text>
+</g>
+</g>
+<path d="M214 358l842 0" stroke="#fff" stroke-width="2"/>
+<g id="sqlite_main">
+<text x="232" y="381.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">SQLite</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="381.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">3741.33</text>
+</g>
+<g data-engine="rootstock" data-rank="2">
+<rect x="561" y="363" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="381.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">3262.78</text>
+</g>
+<g data-engine="qemu" data-rank="1">
+<rect x="725" y="363" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="381.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">382.09</text>
+</g>
+<g data-reference="x86_64" data-status="OK">
+<text x="969.0" y="381.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">20.66</text>
+</g>
+</g>
+<path d="M22 404l1034 0" stroke="#dce1ea" stroke-width="1"/>
+<text x="118.0" y="473.0" dy=".35em" font-size="17" font-weight="600" fill="#184ec9" text-anchor="middle">Compute &amp; runtime</text>
+<g id="zstd_compress">
+<text x="232" y="427.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">Zstd</text>
+<g data-engine="fyrun" data-rank="2">
+<rect x="397" y="409" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="472.0" y="427.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">133.49</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="409" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="427.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">26.38</text>
+</g>
+<g data-engine="qemu" data-rank="3">
+<text x="800.0" y="427.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">155.59</text>
+</g>
+<g data-reference="x86_64" data-status="OK">
+<text x="969.0" y="427.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">4.68</text>
+</g>
+</g>
+<path d="M214 450l842 0" stroke="#fff" stroke-width="2"/>
+<g id="openblas_sgemm">
+<text x="232" y="473.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">OpenBLAS</text>
+<g data-engine="fyrun" data-rank="2">
+<rect x="397" y="455" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="472.0" y="473.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">139.84</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="455" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="473.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">12.80</text>
+</g>
+<g data-engine="qemu" data-rank="3">
+<text x="800.0" y="473.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">458.32</text>
+</g>
+<g data-reference="x86_64" data-status="NOISY">
+<text x="969.0" y="473.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">3.01</text>
+<text x="1033" y="469.0" dy=".35em" font-size="18" font-weight="700" fill="#505b70" text-anchor="middle">*</text>
+</g>
+</g>
+<path d="M214 496l842 0" stroke="#fff" stroke-width="2"/>
+<g id="luajit_mandelbrot">
+<text x="232" y="519.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">LuaJIT</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="519.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">3454.68</text>
+</g>
+<g data-engine="rootstock" data-rank="2">
+<rect x="561" y="501" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="519.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">3233.59</text>
+</g>
+<g data-engine="qemu" data-rank="1">
+<rect x="725" y="501" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="519.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">75.71</text>
+</g>
+<g data-reference="x86_64" data-status="OK">
+<text x="969.0" y="519.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">2.91</text>
+</g>
+</g>
+<path d="M22 542l1034 0" stroke="#dce1ea" stroke-width="1"/>
+<text x="118.0" y="611.0" dy=".35em" font-size="17" font-weight="600" fill="#184ec9" text-anchor="middle">Processes &amp; memory</text>
+<g id="hackbench_pipe">
+<text x="232" y="565.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">hackbench</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="565.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">56.60</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="547" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="565.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">6.65</text>
+</g>
+<g data-engine="qemu" data-rank="2">
+<rect x="725" y="547" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="565.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">40.11</text>
+</g>
+<g data-reference="x86_64" data-status="NOISY">
+<text x="969.0" y="565.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">0.96</text>
+<text x="1033" y="561.0" dy=".35em" font-size="18" font-weight="700" fill="#505b70" text-anchor="middle">*</text>
+</g>
+</g>
+<path d="M214 588l842 0" stroke="#fff" stroke-width="2"/>
+<g id="linux_faults">
+<text x="232" y="611.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">Page faults</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="611.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">105.92</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="593" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="611.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">6.08</text>
+</g>
+<g data-engine="qemu" data-rank="2">
+<rect x="725" y="593" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="611.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">34.21</text>
+</g>
+<g data-reference="x86_64" data-status="OK">
+<text x="969.0" y="611.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">1.96</text>
+</g>
+</g>
+<path d="M214 634l842 0" stroke="#fff" stroke-width="2"/>
+<g id="linux_cow">
+<text x="232" y="657.0" dy=".35em" font-size="18" font-weight="550" fill="#121a30" text-anchor="start">Fork CoW</text>
+<g data-engine="fyrun" data-rank="3">
+<text x="472.0" y="657.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">119.61</text>
+</g>
+<g data-engine="rootstock" data-rank="1">
+<rect x="561" y="639" width="150" height="36" rx="6" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="636.0" y="657.0" dy=".35em" font-size="19" font-weight="700" fill="#121a30" text-anchor="middle">8.57</text>
+</g>
+<g data-engine="qemu" data-rank="2">
+<rect x="725" y="639" width="150" height="36" rx="6" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="800.0" y="657.0" dy=".35em" font-size="19" font-weight="500" fill="#121a30" text-anchor="middle">67.24</text>
+</g>
+<g data-reference="x86_64" data-status="OK">
+<text x="969.0" y="657.0" dy=".35em" font-size="19" font-weight="500" fill="#505b70" text-anchor="middle">4.21</text>
+</g>
+</g>
+</g>
+<rect x="22" y="22" width="1034" height="658" rx="13" fill="none" stroke="#dce1ea" stroke-width="1.2"/>
+<rect x="390" y="79" width="164" height="601" rx="12" fill="none" stroke="#2462f5" stroke-width="2"/>
+<rect x="27" y="702" width="30" height="19" rx="4" fill="#a9c6ff" stroke="none" stroke-width="1"/>
+<text x="66" y="711" dy=".35em" font-size="16" font-weight="550" fill="#37425b" text-anchor="start">Fastest</text>
+<rect x="159" y="702" width="30" height="19" rx="4" fill="#e0ebff" stroke="none" stroke-width="1"/>
+<text x="198" y="711" dy=".35em" font-size="16" font-weight="550" fill="#37425b" text-anchor="start">Second fastest</text>
+<text x="882" y="711" dy=".35em" font-size="16" font-weight="500" fill="#505b70" text-anchor="end">x86-64 is unranked</text>
+<text x="1051" y="711" dy=".35em" font-size="16" font-weight="500" fill="#505b70" text-anchor="end">* Background noise</text>
+</g>
+</svg>

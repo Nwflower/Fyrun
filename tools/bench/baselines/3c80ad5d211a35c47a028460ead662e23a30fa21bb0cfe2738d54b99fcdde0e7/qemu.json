@@ -1,0 +1,56 @@
+{
+  "run": "20261231T142305Z-a29ec4d8",
+  "status": "OK",
+  "engine": "qemu",
+  "cores": 1,
+  "rotation": null,
+  "noise_samples": 12,
+  "noisy_samples": 0,
+  "signature": "3c80ad5d211a35c47a028460ead662e23a30fa21bb0cfe2738d54b99fcdde0e7",
+  "times": {
+    "boot": 4511.2043,
+    "gcc": 1159.5917,
+    "hackbench_pipe": 40.1068,
+    "openblas_sgemm": 458.3247
+  },
+  "artifacts": {
+    "qemu-system-aarch64.exe": "beae169370053847ed82c4893aa8377f888a7d7422d3994a0d83abc36569e6f8"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "2eb93c5f1c22600198046e1474bb5081cd22b26b8fef5177b13005c00a7e1e95",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 0.92,
+  "peak_background_cpu_pct": 9.706,
+  "wall_ms": 6399.5845,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-rpi",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi",
+      "variant": "adapted"
+    },
+    "gcc": {
+      "version": "GCC 14.2.0 / SQLite 3.50.4",
+      "source": "https://gcc.gnu.org/gcc-14/",
+      "variant": "adapted"
+    },
+    "hackbench_pipe": {
+      "version": "rt-tests 2.10",
+      "source": "https://cdn.kernel.org/pub/linux/utils/rt-tests/rt-tests-2.10.tar.xz",
+      "variant": "upstream"
+    },
+    "openblas_sgemm": {
+      "version": "OpenBLAS 0.3.28-r0 ARMV8 pthreads",
+      "source": "https://github.com/OpenMathLib/OpenBLAS/tree/v0.3.28",
+      "variant": "adapted"
+    }
+  }
+}

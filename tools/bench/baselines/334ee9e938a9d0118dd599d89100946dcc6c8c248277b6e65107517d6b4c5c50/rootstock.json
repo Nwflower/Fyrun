@@ -1,0 +1,93 @@
+{
+  "run": "20261231T135939Z-dbef7577",
+  "status": "OK",
+  "engine": "rootstock",
+  "cores": 1,
+  "rotation": null,
+  "noise_samples": 19,
+  "noisy_samples": 0,
+  "signature": "334ee9e938a9d0118dd599d89100946dcc6c8c248277b6e65107517d6b4c5c50",
+  "times": {
+    "boot": 1314.4006,
+    "sqlite_main": 3336.7261,
+    "zstd_compress": 21.6043,
+    "git_checkout": 5058.233,
+    "gcc": 465.8434,
+    "hackbench_pipe": 6.3394,
+    "linux_faults": 5.2477,
+    "linux_cow": 8.5815,
+    "openblas_sgemm": 11.4349,
+    "luajit_mandelbrot": 31.3769
+  },
+  "artifacts": {
+    "rootstock-cli.exe": "db6f424852bc836f8825040ef2e69eb1203bd5d2cdbb4199e30dd3e78bbadb8e",
+    "monitor": "cfb42bf24caaa28bd3acc1bf9ea9965c917c54ed7667375f43d8a429db637a39"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "35fb559e490f594ba0e5f007d916224db71404456f922dfd24da3531ce64879c",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 0.95,
+  "peak_background_cpu_pct": 10.804,
+  "wall_ms": 10427.8207,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-rpi",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi",
+      "variant": "adapted"
+    },
+    "sqlite_main": {
+      "version": "3.50.4",
+      "source": "https://github.com/sqlite/sqlite/blob/version-3.50.4/test/speedtest1.c",
+      "variant": "upstream"
+    },
+    "zstd_compress": {
+      "version": "1.6.0-r1",
+      "source": "https://github.com/facebook/zstd",
+      "variant": "upstream"
+    },
+    "git_checkout": {
+      "version": "Git 2.49.1 / SQLite 3.50.4",
+      "source": "https://git-scm.com/docs/git",
+      "variant": "adapted"
+    },
+    "gcc": {
+      "version": "GCC 14.2.0 / SQLite 3.50.4",
+      "source": "https://gcc.gnu.org/gcc-14/",
+      "variant": "adapted"
+    },
+    "hackbench_pipe": {
+      "version": "rt-tests 2.10",
+      "source": "https://cdn.kernel.org/pub/linux/utils/rt-tests/rt-tests-2.10.tar.xz",
+      "variant": "upstream"
+    },
+    "linux_faults": {
+      "version": "Linux v6.12 kselftest mm",
+      "source": "https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/mremap_dontunmap.c",
+      "variant": "adapted"
+    },
+    "linux_cow": {
+      "version": "Linux v6.12 kselftest mm",
+      "source": "https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/cow.c",
+      "variant": "adapted"
+    },
+    "openblas_sgemm": {
+      "version": "OpenBLAS 0.3.28-r0 ARMV8 pthreads",
+      "source": "https://github.com/OpenMathLib/OpenBLAS/tree/v0.3.28",
+      "variant": "adapted"
+    },
+    "luajit_mandelbrot": {
+      "version": "Are We Fast Yet 18be3568b637 / OpenResty LuaJIT 2.1_p20240815-r1",
+      "source": "https://github.com/smarr/are-we-fast-yet/blob/18be3568b637d26f84fb6b2d2aa108436cd7cfb9/benchmarks/Lua/mandelbrot.lua",
+      "variant": "adapted"
+    }
+  }
+}

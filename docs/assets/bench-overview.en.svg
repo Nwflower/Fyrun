@@ -1,0 +1,174 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 1002" width="1040" height="1002" role="img" aria-label="FyRun historical benchmark selection">
+  <rect width="1040" height="1002" rx="12" fill="#FFFFFF"/>
+  <g transform="translate(32, 22)">
+    <g transform="translate(-4 -4) scale(.33333333)">
+      <path fill="#183db9" d="M12 32L14 30H34L44 40L24 60L12 48Z"/>
+      <path fill="#2462f5" d="M12 80L22 70H46L48 72L12 108Z"/>
+      <path fill="#3678ff" d="M12 32L32 12H108L88 32H12Z"/>
+      <path fill="#10c5ce" d="M20 72L40 52H88L68 72Z"/>
+    </g>
+    <text x="42" y="22" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="16" font-weight="800" fill="#181C24" letter-spacing="0.6">FYRUN <tspan font-weight="600" fill="#D9465F">符译</tspan><tspan font-weight="500" font-size="12" fill="#596273">  Historical benchmarks</tspan></text>
+  </g>
+  <rect x="416" y="26" width="436" height="32" rx="6" fill="#F8F9FB" stroke="#E6E8EE" stroke-width="1"/>
+  <text x="634.0" y="47" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#181C24">Virtualization and emulation</text>
+  <rect x="864" y="26" width="144" height="32" rx="6" fill="#F8F9FB" stroke="#E6E8EE" stroke-width="1"/>
+  <text x="936.0" y="47" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#181C24">Host baseline</text>
+  <rect x="32" y="70" width="976" height="700" rx="8" fill="#FFFFFF" stroke="#E6E8EE" stroke-width="1"/>
+  <rect x="418" y="71" width="144" height="698" rx="8" fill="#FFF9FA"/>
+  <line x1="32" y1="124" x2="1008" y2="124" stroke="#E6E8EE" stroke-width="1"/>
+  <line x1="180" y1="70" x2="180" y2="770" stroke="#E6E8EE" stroke-width="1"/>
+  <line x1="416" y1="70" x2="416" y2="770" stroke="#E6E8EE" stroke-width="1"/>
+  <line x1="860" y1="70" x2="860" y2="770" stroke="#E6E8EE" stroke-width="1"/>
+  <text x="106.0" y="102" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#596273">Category</text>
+  <text x="194" y="102" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#596273">Workload</text>
+  <text x="490.0" y="94" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#D9465F">FyRun</text>
+  <text x="490.0" y="112" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">Pure-Rust JIT/WHP</text>
+  <text x="638.0" y="94" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#181C24">Rootstock WHP</text>
+  <text x="638.0" y="112" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">ARM64 HW-MMU</text>
+  <text x="786.0" y="94" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#181C24">QEMU 11.1.90</text>
+  <text x="786.0" y="112" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">TCG / WHPX</text>
+  <text x="934.0" y="94" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#181C24">Native x86-64</text>
+  <text x="934.0" y="112" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">Native Reference</text>
+  <text x="106.0" y="235.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#D9465F">ARM64 compute</text>
+  <text x="106.0" y="253.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">Median ms ↓</text>
+  <text x="194" y="147.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">SHA-256 mix</text>
+  <text x="490.0" y="147.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">631.3 ms</text>
+  <rect x="580" y="130" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="638.0" y="147.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">245.8 ms</text>
+  <text x="786.0" y="147.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">942.3 ms</text>
+  <text x="934.0" y="147.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">146.0 ms</text>
+  <line x1="180" y1="162" x2="1008" y2="162" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="185.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Recursive call tree</text>
+  <text x="490.0" y="185.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">382.6 ms</text>
+  <rect x="580" y="168" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="638.0" y="185.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">170.9 ms</text>
+  <text x="786.0" y="185.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">735.0 ms</text>
+  <text x="934.0" y="185.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">118.8 ms</text>
+  <line x1="180" y1="200" x2="1008" y2="200" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="223.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">64-bit quicksort</text>
+  <text x="490.0" y="223.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">221.1 ms</text>
+  <rect x="580" y="206" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="638.0" y="223.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">139.6 ms</text>
+  <text x="786.0" y="223.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">375.7 ms</text>
+  <text x="934.0" y="223.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">87.2 ms</text>
+  <line x1="180" y1="238" x2="1008" y2="238" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="261.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Hash table probe</text>
+  <text x="490.0" y="261.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">142.2 ms</text>
+  <rect x="580" y="244" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="638.0" y="261.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">119.5 ms</text>
+  <text x="786.0" y="261.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">277.9 ms</text>
+  <text x="934.0" y="261.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">52.8 ms</text>
+  <line x1="180" y1="276" x2="1008" y2="276" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="299.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">LZ byte stream codec</text>
+  <text x="490.0" y="299.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">217.4 ms</text>
+  <rect x="580" y="282" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="638.0" y="299.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">119.9 ms</text>
+  <text x="786.0" y="299.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">309.4 ms</text>
+  <text x="934.0" y="299.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">48.0 ms</text>
+  <line x1="180" y1="314" x2="1008" y2="314" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="337.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Single-precision matrix</text>
+  <text x="490.0" y="337.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">394.4 ms</text>
+  <rect x="580" y="320" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="638.0" y="337.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">222.3 ms</text>
+  <text x="786.0" y="337.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">922.3 ms</text>
+  <text x="934.0" y="337.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">26.3 ms</text>
+  <line x1="32" y1="352" x2="1008" y2="352" stroke="#E6E8EE" stroke-width="1.2"/>
+  <text x="106.0" y="444.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#D9465F">System and MMU</text>
+  <text x="106.0" y="462.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">Median ms ↓</text>
+  <text x="194" y="375.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Context switch (16 ASIDs)</text>
+  <rect x="432" y="358" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="375.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">607.0 ms</text>
+  <text x="638.0" y="375.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">7,259.2 ms</text>
+  <text x="786.0" y="375.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">10,422.1 ms</text>
+  <text x="934.0" y="375.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="390" x2="1008" y2="390" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="413.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Page table switch (16 KiB)</text>
+  <rect x="432" y="396" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="413.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">124.8 ms</text>
+  <text x="638.0" y="413.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">760.7 ms</text>
+  <text x="786.0" y="413.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">1,492.8 ms</text>
+  <text x="934.0" y="413.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="428" x2="1008" y2="428" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="451.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Page table switch (4 KiB)</text>
+  <rect x="432" y="434" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="451.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">165.4 ms</text>
+  <text x="638.0" y="451.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">840.5 ms</text>
+  <text x="786.0" y="451.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">1,650.3 ms</text>
+  <text x="934.0" y="451.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="466" x2="1008" y2="466" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="489.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Page zeroing (DC ZVA)</text>
+  <rect x="432" y="472" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="489.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">88.4 ms</text>
+  <text x="638.0" y="489.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">97.8 ms</text>
+  <text x="786.0" y="489.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">466.1 ms</text>
+  <text x="934.0" y="489.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="504" x2="1008" y2="504" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="527.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Page zeroing (STP)</text>
+  <rect x="432" y="510" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="527.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">100.3 ms</text>
+  <text x="638.0" y="527.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">120.8 ms</text>
+  <text x="786.0" y="527.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">221.8 ms</text>
+  <text x="934.0" y="527.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="32" y1="542" x2="1008" y2="542" stroke="#E6E8EE" stroke-width="1.2"/>
+  <text x="106.0" y="596.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#D9465F">SMP stores</text>
+  <text x="106.0" y="614.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">Median ms ↓</text>
+  <text x="194" y="565.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Single-core writes</text>
+  <rect x="432" y="548" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="565.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">67.1 ms</text>
+  <text x="638.0" y="565.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">105.1 ms</text>
+  <text x="786.0" y="565.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">182.7 ms</text>
+  <text x="934.0" y="565.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="580" x2="1008" y2="580" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="603.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Two cores, one parked</text>
+  <rect x="432" y="586" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="603.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">65.1 ms</text>
+  <text x="638.0" y="603.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">144.7 ms</text>
+  <text x="786.0" y="603.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">194.7 ms</text>
+  <text x="934.0" y="603.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="618" x2="1008" y2="618" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="641.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Two cores, independent writes</text>
+  <rect x="432" y="624" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="641.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">65.8 ms</text>
+  <text x="638.0" y="641.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">101.4 ms</text>
+  <text x="786.0" y="641.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">192.9 ms</text>
+  <text x="934.0" y="641.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="32" y1="656" x2="1008" y2="656" stroke="#E6E8EE" stroke-width="1.2"/>
+  <text x="106.0" y="710.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#D9465F">x86-64 WHP</text>
+  <text x="106.0" y="728.0" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="500" fill="#596273">IOPS ↑ / Idle ↓</text>
+  <text x="194" y="679.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">VirtIO block random I/O</text>
+  <rect x="432" y="662" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="679.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">43.8k IOPS</text>
+  <text x="638.0" y="679.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <text x="786.0" y="679.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">16.2k IOPS*</text>
+  <text x="934.0" y="679.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="694" x2="1008" y2="694" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="717.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">NVMe random I/O</text>
+  <rect x="432" y="700" width="116" height="26" rx="5" fill="#F6B4BE"/>
+  <text x="490.0" y="717.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">27.0k IOPS</text>
+  <text x="638.0" y="717.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <text x="786.0" y="717.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#181C24">10.5k IOPS*</text>
+  <text x="934.0" y="717.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <line x1="180" y1="732" x2="1008" y2="732" stroke="#F1F3F6" stroke-width="1"/>
+  <text x="194" y="755.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="#181C24">Idle desktop CPU time</text>
+  <rect x="432" y="738" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="490.0" y="755.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">0.52 ms/s</text>
+  <text x="638.0" y="755.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <rect x="728" y="738" width="116" height="26" rx="5" fill="#FCE4E8"/>
+  <text x="786.0" y="755.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="700" fill="#181C24">0.52 ms/s</text>
+  <text x="934.0" y="755.5" text-anchor="middle" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="500" fill="#596273">-</text>
+  <rect x="418" y="71" width="144" height="698" rx="8" fill="none" stroke="#EA99A8" stroke-width="1.5"/>
+  <rect x="653" y="796" width="28" height="16" rx="4" fill="#FCE4E8"/>
+  <text x="689" y="808.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="500" fill="#596273">Compute lead or tie</text>
+  <rect x="843" y="796" width="28" height="16" rx="4" fill="#F6B4BE"/>
+  <text x="879" y="808.5" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="500" fill="#596273">Best among engines</text>
+  <circle cx="38" cy="834" r="2.6" fill="#D9465F"/>
+  <text x="50" y="838" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">Test setup · </tspan>Intel Core i7-12700K P-cores, Windows 10 x64. ARM64 suites used different builds. Each result is the median of three runs.</text>
+  <circle cx="38" cy="860" r="2.6" fill="#D9465F"/>
+  <text x="50" y="864" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">ARM64 compute · </tspan>Only this suite has a native x86-64 baseline. FyRun was 1.42× to 2.34× as fast as QEMU TCG and trailed Rootstock WHP on all six tests.</text>
+  <circle cx="38" cy="886" r="2.6" fill="#D9465F"/>
+  <text x="50" y="890" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">System and SMP · </tspan>Eight of ten workloads shown. Both omitted call chains had high variance and lower median times on Rootstock.</text>
+  <circle cx="38" cy="912" r="2.6" fill="#D9465F"/>
+  <text x="50" y="916" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">x86-64 storage · </tspan>FyRun achieved 2.70× the QEMU WHPX throughput for VirtIO block and 2.58× for NVMe. An asterisk marks a derived value.</text>
+  <circle cx="38" cy="938" r="2.6" fill="#D9465F"/>
+  <text x="50" y="942" font-family="'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#596273"><tspan font-weight="700" fill="#181C24">Alpine Linux 6.12 · </tspan>ARM64 guest elapsed time was 4,645.7 ms with one core (1,460 ms to boot) and 5,362.8 ms with four cores.</text>
+</svg>

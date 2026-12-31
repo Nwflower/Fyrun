@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "rootstock-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+abi = { path = "../../../../.debug/external/rootstock/crates/abi" }
+run-vm = { path = "../../../../.debug/external/rootstock/crates/run-vm" }

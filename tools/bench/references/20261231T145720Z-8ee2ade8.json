@@ -1,0 +1,51 @@
+{
+  "arch": "x86_64",
+  "run": "20261231T145720Z-8ee2ade8",
+  "status": "NOISY",
+  "engine": "fyrun",
+  "cores": 1,
+  "rotation": null,
+  "noise_samples": 2,
+  "noisy_samples": 2,
+  "signature": "957f11cc41dce95e46d060eaa70f12568a453291793b11015abedad941399188",
+  "times": {
+    "boot": 698.3738,
+    "http_ready": 1.3476,
+    "tcp_fetch": 8.2634
+  },
+  "artifacts": {
+    "fyrun.exe": "35b9ed1d3c117f668f50c7ee47872d11af68725aa192b6092e7288c5a47c5cff"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "42873afc1e8bb36f0893cc660569e16029fc8672b2c0beaad36b333345aeac84",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 30.84,
+  "peak_background_cpu_pct": 19.316,
+  "wall_ms": 806.3648,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-virt",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/netboot/vmlinuz-virt",
+      "variant": "adapted"
+    },
+    "http_ready": {
+      "version": "BusyBox httpd 1.37.0-r24",
+      "source": "https://pkgs.alpinelinux.org/package/v3.22/main/x86_64/busybox-extras",
+      "variant": "adapted"
+    },
+    "tcp_fetch": {
+      "version": "BusyBox wget + httpd 1.37",
+      "source": "https://busybox.net/downloads/BusyBox.html",
+      "variant": "adapted"
+    }
+  }
+}

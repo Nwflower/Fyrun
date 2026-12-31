@@ -1,0 +1,50 @@
+{
+  "run": "20261231T141756Z-8f9c9bcf",
+  "status": "OK",
+  "engine": "fyrun",
+  "cores": 4,
+  "rotation": null,
+  "noise_samples": 5,
+  "noisy_samples": 0,
+  "signature": "602d22d4858fbd8cd35208b996a893e7a91980e88429acd85794978383f12ae5",
+  "times": {
+    "boot": 2561.189,
+    "hackbench_pipe": 106.8942,
+    "openblas_sgemm": 281.0052
+  },
+  "artifacts": {
+    "fyrun.exe": "35b9ed1d3c117f668f50c7ee47872d11af68725aa192b6092e7288c5a47c5cff"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "2d1d183c0b8c18be55b7ecd56d3e3e7042517dc1ae510593d94b06db94e4e596",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 2.93,
+  "peak_background_cpu_pct": 14.222,
+  "wall_ms": 3319.0289,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-virt",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-virt",
+      "variant": "adapted"
+    },
+    "hackbench_pipe": {
+      "version": "rt-tests 2.10",
+      "source": "https://cdn.kernel.org/pub/linux/utils/rt-tests/rt-tests-2.10.tar.xz",
+      "variant": "upstream"
+    },
+    "openblas_sgemm": {
+      "version": "OpenBLAS 0.3.28-r0 ARMV8 pthreads",
+      "source": "https://github.com/OpenMathLib/OpenBLAS/tree/v0.3.28",
+      "variant": "adapted"
+    }
+  }
+}
