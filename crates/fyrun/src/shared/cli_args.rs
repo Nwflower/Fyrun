@@ -17,6 +17,8 @@ pub(crate) const EXIT_REBOOT: u8 = 10;
 
 pub(crate) const MAX_VIRTIO_BLK_DISKS: usize = 4;
 const DEFAULT_CMDLINE: &str = "console=ttyS0,115200n8 earlycon=uart8250,io,0x3f8,115200n8";
+const DEFAULT_BOOT_MIB: usize = 1024;
+const DEFAULT_SEND_DELAY_MS: u64 = 500;
 const MAX_CPUS: u8 = 8;
 
 /// Comma-safe block disk CLI argument (`<path>[,ro|,rw]`).
@@ -88,7 +90,7 @@ Boot options:
   --bootconfig-param <line>          Append one bootconfig line (repeatable)
   --cmdline <string>                 Kernel command line (default: \"{DEFAULT_CMDLINE}\")
   --cpus <N>                         vCPUs, 1..={MAX_CPUS} (default: 1)
-  --memory-mib <MiB>                 Guest RAM in MiB (default: 1024)
+  --memory-mib <MiB>                 Guest RAM in MiB (default: {DEFAULT_BOOT_MIB})
   --disk <path>[,ro|,rw]             RAW/QCOW2 virtio-blk-pci (up to {MAX_VIRTIO_BLK_DISKS} total)
   --nvme <path>                      Read-only RAW/QCOW2 NVMe image (one)
   --cloud-init-user-data <path>      NoCloud ISO-9660 CIDATA user-data
@@ -114,7 +116,7 @@ Boot options:
   --timeout-secs <secs>              Stop after N seconds (exit 3)
   --expect <text>                    Stop cleanly once COM1 contains <text>
   --send <text> / --send-after <p=t> Scripted COM1 input (supports \\r, \\n, \\xNN)
-  --send-delay-ms <ms>               Delay before scripted input (default: 500)
+  --send-delay-ms <ms>               Delay before scripted input (default: {DEFAULT_SEND_DELAY_MS})
   --non-interactive                  Disable interactive raw console
   --verbose                          Print boot summary diagnostics
 
@@ -178,41 +180,47 @@ fn parse_u64(raw: &str, flag: &str) -> Result<u64, AppError> {
         .map_err(|e| AppError::Cli(format!("invalid {flag}: {e}")))
 }
 
+impl Default for BootArgs {
+    fn default() -> Self {
+        BootArgs {
+            kernel_path: None,
+            firmware_code_path: None,
+            firmware_vars_path: None,
+            initrd_path: None,
+            bootconfig_path: None,
+            bootconfig_params: Vec::new(),
+            cmdline: DEFAULT_CMDLINE.to_owned(),
+            vcpu_count: 1,
+            memory_mib: DEFAULT_BOOT_MIB,
+            disks: Vec::new(),
+            nvme: None,
+            ci_user_data_path: None,
+            ci_meta_data_path: None,
+            ci_net_cfg_path: None,
+            enable_net: false,
+            guest_mac: DEFAULT_GUEST_MAC,
+            port_forwards: Vec::new(),
+            enable_rng: true,
+            display: None,
+            gpu_backend: GpuBackendKind::default(),
+            native: Default::default(),
+            window_title: "FyRun".to_owned(),
+            screenshot_out: None,
+            control: None,
+            serial_log: None,
+            quiet_serial: false,
+            timeout_secs: None,
+            expect: None,
+            send_delay_ms: DEFAULT_SEND_DELAY_MS,
+            pending_sends: Vec::new(),
+            non_interactive: false,
+            verbose: false,
+        }
+    }
+}
+
 pub(crate) fn parse_boot_args(args: &[String]) -> Result<Option<BootArgs>, AppError> {
-    let mut b = BootArgs {
-        kernel_path: None,
-        firmware_code_path: None,
-        firmware_vars_path: None,
-        initrd_path: None,
-        bootconfig_path: None,
-        bootconfig_params: Vec::new(),
-        cmdline: DEFAULT_CMDLINE.to_owned(),
-        vcpu_count: 1,
-        memory_mib: 1024,
-        disks: Vec::new(),
-        nvme: None,
-        ci_user_data_path: None,
-        ci_meta_data_path: None,
-        ci_net_cfg_path: None,
-        enable_net: false,
-        guest_mac: DEFAULT_GUEST_MAC,
-        port_forwards: Vec::new(),
-        enable_rng: true,
-        display: None,
-        gpu_backend: GpuBackendKind::default(),
-        native: Default::default(),
-        window_title: "FyRun".to_owned(),
-        screenshot_out: None,
-        control: None,
-        serial_log: None,
-        quiet_serial: false,
-        timeout_secs: None,
-        expect: None,
-        send_delay_ms: 500,
-        pending_sends: Vec::new(),
-        non_interactive: false,
-        verbose: false,
-    };
+    let mut b = BootArgs::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -380,22 +388,8 @@ fn validate_boot_args(b: &BootArgs) -> Result<(), AppError> {
     Ok(())
 }
 
-pub(crate) fn parse_display(raw: &str) -> Result<(u32, u32), String> {
-    let (w_s, h_s) = raw
-        .split_once('x')
-        .or_else(|| raw.split_once('X'))
-        .ok_or_else(|| format!("invalid --display {raw:?}: expected <W>x<H>"))?;
-    let w: u32 = w_s
-        .parse()
-        .map_err(|e| format!("invalid --display width {w_s:?}: {e}"))?;
-    let h: u32 = h_s
-        .parse()
-        .map_err(|e| format!("invalid --display height {h_s:?}: {e}"))?;
-    if !(320..=4096).contains(&w) || !(240..=4096).contains(&h) {
-        return Err(format!("invalid --display {w}x{h}: out of range"));
-    }
-    Ok((w, h))
-}
+mod values;
+pub(crate) use values::{parse_display, unescape_input};
 
 pub(crate) fn parse_cpus(raw: &str) -> Result<u8, String> {
     let n: u8 = raw
@@ -405,41 +399,6 @@ pub(crate) fn parse_cpus(raw: &str) -> Result<u8, String> {
         return Err(format!("invalid --cpus {n}: must be 1..={MAX_CPUS}"));
     }
     Ok(n)
-}
-
-pub(crate) fn unescape_input(raw: &str) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut chars = raw.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-            continue;
-        }
-        match chars.next() {
-            Some('r') => out.push(b'\r'),
-            Some('n') => out.push(b'\n'),
-            Some('t') => out.push(b'\t'),
-            Some('\\') | None => out.push(b'\\'),
-            Some('e') => out.push(0x1B),
-            Some('x') => {
-                let h1 = chars.next().ok_or("incomplete \\x escape")?;
-                let h2 = chars.next().ok_or("incomplete \\x escape")?;
-                let hex = format!("{h1}{h2}");
-                if !h1.is_ascii_hexdigit() || !h2.is_ascii_hexdigit() {
-                    return Err(format!("invalid hex escape \\x{hex}"));
-                }
-                out.push(
-                    u8::from_str_radix(&hex, 16)
-                        .map_err(|_| format!("invalid hex escape \\x{hex}"))?,
-                );
-            }
-            Some(other) => {
-                out.push(b'\\');
-                out.extend_from_slice(other.encode_utf8(&mut [0; 4]).as_bytes());
-            }
-        }
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

@@ -292,7 +292,7 @@ fn report(name: &str, jit: &Tier1JitEngine<LeaseBus>, retired: u64) {
 }
 
 #[test]
-fn wave_c_baselines() {
+fn exit_profile_counts_slow_paths_and_unsupported_instructions() {
     const N: u64 = 1024;
     let mut cpu = state();
     cpu.x[5] = N;

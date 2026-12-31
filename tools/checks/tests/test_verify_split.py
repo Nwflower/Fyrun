@@ -120,7 +120,8 @@ class VerifySplitTests(TempRepoTestCase):
                 self.assertEqual(self.cli_verify(*args), 0)
                 self.assertEqual([c for c in self.calls if c[1] == "test"], [TEST])
                 expected = ["static", "unittest tools/checks/tests", "unittest tools/bench/tests",
-                            "unittest tools/release/tests", "cargo fmt", "cargo clippy", "cargo test"]
+                            "unittest tools/bench/suite", "unittest tools/release/tests",
+                            "cargo fmt", "cargo clippy", "cargo test"]
                 if os.name == "nt":
                     expected.append("cargo clippy (linux cross-check)")
                 self.assertEqual([r["step"] for r in self.steps], expected)
@@ -131,12 +132,14 @@ class VerifySplitTests(TempRepoTestCase):
         log = self.root / ".debug/timing/verify.jsonl"
         self.assertEqual(self.cli_verify("--test-mode", "split", "--timing-log", str(log)), 0)
         self.assertEqual([json.loads(s) for s in log.read_text(encoding="utf-8").splitlines()], self.rows)
-        self.assertEqual(self.calls[5:9], [COMPILE, ["z"], ["a"], DOC])
+        compile_index = len(verify.PYTHON_SUITES) + 2  # fmt and clippy precede compilation
+        self.assertEqual(self.calls[compile_index:compile_index + 4], [COMPILE, ["z"], ["a"], DOC])
         self.assertNotIn(TEST, self.calls)
         self.assertIn("compiler diagnostics", self.err)
         self.assertEqual(self.out.count(LIBTEST), 3)
-        self.assertEqual([r["step"] for r in self.steps[6:9]], ["test-compile", "test-run", "test-doc"])
-        compile_row, run_row, doc_row = self.steps[6:9]
+        test_steps = self.steps[compile_index + 1:compile_index + 4]  # static is also timed
+        self.assertEqual([r["step"] for r in test_steps], ["test-compile", "test-run", "test-doc"])
+        compile_row, run_row, doc_row = test_steps
         self.assertEqual(compile_row["binary_count"], 2)
         first, second = compile_row["manifest"]
         self.assertEqual(first, dict(package_id="path+file:///crates/pkg#0.1.0", package_name="pkg",
@@ -148,7 +151,7 @@ class VerifySplitTests(TempRepoTestCase):
         self.assertEqual(counts(run_row), (13, 0, 5))
         self.assertEqual([(r["index"], r["total"], r["target_name"], r["executable"], r["timed_out"])
                           for r in self.results], [(1, 2, "z", "z", False), (2, 2, "lib", "a", False)])
-        calls = self.tree.call_args_list[6:8]
+        calls = self.tree.call_args_list[compile_index + 1:compile_index + 3]
         for call, directory, package in zip(calls, [self.crate, self.root], ["pkg", "my-pkg"]):
             _, cwd, env = call.args
             self.assertEqual(cwd, str(directory))

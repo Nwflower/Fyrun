@@ -93,6 +93,19 @@ class Governance(TempRepoTestCase):
         self.write("src/main.rs", "#[cfg(test)]\nmod tests { fn test() { value.unwrap(); } }\n")
         self.assertFalse(list(check_errors.check(ws)))
 
+    def test_runtime_paths_are_independent_of_the_build_tree(self):
+        runtime = "crates/fyrun-core/src/restore.rs"
+        path = 'const ROOT: &str = env!("CARGO_MANIFEST_DIR");'
+        self.write(runtime, f"// {path}\n#[cfg(test)]\nmod tests {{ {path} }}\n")
+        self.write("crates/fyrun-testkit/src/files.rs", path)
+        self.write("crates/fyrun-core/build.rs", path)
+        self.assertFalse(list(check_errors.check(Workspace(self.root))))
+        for macro in ("env!", "option_env!"):
+            self.write(runtime, path.replace("env!", macro))
+            issues = list(check_errors.check(Workspace(self.root)))
+            self.assertEqual(len(issues), 1)
+            self.assertIn(f"{runtime}:1: runtime paths", issues[0])
+
     def test_cli_architecture_isolation(self):
         cli = "crates/fyrun/src"
         with patch.object(check_dependencies, "run_cmd", return_value=(0, "{}", "")):
@@ -393,6 +406,7 @@ class Governance(TempRepoTestCase):
         self.assertEqual(verify.PYTHON_SUITES, (
             ("tools/checks/tests", "test_*.py"),
             ("tools/bench/tests", "test_*.py"),
+            ("tools/bench/suite", "test_protocol.py"),
             ("tools/release/tests", "test_*.py"),
         ))
         with patch.object(run_static_gates, "main", return_value=0), redirect_stdout(io.StringIO()):

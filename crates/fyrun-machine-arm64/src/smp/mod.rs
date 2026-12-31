@@ -14,7 +14,7 @@ mod whp;
 
 pub use crate::coherence::{CoherenceEvent, TlbiBroadcast, TlbiEvents};
 pub use crate::stats::JitStats;
-pub use runner::Arm64SmpRunner;
+pub use runner::{Arm64SmpRunner, DEFAULT_SLICE_BUDGET};
 pub use telemetry::{LiveTelemetry, VcpuSample};
 pub use vcpu_exec::{SmpEngineKind, SmpRunOutcome, VcpuExit, WhpStats};
 pub use wake::VcpuWake;

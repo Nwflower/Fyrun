@@ -22,3 +22,6 @@ fyrun-hypervisor-whp.workspace = true
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 fyrun-hypervisor-kvm.workspace = true
+
+[dev-dependencies]
+fyrun-testkit.workspace = true

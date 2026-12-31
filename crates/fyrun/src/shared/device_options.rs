@@ -233,3 +233,13 @@ pub fn disk(value: &str) -> Result<Disk<'_>, String> {
         ro,
     })
 }
+
+pub fn validate_disks(nvme: Option<&Disk<'_>>, blk: Option<&Disk<'_>>) -> Result<(), String> {
+    if let (Some(nvme), Some(blk)) = (nvme, blk)
+        && !(nvme.ro && blk.ro)
+        && nvme.path == blk.path
+    {
+        return Err("a writable image cannot occupy both disk slots".into());
+    }
+    Ok(())
+}

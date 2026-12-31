@@ -80,6 +80,13 @@ class TierTests(TempRepoTestCase):
                      "crates/removed/src/lib.rs"):
             self.assertEqual(verify.l1_targets(self.root, {path}), ["--workspace"])
 
+    def test_native_gpu_contract_selects_both_machine_suites(self):
+        self.write("crates/fyrun-testkit/Cargo.toml", '[package]\nname="fyrun-testkit"\n')
+        targets = verify.l1_targets(self.root, {"crates/fyrun-testkit/src/native_gpu.rs"})
+        self.assertEqual(targets, [
+            "-p", "fyrun-machine-arm64", "-p", "fyrun-machine-x86", "-p", "fyrun-testkit",
+        ])
+
     def test_fixture_changes_select_all_arm_consumers_in_l1_and_feedback(self):
         names = ["fyrun-arm64", "fyrun-jit", "fyrun-machine-arm64", "fyrun-testkit"]
         members = [f"crates/{name}" for name in names]

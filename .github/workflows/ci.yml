@@ -28,6 +28,7 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: python -B -m unittest discover -s tools/checks/tests -p "test_*.py" -v
       - run: python -B -m unittest discover -s tools/bench/tests -p "test_*.py" -v
+      - run: python -B -m unittest discover -s tools/bench/suite -p "test_protocol.py" -v
       - run: python -B -m unittest discover -s tools/release/tests -p "test_*.py" -v
 
   build-and-test:

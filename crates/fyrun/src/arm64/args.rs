@@ -2,6 +2,7 @@
 pub(super) use super::placement::{
     Placement, install_blobs, install_xnu, is_macho, plan_placement,
 };
+mod pending;
 use super::vmapple::{BootOptions, parse_addr};
 use crate::shared::cli_args::{AppError, EXIT_OK};
 use fyrun_control::protocol::ControlEndpointSpec;
@@ -9,6 +10,7 @@ use fyrun_devices::virtio::GpuDisplayConfig;
 use fyrun_machine_arm64::platform::{Arm64MachineProfile, RAM_BASE, vmapple_misc::FW_SIZE};
 use fyrun_machine_arm64::{PauthPolicy, SmpEngineKind};
 use fyrun_types::{MemoryLayout, TuningProfile};
+use pending::Pending;
 use std::{collections::HashSet, path::Path, process::ExitCode, time::Duration};
 
 pub const DEFAULT_MEMORY_MIB: u64 = 256;
@@ -16,7 +18,11 @@ pub const MIN_MEMORY_MIB: u64 = 16;
 pub const DEFAULT_STEP_BUDGET: u64 = 100_000_000;
 pub const MAX_TIMEOUT_SECS: u64 = 86_400 * 365;
 
-const USAGE: &str = r"Usage: fyrun arm64 [options]  (also: fyrun run --arch arm64 [options])
+use fyrun_machine_arm64::smp::DEFAULT_SLICE_BUDGET;
+
+fn usage() -> String {
+    format!(
+        r"Usage: fyrun arm64 [options]  (also: fyrun run --arch arm64 [options])
   --image <path>         ARM64 Linux Image or flat binary (alias: --kernel, mutually exclusive)
   --machine-profile <linux-virt|vmapple>  Default linux-virt, vmapple for XNU boot video
   --firmware <path>      vmapple firmware boot instead of --image (1 byte to 1 MiB)
@@ -34,7 +40,7 @@ const USAGE: &str = r"Usage: fyrun arm64 [options]  (also: fyrun run --arch arm6
   --cmdline <str>        FDT bootargs or XNU command line (up to 607 bytes for XNU)
   --dtb-out <path>       Write generated FDT (.dtb) to a new file atomically
   --cpus <1..=64>        vCPU count (default 1)
-  --memory-mib <MiB>     Guest RAM in MiB, >= 16 (default 256)
+  --memory-mib <MiB>     Guest RAM in MiB, >= {MIN_MEMORY_MIB} (default {DEFAULT_MEMORY_MIB})
   --engine <jit|interp|whp>  Default jit on x86_64 Windows/Linux, interp elsewhere
                          whp is experimental and requires Windows x64, linux-virt, one vCPU
   --pauth <full|impdef|null>  Pointer authentication policy (default full, QARMA5)
@@ -53,9 +59,9 @@ const USAGE: &str = r"Usage: fyrun arm64 [options]  (also: fyrun run --arch arm6
   --display-height <px>  VirtIO-GPU height (1..=4096, default 480)
   --trace-pc <HEX,...>   Watch up to 32 aligned PCs (repeatable, default ring 16)
   --trace-el0-svc <N>    Report last N EL0 boundary events (1..=4096, off by default)
-  --slice-budget <steps> Maximum steps per SMP slice (default 262144)
-  --realtime             Host-clock WFI (automatic with --control)
-  --budget <steps>       Per-vCPU step budget (default 100000000, unbounded with timeout/control)
+  --slice-budget <steps> Maximum steps per SMP slice (default {DEFAULT_SLICE_BUDGET})
+  --realtime             Host-clock WFI (automatic with --control or --vsock-socket)
+  --budget <steps>       Per-vCPU step budget (default {DEFAULT_STEP_BUDGET}, unbounded with timeout/control)
   --nvme <path>[,ro]     RAW or QCOW2 NVMe disk (default writable)
   --virtio-blk <path>[,ro]  RAW or QCOW2 VirtIO-Blk disk (default writable)
   --load-state <path>    Restore ARM64 snapshot (RAM + SMP VMState) before running
@@ -66,14 +72,16 @@ const USAGE: &str = r"Usage: fyrun arm64 [options]  (also: fyrun run --arch arm6
   --quiet-serial         Suppress PL011 TX output on stdout
   --expect <text>        Stop cleanly once PL011 TX contains <text>; fail if absent
   --timeout-secs <secs>  Hard wall-clock deadline in positive seconds
-  --help, -h             Show this help";
+  --help, -h             Show this help"
+    )
+}
 
 use super::channels;
 pub use crate::shared::device_options::Disk as DiskArg;
 
 pub struct Arm64Args<'a> {
     pub boot: BootOptions<'a>,
-    pub wave: crate::shared::device_options::Options<'a>,
+    pub devices: crate::shared::device_options::Options<'a>,
     pub board: Arm64MachineProfile,
     pub firmware: Option<Vec<u8>>,
     pub xnu: bool,
@@ -158,43 +166,31 @@ fn parse_positive_u64(flag: &str, raw: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("invalid {flag}: {raw} (expected a positive integer)"))
 }
 
-fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
-    let mut image: Option<&Path> = None;
-    let mut load_addr: Option<u64> = None;
-    let mut entry_pc: Option<u64> = None;
-    let mut initrd: Option<&Path> = None;
-    let mut cmdline: Option<&str> = None;
-    let mut dtb_out: Option<&Path> = None;
-    let mut cpus: u16 = 1;
-    let mut memory_mib: u64 = DEFAULT_MEMORY_MIB;
-    let mut engine = default_engine();
-    let mut pauth = PauthPolicy::FullQarma5;
-    let mut budget: Option<u64> = None;
-    let mut control = None;
-    let mut profile_path = None;
-    let mut display = None;
-    let mut slice_budget = 262_144;
-    let mut net_nat = false;
-    let mut vsock_cid = None;
-    let mut vsock_socket = None;
-    let mut plugin_path = None;
-    let mut wave = crate::shared::device_options::Options::default();
-    let mut boot = BootOptions::default();
-    let mut board = Arm64MachineProfile::LinuxVirt;
-    let mut firmware = None;
-    let mut xnu = false;
-    let mut realtime = false;
-    let mut nvme: Option<DiskArg<'_>> = None;
-    let mut virtio_blk: Option<DiskArg<'_>> = None;
-    let mut load_state: Option<&Path> = None;
-    let mut save_state: Option<&Path> = None;
-    let mut serial_log: Option<&Path> = None;
-    let mut emit_jit_stats = cfg!(feature = "jit-stats");
-    let mut telemetry_log = None;
-    let mut quiet_serial = false;
-    let mut expect: Option<&str> = None;
-    let mut timeout: Option<Duration> = None;
+fn parse_control(raw: &str) -> Result<ControlEndpointSpec, String> {
+    let spec = ControlEndpointSpec::parse(raw).map_err(|e| e.to_string())?;
+    match &spec {
+        ControlEndpointSpec::NamedPipe(path)
+            if !cfg!(windows)
+                || path.contains('/')
+                || path.encode_utf16().count() > 256
+                || matches!(path.rsplit('\\').next(), Some("." | "..")) =>
+        {
+            Err("expected local Windows --control pipe".into())
+        }
+        ControlEndpointSpec::UnixSocket(path)
+            if !cfg!(target_os = "linux")
+                || path.len() >= 108
+                || path.ends_with('/')
+                || Path::new(path).file_name().is_none() =>
+        {
+            Err("expected local Linux --control socket".into())
+        }
+        _ => Ok(spec),
+    }
+}
 
+fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
+    let mut options = Pending::default();
     let mut seen = HashSet::new();
     let repeatable = ["--load-blob", "--xnu-trustcache", "--trace-pc"];
     let mut it = args.iter().map(String::as_str);
@@ -202,7 +198,7 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         if matches!(flag, "--help" | "-h") {
             return Ok(None);
         }
-        if boot.rx.parse(flag, &mut it)? {
+        if options.boot.rx.parse(flag, &mut it)? {
             continue;
         }
         if !repeatable.contains(&flag) && !seen.insert(flag) {
@@ -215,23 +211,23 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         };
         match flag {
             "--image" | "--kernel" => {
-                if image.replace(Path::new(value()?)).is_some() {
+                if options.image.replace(Path::new(value()?)).is_some() {
                     return Err("--image and --kernel are mutually exclusive".into());
                 }
             }
-            "--load-addr" => load_addr = Some(parse_addr(flag, value()?)?),
-            "--entry" => entry_pc = Some(parse_addr(flag, value()?)?),
-            "--initrd" => initrd = Some(Path::new(value()?)),
+            "--load-addr" => options.load_addr = Some(parse_addr(flag, value()?)?),
+            "--entry" => options.entry_pc = Some(parse_addr(flag, value()?)?),
+            "--initrd" => options.initrd = Some(Path::new(value()?)),
             "--cmdline" => {
                 let raw = value()?;
                 if raw.contains('\0') {
                     return Err("--cmdline must not contain NUL bytes".into());
                 }
-                cmdline = Some(raw);
+                options.cmdline = Some(raw);
             }
-            "--dtb-out" => dtb_out = Some(Path::new(value()?)),
+            "--dtb-out" => options.dtb_out = Some(Path::new(value()?)),
             "--cpus" => {
-                cpus = value()?
+                options.cpus = value()?
                     .parse::<u16>()
                     .ok()
                     .filter(|n| (1..=64).contains(n))
@@ -242,57 +238,26 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
                 if mib < MIN_MEMORY_MIB {
                     return Err(format!("--memory-mib must be >= {MIN_MEMORY_MIB}"));
                 }
-                memory_mib = mib;
+                options.memory_mib = mib;
             }
-            "--engine" => engine = parse_engine(value()?)?,
-            "--pauth" => pauth = parse_pauth(value()?)?,
+            "--engine" => options.engine = parse_engine(value()?)?,
+            "--pauth" => options.pauth = parse_pauth(value()?)?,
             "--control" => {
-                let spec = ControlEndpointSpec::parse(value()?).map_err(|e| e.to_string())?;
-                match &spec {
-                    ControlEndpointSpec::NamedPipe(path)
-                        if !cfg!(windows)
-                            || path.contains('/')
-                            || path.encode_utf16().count() > 256
-                            || matches!(path.rsplit('\\').next(), Some("." | "..")) =>
-                    {
-                        return Err("expected local Windows --control pipe".into());
-                    }
-                    ControlEndpointSpec::UnixSocket(path)
-                        if !cfg!(target_os = "linux")
-                            || path.len() >= 108
-                            || path.ends_with('/')
-                            || Path::new(path).file_name().is_none() =>
-                    {
-                        return Err("expected local Linux --control socket".into());
-                    }
-                    _ => control = Some(spec),
-                }
+                options.control = Some(parse_control(value()?)?);
             }
-            "--profile" => profile_path = Some(value()?),
-            "--boot-fb-ppm" => boot.ppm = Some(Path::new(value()?)),
-            "--window" => boot.window.enabled = true,
-            "--native-fullscreen" => boot.window.fullscreen = true,
-            "--exit-hotkey" => boot.window.set_hotkey(value()?)?,
-            "--display" => boot.display = Some(crate::shared::cli_args::parse_display(value()?)?),
+            "--profile" => options.profile_path = Some(value()?),
+            "--boot-fb-ppm" => options.boot.ppm = Some(Path::new(value()?)),
+            "--window" => options.boot.window.enabled = true,
+            "--native-fullscreen" => options.boot.window.fullscreen = true,
+            "--exit-hotkey" => options.boot.window.set_hotkey(value()?)?,
+            "--display" => {
+                options.boot.display = Some(crate::shared::cli_args::parse_display(value()?)?)
+            }
             "--display-width" | "--display-height" => {
-                let n = value()?
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|n| (1..=4096).contains(n))
-                    .ok_or_else(|| format!("{flag} must be in 1..=4096"))?;
-                let mode = display.get_or_insert(GpuDisplayConfig {
-                    width: 640,
-                    height: 480,
-                    scanouts: 1,
-                });
-                if flag == "--display-width" {
-                    mode.width = n;
-                } else {
-                    mode.height = n;
-                }
+                options.set_dimension(flag, value()?)?;
             }
             "--vsock-cid" => {
-                vsock_cid = Some(
+                options.vsock_cid = Some(
                     value()?
                         .parse::<u64>()
                         .ok()
@@ -301,215 +266,106 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
                 );
             }
             "--vsock-socket" => {
-                vsock_socket =
+                options.vsock_socket =
                     Some(channels::address(value()?).map_err(|e| format!("{flag}: {e}"))?)
             }
-            "--plugin-spec" => plugin_path = Some(value()?),
+            "--plugin-spec" => options.plugin_path = Some(value()?),
             "--machine-profile" => {
-                board = match value()? {
+                options.board = match value()? {
                     "linux-virt" => Arm64MachineProfile::LinuxVirt,
                     "vmapple" => Arm64MachineProfile::Vmapple,
                     _ => return Err("--machine-profile expects linux-virt or vmapple".into()),
                 }
             }
-            "--firmware" => firmware = Some(Path::new(value()?)),
-            "--vmapple-aux" => boot.aux = Some(crate::shared::device_options::disk(value()?)?),
-            "--ecid" => boot.set_ecid(value()?)?,
-            "--serial" => boot.serial = Some(value()?),
-            "--load-blob" => boot.add_blob(value()?)?,
+            "--firmware" => options.firmware = Some(Path::new(value()?)),
+            "--vmapple-aux" => {
+                options.boot.aux = Some(crate::shared::device_options::disk(value()?)?)
+            }
+            "--ecid" => options.boot.set_ecid(value()?)?,
+            "--serial" => options.boot.serial = Some(value()?),
+            "--load-blob" => options.boot.add_blob(value()?)?,
             "--net-mac" => {
-                wave.net_mac = Some(
+                options.devices.net_mac = Some(
                     fyrun_host::net::parse_mac(value()?)
                         .map_err(|e| e.replace("--mac", "--net-mac"))?,
                 )
             }
-            "--xnu-boot" => xnu = true,
-            "--xnu-ramdisk" => boot.ramdisk = Some(Path::new(value()?)),
-            "--xnu-trustcache" => boot.trustcaches.push(Path::new(value()?)),
-            "--net-nat" => net_nat = true,
-            "--realtime" => realtime = true,
-            "--trace-pc" => boot.add_watch_pcs(value()?)?,
-            "--trace-el0-svc" => boot.set_trace_capacity(value()?)?,
-            "--slice-budget" => slice_budget = parse_positive_u64(flag, value()?)?,
-            "--budget" => budget = Some(parse_positive_u64(flag, value()?)?),
-            "--nvme" => nvme = Some(crate::shared::device_options::disk(value()?)?),
-            "--virtio-blk" => virtio_blk = Some(crate::shared::device_options::disk(value()?)?),
-            "--load-state" => load_state = Some(Path::new(value()?)),
-            "--save-state-on-exit" => save_state = Some(Path::new(value()?)),
-            "--serial-log" => serial_log = Some(Path::new(value()?)),
-            "--emit-jit-stats" => emit_jit_stats = true,
-            "--telemetry-log" => telemetry_log = Some(Path::new(value()?)),
-            "--quiet-serial" => quiet_serial = true,
-            "--expect" => expect = Some(value()?),
+            "--xnu-boot" => options.xnu = true,
+            "--xnu-ramdisk" => options.boot.ramdisk = Some(Path::new(value()?)),
+            "--xnu-trustcache" => options.boot.trustcaches.push(Path::new(value()?)),
+            "--net-nat" => options.net_nat = true,
+            "--realtime" => options.realtime = true,
+            "--trace-pc" => options.boot.add_watch_pcs(value()?)?,
+            "--trace-el0-svc" => options.boot.set_trace_capacity(value()?)?,
+            "--slice-budget" => options.slice_budget = parse_positive_u64(flag, value()?)?,
+            "--budget" => options.budget = Some(parse_positive_u64(flag, value()?)?),
+            "--nvme" => options.nvme = Some(crate::shared::device_options::disk(value()?)?),
+            "--virtio-blk" => {
+                options.virtio_blk = Some(crate::shared::device_options::disk(value()?)?)
+            }
+            "--load-state" => options.load_state = Some(Path::new(value()?)),
+            "--save-state-on-exit" => options.save_state = Some(Path::new(value()?)),
+            "--serial-log" => options.serial_log = Some(Path::new(value()?)),
+            "--emit-jit-stats" => options.emit_jit_stats = true,
+            "--telemetry-log" => options.telemetry_log = Some(Path::new(value()?)),
+            "--quiet-serial" => options.quiet_serial = true,
+            "--expect" => options.expect = Some(value()?),
             "--timeout-secs" => {
                 let secs = parse_positive_u64(flag, value()?)?;
                 if secs > MAX_TIMEOUT_SECS {
                     return Err(format!("--timeout-secs must be in 1..={MAX_TIMEOUT_SECS}"));
                 }
-                timeout = Some(Duration::from_secs(secs));
+                options.timeout = Some(Duration::from_secs(secs));
             }
-            _ if wave.parse(flag, value)? => {}
+            _ if options.devices.parse(flag, value)? => {}
             other => return Err(format!("unknown arm64 option: {other}")),
         }
     }
 
-    if xnu && boot.needs_video(wave.gpu.is_some()) && !seen.contains("--machine-profile") {
-        board = Arm64MachineProfile::Vmapple;
-    }
-    boot.validate(board, wave.gpu.is_some(), xnu, initrd.is_some())?;
-    if board == Arm64MachineProfile::Vmapple {
-        if cpus > 32 || memory_mib > ((1 << 40) - RAM_BASE) >> 20 {
-            return Err("vmapple supports at most 32 CPUs and RAM ending at 1 TiB".into());
-        }
-        if initrd.is_some() || dtb_out.is_some() || (!xnu && cmdline.is_some()) {
-            return Err(
-                "vmapple has no Linux FDT: omit --dtb-out, --initrd and non-XNU --cmdline".into(),
-            );
-        }
-    }
-    if firmware.is_some()
-        && (board != Arm64MachineProfile::Vmapple
-            || image.is_some()
-            || xnu
-            || load_addr.is_some()
-            || entry_pc.is_some())
-    {
-        return Err("--firmware requires --machine-profile vmapple without --image, --kernel, --xnu-boot, --load-addr or --entry".into());
-    }
-    if image.is_none() && firmware.is_none() {
-        return Err("either --image or --kernel is required (or vmapple --firmware)".into());
-    }
-    let firmware = firmware
-        .map(|p| crate::shared::device_options::binary(p, "--firmware", FW_SIZE))
-        .transpose()?;
-    if xnu {
-        if initrd.is_some() || dtb_out.is_some() {
-            return Err("--xnu-boot conflicts with --initrd and --dtb-out".into());
-        }
-        if cmdline.is_some_and(|s| s.len() >= 608) || load_addr.is_some_and(|n| n % 16384 != 0) {
-            return Err(
-                "--xnu-boot needs a 16 KiB aligned load address and at most 607 command-line bytes"
-                    .into(),
-            );
-        }
-    }
-    if net_nat && wave.network.is_some() {
-        return Err("--net-nat conflicts with --net-mode".into());
-    }
-    if net_nat {
-        wave.network = Some(Default::default());
-    }
-    if let (Some(net), Some(mac)) = (&mut wave.network, wave.net_mac) {
-        net.guest_mac = mac;
-        net.validate().map_err(|e| format!("--net-mac: {e}"))?;
-    }
-    let control_addr = match &control {
-        Some(ControlEndpointSpec::NamedPipe(s)) => {
-            Some(fyrun_host::IpcAddress::NamedPipe(s.clone()))
-        }
-        Some(ControlEndpointSpec::UnixSocket(s)) => {
-            Some(fyrun_host::IpcAddress::UnixSocket(s.into()))
-        }
-        _ => None,
-    };
-    wave.validate(&[vsock_socket.as_ref(), control_addr.as_ref()])?;
-    let plugin = plugin_path
-        .map(channels::PluginSpec::parse)
-        .transpose()
-        .map_err(|e| format!("--plugin-spec: {e}"))?;
-    if let Some(spec) = &plugin {
-        wave.validate(&[Some(&spec.endpoint)])?;
-    }
-    let ram_size = memory_mib
-        .checked_mul(MemoryLayout::MIB)
-        .filter(|n| *n <= isize::MAX as u64)
-        .ok_or("--memory-mib exceeds address space")?;
-    let ram_end = RAM_BASE
-        .checked_add(ram_size)
-        .ok_or("--memory-mib overflows physical address space")?;
-    if vsock_socket.is_some() {
-        vsock_cid.get_or_insert(3);
-    }
-    for (flag, addr) in [("--load-addr", load_addr), ("--entry", entry_pc)] {
-        let Some(addr) = addr else { continue };
-        if addr & 3 != 0 || addr < RAM_BASE || addr >= ram_end {
-            return Err(format!(
-                "{flag} {addr:#x} must be 4-byte aligned inside RAM ({RAM_BASE:#x}..{ram_end:#x})"
-            ));
-        }
-    }
-    super::vmapple::check_distinct_outputs(&[
-        ("--boot-fb-ppm", boot.ppm),
-        ("--serial-log", serial_log),
-        ("--telemetry-log", telemetry_log),
-        ("--save-state-on-exit", save_state),
-        ("--dtb-out", dtb_out),
-    ])?;
-    if load_state.is_some() && dtb_out.is_some() {
-        return Err("--dtb-out cannot be combined with --load-state".into());
-    }
-    if let (Some(nvme_disk), Some(blk_disk)) = (&nvme, &virtio_blk)
-        && !(nvme_disk.ro && blk_disk.ro)
-        && nvme_disk.path == blk_disk.path
-    {
-        return Err("a writable image cannot occupy both disk slots".into());
-    }
-    let budget = budget.unwrap_or(if timeout.is_some() || control.is_some() {
-        u64::MAX
-    } else {
-        DEFAULT_STEP_BUDGET
-    });
-
-    let profile = profile_path
-        .map(crate::shared::device_options::profile)
-        .transpose()?;
-    Ok(Some(Arm64Args {
-        boot,
-        board,
-        firmware,
-        image,
-        load_addr,
-        entry_pc,
-        initrd,
-        cmdline,
-        dtb_out,
-        cpus,
-        ram_size,
-        engine,
-        engine_explicit: seen.contains("--engine"),
-        pauth,
-        budget,
-        realtime: realtime || control.is_some() || vsock_socket.is_some(),
-        vsock_cid,
-        vsock_socket,
-        plugin,
-        slice_budget,
-        control,
-        profile,
-        display,
-        wave,
-        xnu,
-        nvme,
-        virtio_blk,
-        load_state,
-        save_state,
-        serial_log,
-        quiet_serial,
-        telemetry_log,
-        emit_jit_stats,
-        expect,
-        timeout,
-    }))
+    options.engine_explicit = seen.contains("--engine");
+    options.explicit_board = seen.contains("--machine-profile");
+    options.resolve().map(Some)
 }
 
 pub fn run(args: &[String]) -> Result<ExitCode, AppError> {
     let Some(parsed) = parse(args).map_err(AppError::Cli)? else {
         eprintln!(
-            "{USAGE}\n{}\n{}",
+            "{}\n{}\n{}",
+            usage(),
             super::vmapple::RX_HELP,
             crate::shared::device_options::HELP
         );
         return Ok(ExitCode::from(EXIT_OK));
     };
     super::run::run(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn schedule_defaults_distinguish_vsock_control_and_timeout() {
+        let defaults = (DEFAULT_STEP_BUDGET, DEFAULT_SLICE_BUDGET);
+        assert!(usage().contains(&format!("default {DEFAULT_SLICE_BUDGET}")));
+        for (flags, budgets, realtime) in [
+            ("", defaults, false),
+            ("--vsock-socket local", defaults, true),
+            ("--timeout-secs 3", (u64::MAX, defaults.1), false),
+            ("--control stdio", (u64::MAX, defaults.1), true),
+            ("--control stdio --slice-budget 3 --budget 9", (9, 3), true),
+        ] {
+            let args = format!("--image kernel {flags}")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let a = parse(&args).unwrap().unwrap();
+            assert_eq!((a.budget, a.slice_budget), budgets, "{flags}");
+            assert_eq!(a.realtime, realtime, "{flags}");
+        }
+    }
+    #[test]
+    fn boot_conflicts_precede_firmware_io() {
+        let args = ["--image", "kernel", "--firmware", "missing"].map(String::from);
+        assert!(matches!(parse(&args),Err(e) if e.starts_with("--firmware requires")));
+    }
 }

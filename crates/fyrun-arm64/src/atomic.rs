@@ -195,8 +195,20 @@ impl ExclusiveMonitor {
     pub fn shared(vcpu_count: usize) -> Arc<Self> {
         Arc::new(Self::new(vcpu_count))
     }
+    /// Reattaching the same hub is harmless. Never redirect live waiters.
+    pub fn try_attach_tlbi(&self, tlbi: Arc<TlbiBroadcast>) -> Result<(), VmmError> {
+        if Arc::ptr_eq(self.tlbi_wake.get_or_init(|| tlbi.clone()), &tlbi) {
+            Ok(())
+        } else {
+            Err(VmmError::InvalidConfig(
+                "exclusive monitor already bound to another TLBI hub".into(),
+            ))
+        }
+    }
     pub fn attach_tlbi(&self, tlbi: Arc<TlbiBroadcast>) {
-        let _ = self.tlbi_wake.set(tlbi);
+        if let Err(e) = self.try_attach_tlbi(tlbi) {
+            eprintln!("{e}");
+        }
     }
     pub fn with_tlbi_wake(self, tlbi: Arc<TlbiBroadcast>) -> Self {
         self.attach_tlbi(tlbi);
@@ -494,4 +506,14 @@ pub fn compute_lse(op: AtomicOp, old: u64, operand: u64, bytes: u8) -> (u64, u64
         AtomicOp::LdSet => old_m | op_m,
     };
     (old_m, next)
+}
+
+#[test]
+fn monitor_rejects_rebinding_without_replacing_the_original_hub() -> Result<(), VmmError> {
+    let monitor = ExclusiveMonitor::new(1);
+    let first = TlbiBroadcast::shared();
+    monitor.try_attach_tlbi(first.clone())?;
+    monitor.try_attach_tlbi(first.clone())?;
+    assert!(monitor.try_attach_tlbi(TlbiBroadcast::shared()).is_err());
+    monitor.try_attach_tlbi(first)
 }

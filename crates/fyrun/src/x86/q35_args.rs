@@ -50,7 +50,7 @@ const USAGE: &str = r"Usage: fyrun run [--arch x86_64|arm64] [options]
 
 #[derive(Default)]
 pub struct Args<'a> {
-    pub wave: crate::shared::device_options::Options<'a>,
+    pub devices: crate::shared::device_options::Options<'a>,
     pub code: Option<&'a Path>,
     pub vars: Option<&'a Path>,
     pub kernel: Option<&'a Path>,
@@ -241,14 +241,22 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
             "--quiet-serial" => a.quiet = true,
             "--expect" => a.expect = Some(value()?),
             "--timeout-secs" => a.timeout = Some(Duration::from_secs(number(flag, value()?, 1)?)),
-            _ if a.wave.parse(flag, value)? => {}
+            _ if a.devices.parse(flag, value)? => {}
             _ => return Err(format!("unknown run option: {flag}")),
         }
     }
-    if a.wave.gpu.is_some() && a.gpu.is_some() {
+    validate_display(&a)?;
+    configure_channels(&mut a, forwards, control_addr, plugin_path)?;
+    validate_boot(&a)?;
+    a.mmio64 = Some(mmio_window(&a, size)?);
+    Ok(a)
+}
+
+fn validate_display(a: &Args<'_>) -> Result<(), String> {
+    if a.devices.gpu.is_some() && a.gpu.is_some() {
         return Err("--reims-gpu-lib conflicts with --gpu-dylib".into());
     }
-    if a.rom.is_some() && a.gpu.or(a.wave.gpu).is_none() {
+    if a.rom.is_some() && a.gpu.or(a.devices.gpu).is_none() {
         return Err("--gpu-rom requires --gpu-dylib or --reims-gpu-lib".into());
     }
     if let Some(path) = a.screenshot {
@@ -258,24 +266,33 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
         fyrun_host::output::validate_new_target("screenshot", path)
             .map_err(|e| format!("--screenshot-out: {e}"))?;
     }
+    Ok(())
+}
+
+fn configure_channels(
+    a: &mut Args<'_>,
+    forwards: Vec<PortForwardSpec>,
+    control_addr: Option<IpcAddress>,
+    plugin_path: Option<&Path>,
+) -> Result<(), String> {
     if !forwards.is_empty() {
-        let network = a.wave.network.get_or_insert_with(Default::default);
+        let network = a.devices.network.get_or_insert_with(Default::default);
         network.port_forwards = forwards;
         network
             .validate()
             .map_err(|e| format!("--port-forward: {e}"))?;
     }
-    if a.wave.network.is_some() && a.net {
+    if a.devices.network.is_some() && a.net {
         return Err("--net-mode conflicts with --virtio-net".into());
     }
-    a.wave
+    a.devices
         .validate(&[a.socket.as_ref(), control_addr.as_ref()])?;
     a.plugin = plugin_path
         .map(plugin::read)
         .transpose()
         .map_err(|e| format!("--plugin-spec: {e}"))?;
     if let Some(spec) = &a.plugin {
-        a.wave.validate(&[Some(&spec.address)])?;
+        a.devices.validate(&[Some(&spec.address)])?;
     }
     if let Some(socket) = &a.socket {
         if a.plugin
@@ -304,6 +321,10 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
         p.validate_vsock()
             .map_err(|e| format!("--plugin-spec: {e}"))?;
     }
+    Ok(())
+}
+
+fn validate_boot(a: &Args<'_>) -> Result<(), String> {
     if a.code.is_some() == a.kernel.is_some() {
         return Err("choose exactly one of --firmware-code or --kernel".into());
     }
@@ -316,12 +337,10 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     if a.serial.is_some() && a.serial == a.save {
         return Err("--serial-log and --save-state-on-exit require distinct paths".into());
     }
-    if let (Some(nvme), Some(blk)) = (&a.nvme, &a.blk)
-        && !(nvme.ro && blk.ro)
-        && nvme.path == blk.path
-    {
-        return Err("a writable image cannot occupy both disk slots".into());
-    }
+    crate::shared::device_options::validate_disks(a.nvme.as_ref(), a.blk.as_ref())
+}
+
+fn mmio_window(a: &Args<'_>, size: Option<u64>) -> Result<Window, String> {
     let layout = MemoryLayout::macos_q35();
     let base = layout
         .high_ram_base
@@ -335,8 +354,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
         .or_else(|| (1u64 << 46).checked_sub(base))
         .filter(|n| *n > 0 && base.checked_add(*n).is_some())
         .ok_or("invalid --mmio64-gib window above guest RAM")?;
-    a.mmio64 = Some(Window { base, size });
-    Ok(a)
+    Ok(Window { base, size })
 }
 
 pub fn run(rest: &[String]) -> Result<ExitCode, AppError> {

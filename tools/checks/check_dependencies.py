@@ -53,6 +53,7 @@ DEV_ALLOWLIST = {
     "fyrun-arm64": {"fyrun-jit", "fyrun-machine-arm64", "fyrun-hypervisor", "fyrun-testkit"},
     "fyrun-jit": {"fyrun-memory", "fyrun-machine-arm64", "fyrun-hypervisor", "fyrun-testkit"},
     "fyrun-machine-arm64": {"fyrun-testkit"},
+    "fyrun-machine-x86": {"fyrun-testkit"},
 }
 FORBIDDEN_PATHS = {
     "fyrun": {"fyrun-testkit"},

@@ -233,7 +233,6 @@ pub fn attach_all_with_backends(
 ) -> Result<AttachedDevices, VmmError> {
     let mem_dyn: Arc<dyn GuestMemory> = mem.clone();
 
-    let gpu_slot = PciSlot::ReimsGraphics as u8;
     let poll_net = backends.net.is_some();
     let poll_audio = backends.audio_out.is_some();
     if let Some(audio) = &backends.audio_out
@@ -243,32 +242,13 @@ pub fn attach_all_with_backends(
             "expected output audio backend".into(),
         ));
     }
-    let gpu = Arc::new(match (backends.native_gpu, backends.gpu_backend_factory) {
-        (Some(_), Some(_)) => {
-            return Err(VmmError::InvalidConfig(
-                "multiple ARM64 GPU backends".into(),
-            ));
-        }
-        (Some(native), None) => {
-            ReimsGpuEndpoint::new_native(gpu_slot, bus.clone(), mem.clone(), pci, config, native)?
-        }
-        (None, Some(factory)) => ReimsGpuEndpoint::with_factory(
-            gpu_slot,
-            bus.clone(),
-            mem.clone(),
-            pci,
-            config,
-            factory,
-        )?,
-        (None, None) => {
-            ReimsGpuEndpoint::new_mock(gpu_slot, bus.clone(), mem.clone(), pci, config)?
-        }
-    });
-    pci.attach(
-        gpu_slot,
-        Box::new(ReimsGpuEndpointProxy {
-            dev: Arc::downgrade(&gpu),
-        }),
+    let gpu = attach_graphics(
+        pci,
+        bus,
+        mem,
+        config,
+        backends.native_gpu,
+        backends.gpu_backend_factory,
     )?;
 
     let nvme_slot = PciSlot::NvmeSystem as u8;
@@ -284,24 +264,13 @@ pub fn attach_all_with_backends(
     )?);
     pci.attach(nvme_slot, Box::new(NvmeEndpoint { dev: nvme.clone() }))?;
 
-    let xhci_slot = PciSlot::Xhci as u8;
-    let xhci = Arc::new(XhciController::new(
-        mem_dyn.clone(),
-        pci.intx_sink(xhci_slot),
-        pci.intx_gsi(xhci_slot, 0),
-    ));
-    pci.attach(xhci_slot, Box::new(XhciEndpoint { dev: xhci.clone() }))?;
-
-    if let Some(audio) = backends.usb_audio {
-        xhci.attach_audio(UsbPorts::AUDIO, audio)?;
-    }
-    if backends.usb_trackpad {
-        xhci.attach_trackpad(UsbPorts::TRACKPAD)?;
-    }
-    let host_port = backends
-        .host_usb
-        .map(|host| HostPort::attach(&xhci, host))
-        .transpose()?;
+    let (xhci, host_port) = attach_usb(
+        pci,
+        &mem_dyn,
+        backends.usb_audio,
+        backends.usb_trackpad,
+        backends.host_usb,
+    )?;
     let virtio_fs = backends
         .virtio_fs
         .map(|fs| peripherals::attach_fs(pci, mem_dyn.clone(), fs))
@@ -326,12 +295,7 @@ pub fn attach_all_with_backends(
         blk_id(),
         profile,
     )?);
-    pci.attach(
-        blk_slot,
-        Box::new(VirtioEndpoint {
-            dev: virtio_blk.clone(),
-        }),
-    )?;
+    attach_virtio(pci, blk_slot, &virtio_blk)?;
 
     let net_slot = PciSlot::VirtioNet as u8;
     let virtio_net = Arc::new(VirtioPci::net(
@@ -343,12 +307,7 @@ pub fn attach_all_with_backends(
             .unwrap_or_else(|| Arc::new(LoopbackNet::default())),
         backends.net_mac.unwrap_or(NET_MAC),
     )?);
-    pci.attach(
-        net_slot,
-        Box::new(VirtioEndpoint {
-            dev: virtio_net.clone(),
-        }),
-    )?;
+    attach_virtio(pci, net_slot, &virtio_net)?;
 
     let gpu_virtio_slot = PciSlot::VirtioGpu as u8;
     let display = backends.virtio_gpu_display.unwrap_or(GpuDisplayConfig {
@@ -362,12 +321,7 @@ pub fn attach_all_with_backends(
         pci.intx_gsi(gpu_virtio_slot, 0),
         display,
     )?);
-    pci.attach(
-        gpu_virtio_slot,
-        Box::new(VirtioEndpoint {
-            dev: virtio_gpu.clone(),
-        }),
-    )?;
+    attach_virtio(pci, gpu_virtio_slot, &virtio_gpu)?;
 
     let sound_slot = PciSlot::VirtioSoundOut as u8;
     let virtio_sound = Arc::new(VirtioPci::sound(
@@ -378,12 +332,7 @@ pub fn attach_all_with_backends(
             .audio_out
             .unwrap_or_else(|| Arc::new(NullAudio::new(AudioDirection::Output))),
     ));
-    pci.attach(
-        sound_slot,
-        Box::new(VirtioEndpoint {
-            dev: virtio_sound.clone(),
-        }),
-    )?;
+    attach_virtio(pci, sound_slot, &virtio_sound)?;
 
     let kbd_slot = PciSlot::VirtioInputKeyboard as u8;
     let virtio_input_keyboard = Arc::new(VirtioPci::input(
@@ -392,12 +341,7 @@ pub fn attach_all_with_backends(
         pci.intx_gsi(kbd_slot, 0),
         VirtioInput::Keyboard,
     ));
-    pci.attach(
-        kbd_slot,
-        Box::new(VirtioEndpoint {
-            dev: virtio_input_keyboard.clone(),
-        }),
-    )?;
+    attach_virtio(pci, kbd_slot, &virtio_input_keyboard)?;
 
     let tablet_slot = PciSlot::VirtioInputTablet as u8;
     let virtio_input_tablet = Arc::new(VirtioPci::input(
@@ -406,12 +350,7 @@ pub fn attach_all_with_backends(
         pci.intx_gsi(tablet_slot, 0),
         VirtioInput::Tablet,
     ));
-    pci.attach(
-        tablet_slot,
-        Box::new(VirtioEndpoint {
-            dev: virtio_input_tablet.clone(),
-        }),
-    )?;
+    attach_virtio(pci, tablet_slot, &virtio_input_tablet)?;
 
     let rng_slot = PciSlot::VirtioRng as u8;
     let virtio_rng = Arc::new(VirtioPci::rng(
@@ -420,12 +359,7 @@ pub fn attach_all_with_backends(
         pci.intx_gsi(rng_slot, 0),
         DeterministicRng::default(),
     ));
-    pci.attach(
-        rng_slot,
-        Box::new(VirtioEndpoint {
-            dev: virtio_rng.clone(),
-        }),
-    )?;
+    attach_virtio(pci, rng_slot, &virtio_rng)?;
 
     let stream_bridge = backends.vsock.as_ref().and_then(|backend| {
         let typed: Arc<dyn std::any::Any + Send + Sync> = backend.clone();
@@ -442,7 +376,7 @@ pub fn attach_all_with_backends(
             pci.intx_gsi(slot, 0),
             backend,
         )?);
-        pci.attach(slot, Box::new(VirtioEndpoint { dev: dev.clone() }))?;
+        attach_virtio(pci, slot, &dev)?;
         Some(dev)
     } else {
         None
@@ -494,4 +428,74 @@ pub fn attach_all_with_backends(
         virtio_rng,
         wlan,
     })
+}
+
+fn attach_virtio(pci: &PciHost, slot: u8, dev: &Arc<VirtioPci>) -> Result<(), VmmError> {
+    pci.attach(slot, Box::new(VirtioEndpoint { dev: dev.clone() }))
+}
+
+fn attach_graphics(
+    pci: &Arc<PciHost>,
+    bus: &Arc<DeviceBus>,
+    mem: &Arc<GuestMemoryManager>,
+    config: &VmapplePlatformConfig,
+    native: Option<super::NativeArm64GpuLibrary>,
+    factory: Option<fyrun_gpu_reims::BackendFactory>,
+) -> Result<Arc<ReimsGpuEndpoint>, VmmError> {
+    let gpu_slot = PciSlot::ReimsGraphics as u8;
+    let gpu = Arc::new(match (native, factory) {
+        (Some(_), Some(_)) => {
+            return Err(VmmError::InvalidConfig(
+                "multiple ARM64 GPU backends".into(),
+            ));
+        }
+        (Some(native), None) => {
+            ReimsGpuEndpoint::new_native(gpu_slot, bus.clone(), mem.clone(), pci, config, native)?
+        }
+        (None, Some(factory)) => ReimsGpuEndpoint::with_factory(
+            gpu_slot,
+            bus.clone(),
+            mem.clone(),
+            pci,
+            config,
+            factory,
+        )?,
+        (None, None) => {
+            ReimsGpuEndpoint::new_mock(gpu_slot, bus.clone(), mem.clone(), pci, config)?
+        }
+    });
+    pci.attach(
+        gpu_slot,
+        Box::new(ReimsGpuEndpointProxy {
+            dev: Arc::downgrade(&gpu),
+        }),
+    )?;
+    Ok(gpu)
+}
+
+fn attach_usb(
+    pci: &Arc<PciHost>,
+    mem_dyn: &Arc<dyn GuestMemory>,
+    usb_audio: Option<fyrun_devices::usb::UsbAudioDevice>,
+    usb_trackpad: bool,
+    host_usb: Option<Box<dyn fyrun_host::usb::HostUsbTransport>>,
+) -> Result<(Arc<XhciController>, Option<HostPort>), VmmError> {
+    let xhci_slot = PciSlot::Xhci as u8;
+    let xhci = Arc::new(XhciController::new(
+        mem_dyn.clone(),
+        pci.intx_sink(xhci_slot),
+        pci.intx_gsi(xhci_slot, 0),
+    ));
+    pci.attach(xhci_slot, Box::new(XhciEndpoint { dev: xhci.clone() }))?;
+
+    if let Some(audio) = usb_audio {
+        xhci.attach_audio(UsbPorts::AUDIO, audio)?;
+    }
+    if usb_trackpad {
+        xhci.attach_trackpad(UsbPorts::TRACKPAD)?;
+    }
+    let host_port = host_usb
+        .map(|host| HostPort::attach(&xhci, host))
+        .transpose()?;
+    Ok((xhci, host_port))
 }

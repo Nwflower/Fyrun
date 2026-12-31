@@ -24,6 +24,8 @@
 | 图形传输和外部渲染 | `gpu-reims`、`gpu-native` | 前者持有客体可见协议和共享池，后者隔离动态库、回调与 FFI |
 | 机器验证、差分测试与共享夹具 | `testkit` | 仅供验证使用，禁止从发布程序通过生产依赖到达 |
 
+两种机型共用设备层的蓝牙 H4、WLAN、AWDL 和无线状态编解码。types 定义跨层消息与 RadioPeer、StationNetwork 契约，host 实现本地总线和宿主网络。机型保留各自的唤醒、中断、端口接线和恢复事务，Q35 可在不接入总线时预检快照。
+
 ## ARM64 的执行与生命周期
 
 1. CLI 将参数转换为机型选项。`LaunchOptions::prepare` 准备后端并安装引导内容，`PreparedSession::restore` 可恢复旧快照。控制服务只能观察准备完毕的机型。

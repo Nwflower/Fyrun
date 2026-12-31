@@ -100,7 +100,8 @@ QEMU 从 PATH 或 FYRUN_QEMU_AARCH64 查找。Rootstock 需在 .debug/external/r
 
 ~~~powershell
 python -B -m unittest discover -s tools/bench/tests
+python -B -m unittest discover -s tools/bench/suite -p "test_protocol.py"
 python -B -m unittest discover -s tools/bench/suite
 ~~~
 
-第一条无需镜像，第二条在 prepare 后离线校验真实负载。既有 [发布卡片工具](cli.py) 和 [A/B 计划工具](rolling_bench.py) 保留独立用途，不参与客体默认执行。
+前两条无需镜像，常规验证和 CI 会运行工具、协议、计划和评分测试。第三条在 prepare 后离线校验完整套件，缺少真实负载或摘要不符时会失败。既有 [发布卡片工具](cli.py) 和 [A/B 计划工具](rolling_bench.py) 保留独立用途，不参与客体默认执行。

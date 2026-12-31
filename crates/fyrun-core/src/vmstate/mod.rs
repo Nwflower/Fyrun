@@ -10,7 +10,9 @@
 
 mod envelope;
 mod manager;
+mod scratch;
 mod stream;
+pub use scratch::restore_scratch;
 mod transaction;
 
 pub use envelope::{VMSTATE_FOOTER_MAGIC, inspect_header};

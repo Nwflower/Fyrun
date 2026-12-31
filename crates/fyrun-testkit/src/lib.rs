@@ -4,6 +4,7 @@
 //! 3. RAII process-tree isolation (`process`) guaranteeing zero zombie processes.
 
 pub mod arm64;
+mod native_gpu;
 pub mod process;
 pub mod quiet_window;
 pub mod soak;

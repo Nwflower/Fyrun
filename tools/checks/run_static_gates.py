@@ -33,7 +33,9 @@ def check_cargo(root):
 
 
 def fixture_consumers(path):
-    """Only the ARM integration tests opt into testkit's shared fixtures."""
+    """Include integration suites that expand shared testkit fixtures."""
+    if path == "crates/fyrun-testkit/src/native_gpu.rs":
+        return ("fyrun-machine-arm64", "fyrun-machine-x86")
     if path.startswith(check_errors.FIXTURE_ROOT):
         return check_dependencies.FIXTURE_CONSUMERS
     return ()

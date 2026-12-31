@@ -4,11 +4,11 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use fyrun_control::protocol::{ControlEndpointSpec, ControlHandler, PortForwardInfo};
 use fyrun_devices::virtio::{GpuDisplay, VirtioPci};
@@ -19,6 +19,9 @@ use super::boot_console::RawConsoleGuard;
 use super::boot_control::{BootControlHandler, start_control_server};
 use super::boot_window::BootWindowHandles;
 use fyrun_host::output::combine;
+
+mod display;
+use display::{capture_display, snapshot_active_frame};
 
 const MAX_CAPTURED_SERIAL_BYTES: usize = 4 * 1024 * 1024;
 const SERIAL_TICK: Duration = Duration::from_millis(10);
@@ -84,37 +87,6 @@ fn open_serial_log_append(path: &Path) -> Result<File, VmmError> {
         .append(true)
         .open(path)
         .map_err(|e| device_err(format!("open serial log {}: {e}", path.display())))
-}
-
-fn save_screenshot_atomic(path: &Path, png: &[u8]) -> Result<(), VmmError> {
-    static NEXT_SHOT: AtomicU64 = AtomicU64::new(0);
-    ensure_parent(path, "create screenshot dir")?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let seq = NEXT_SHOT.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!(
-        ".fyrun-shot-{}-{ts}-{seq}.partial",
-        std::process::id()
-    ));
-    let mut f =
-        File::create(&tmp).map_err(|e| device_err(format!("temp {}: {e}", tmp.display())))?;
-    let res = f
-        .write_all(png)
-        .and_then(|()| f.flush())
-        .and_then(|()| f.sync_all());
-    drop(f);
-    let res = res.and_then(|()| fs::rename(&tmp, path));
-    if let Err(e) = res {
-        if let Err(cleanup) = fs::remove_file(&tmp) {
-            eprintln!("[fyrun] screenshot cleanup: {cleanup}");
-        }
-        return Err(device_err(format!(
-            "save screenshot {}: {e}",
-            path.display()
-        )));
-    }
-    Ok(())
 }
 
 struct SerialSink {
@@ -324,47 +296,20 @@ pub(crate) fn run_session(
         None
     };
 
-    let mut buf = Vec::with_capacity(4096);
-    let mut last_frame: Option<GpuDisplay> = None;
-    let mut host_stop_reason: Option<BootExitReason> = None;
-    while monitor_err.is_none() {
-        match serial.rx.recv_timeout(SERIAL_TICK) {
-            Ok(byte) => {
-                buf.clear();
-                buf.push(byte);
-                buf.extend(serial.rx.try_iter().take(4095));
-                if let Err(e) = serial.process(&buf) {
-                    monitor_err = Some(e);
-                    break;
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => {
-                monitor_err = Some(device_err("COM1 channel disconnected"));
-                break;
-            }
-        }
-        snapshot_active_frame(cfg.screenshot_gpu.as_deref(), &mut last_frame);
-        if serial.matched {
-            host_stop_reason = Some(BootExitReason::ExpectedMatched);
-            thread::sleep(SERIAL_TICK);
-            break;
-        }
-        if escape_requested.load(Ordering::Acquire) {
-            host_stop_reason = Some(BootExitReason::UserEscape);
-            break;
-        }
-        if handle.stop_reason().is_some() {
-            thread::sleep(SERIAL_TICK);
-            break;
-        }
-        if cfg.timeout.is_some_and(|t| start.elapsed() >= t) {
-            host_stop_reason = Some(BootExitReason::Timeout);
-            break;
-        }
-        if cfg.control.is_none() && handle.status().state == "paused" {
-            host_stop_reason = Some(BootExitReason::Halted);
-            break;
+    let mut last_frame = None;
+    let mut host_stop_reason = None;
+    if monitor_err.is_none() {
+        let monitor = BootMonitor {
+            handle: &handle,
+            escape_requested: &escape_requested,
+            gpu: cfg.screenshot_gpu.as_deref(),
+            start,
+            timeout: cfg.timeout,
+            has_control: cfg.control.is_some(),
+        };
+        match monitor.run(&mut serial, &mut last_frame) {
+            Ok(reason) => host_stop_reason = reason,
+            Err(e) => monitor_err = Some(e),
         }
     }
 
@@ -440,51 +385,53 @@ pub(crate) fn run_session(
     })
 }
 
-fn snapshot_active_frame(gpu: Option<&VirtioPci>, cache: &mut Option<GpuDisplay>) {
-    let Some(gpu) = gpu else { return };
-    if let Ok(d) = gpu.gpu_display(0)
-        && d.active
-        && d.frame_count > 0
-        && d.width > 0
-        && d.height > 0
-        && cache
-            .as_ref()
-            .is_none_or(|c| c.frame_count != d.frame_count)
-    {
-        *cache = Some(d);
-    }
+struct BootMonitor<'a> {
+    handle: &'a MachineControlHandle,
+    escape_requested: &'a AtomicBool,
+    gpu: Option<&'a VirtioPci>,
+    start: Instant,
+    timeout: Option<Duration>,
+    has_control: bool,
 }
 
-fn capture_display(
-    machine: &Machine,
-    cached: Option<GpuDisplay>,
-    screenshot_out: Option<&Path>,
-) -> u64 {
-    let live = machine.gpu_display(0).ok();
-    let frame = live
-        .as_ref()
-        .filter(|d| d.active && d.frame_count > 0)
-        .cloned()
-        .or(cached)
-        .or(live);
-    let Some(display) = frame else { return 0 };
-    if let Some(out_path) = screenshot_out
-        && display.active
-    {
-        match display.encode_png() {
-            Ok(png) => match save_screenshot_atomic(out_path, &png) {
-                Ok(()) => eprintln!(
-                    "[fyrun] saved display screenshot: {} ({}x{}, frames={}, {} bytes)",
-                    out_path.display(),
-                    display.width,
-                    display.height,
-                    display.frame_count,
-                    png.len()
-                ),
-                Err(e) => eprintln!("[fyrun] warning: screenshot {}: {e}", out_path.display()),
-            },
-            Err(e) => eprintln!("[fyrun] warning: encode screenshot PNG: {e}"),
+impl BootMonitor<'_> {
+    fn run(
+        &self,
+        serial: &mut SerialSink,
+        last_frame: &mut Option<GpuDisplay>,
+    ) -> Result<Option<BootExitReason>, VmmError> {
+        let mut buf = Vec::with_capacity(4096);
+        loop {
+            match serial.rx.recv_timeout(SERIAL_TICK) {
+                Ok(byte) => {
+                    buf.clear();
+                    buf.push(byte);
+                    buf.extend(serial.rx.try_iter().take(4095));
+                    serial.process(&buf)?;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(device_err("COM1 channel disconnected"));
+                }
+            }
+            snapshot_active_frame(self.gpu, last_frame);
+            if serial.matched {
+                thread::sleep(SERIAL_TICK);
+                return Ok(Some(BootExitReason::ExpectedMatched));
+            }
+            if self.escape_requested.load(Ordering::Acquire) {
+                return Ok(Some(BootExitReason::UserEscape));
+            }
+            if self.handle.stop_reason().is_some() {
+                thread::sleep(SERIAL_TICK);
+                return Ok(None);
+            }
+            if self.timeout.is_some_and(|t| self.start.elapsed() >= t) {
+                return Ok(Some(BootExitReason::Timeout));
+            }
+            if !self.has_control && self.handle.status().state == "paused" {
+                return Ok(Some(BootExitReason::Halted));
+            }
         }
     }
-    display.frame_count
 }

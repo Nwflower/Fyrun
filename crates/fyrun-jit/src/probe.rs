@@ -1,7 +1,7 @@
 //! Shared JIT coherence/publication helpers and guarded GPR/XMM ABI probe.
 use super::abi::IbtcContext;
 use super::cache::{CacheMut, CacheRef, Key};
-use super::compile::compile_until;
+use super::compile::{BlockInput, CompileConfig, compile_until};
 use super::engine::Tier1JitEngine;
 use super::lower::sys::make_exec_ctx;
 use super::ram::{CodeWindows, JitPlatform, RamExt};
@@ -220,31 +220,33 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let (pc, layout, smp_mode) = (key.pc, key.context.layout, key.context.smp);
         let words = fetch.tail();
         let mut slice = &words[..words.len().min(key.limit as usize)];
-        let (options, chain_shift) = (
-            (self.simd, key.context.mode),
-            if key.context.mmu {
-                layout.shift(pc)
-            } else {
-                12
-            },
-        );
+        let chain_shift = if key.context.mmu {
+            layout.shift(pc)
+        } else {
+            12
+        };
         let trace = WATCH.then_some(self.vm.trace_sink()).flatten();
         let start = self.collecting_stats().then(std::time::Instant::now);
         let compile_slice =
             |scratch: &mut super::compile::CompileScratch, input: &[u32], page, variable| {
                 compile_until(
                     scratch,
-                    pc,
-                    input,
-                    layout,
-                    chain_shift,
-                    self.vm.pauth_policy(),
+                    BlockInput {
+                        pc,
+                        words: input,
+                        trace,
+                        page,
+                        variable,
+                    },
+                    CompileConfig {
+                        layout,
+                        chain_shift,
+                        policy: self.vm.pauth_policy(),
+                        simd: self.simd,
+                        sys: key.context.mode,
+                        physical_page: key.physical_page,
+                    },
                     smp_mode,
-                    options,
-                    key.physical_page,
-                    trace,
-                    page,
-                    variable,
                 )
             };
         compile_slice(&mut self.scratch, slice, fetch.page(), false)?;
@@ -405,22 +407,26 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let (ctx, timer) = self.exec_ctx(layout, smp_mode, false, false);
         self.fast.select(self.vm.state());
         self.fast.sync_active_ibtc_ctx(ctx);
-        let options = (self.simd, ctx.mode);
         let start = self.collecting_stats().then(std::time::Instant::now);
         let mut compile = |input: &[u32]| {
             compile_until(
                 &mut self.scratch,
-                pc,
-                input,
-                layout,
-                layout.shift(pc),
-                policy,
+                BlockInput {
+                    pc,
+                    words: input,
+                    trace: None,
+                    page: None,
+                    variable: false,
+                },
+                CompileConfig {
+                    layout,
+                    chain_shift: layout.shift(pc),
+                    policy,
+                    simd: self.simd,
+                    sys: ctx.mode,
+                    physical_page: u64::MAX,
+                },
                 smp_mode,
-                options,
-                u64::MAX,
-                None,
-                None,
-                false,
             )?;
             Ok::<_, VmmError>(self.scratch.block.code.bytes.len())
         };
