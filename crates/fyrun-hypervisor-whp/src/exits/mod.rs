@@ -152,6 +152,12 @@ impl WhpVcpu {
     ) -> Flow {
         let vp = &exit.VpContext;
         match exit.ExitReason {
+            WHvRunVpExitReasonX64ApicInitSipiTrap => {
+                // SAFETY: the trap selects ApicInitSipi. The write already retired.
+                let icr = unsafe { exit.Anonymous.ApicInitSipi.ApicIcr };
+                interrupt::startup(&self.vm.part, self.shared.vcpu_id, self.vm.vcpu_count, icr)?;
+                Ok(None)
+            }
             WHvRunVpExitReasonMemoryAccess => {
                 // SAFETY: this exit reason fills the `MemoryAccess` union arm.
                 let access = unsafe { exit.Anonymous.MemoryAccess };

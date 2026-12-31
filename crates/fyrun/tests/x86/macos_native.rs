@@ -142,6 +142,11 @@ fn q35_platform_and_io_validation() {
         let err = r.parse_run(&["--applesmc-osk", &key], 2);
         assert!(!err.contains(&key));
     }
+    r.parse_run(&["--nvme-opencore", "oc"], 1);
+    for slot in ["--virtio-blk", "--nvme"] {
+        r.parse_run(&[slot, "same", "--nvme-opencore", "same"], 2);
+        r.parse_run(&[slot, "same,ro", "--nvme-opencore", "same,ro"], 1);
+    }
     r.parse_run(&["--gpu-pool-mib", "4", "--pool-mib", "4"], 2);
     r.parse_run(&["--net-mode", "switch:test", "--port-forward", "0:22"], 2);
     r.parse_run(

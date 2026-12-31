@@ -19,6 +19,7 @@ const USAGE: &str = r"Usage: fyrun run [--arch x86_64|arm64] [options]
   --memory-mib <MiB>     RAM (default 256)
   --mmio64-gib <GiB>     PCI64 window size (default extends to 64 TiB)
   --nvme <path>[,ro]     RAW or QCOW2 system disk (default writable)
+  --nvme-opencore <path>[,ro]  OpenCore disk on a second NVMe controller at 00:0b.0
   --virtio-blk <path>[,ro]  RAW or QCOW2 block disk (default writable)
   --xhci                 xHCI with boot keyboard and absolute tablet
   --virtio-net           disconnected Ethernet
@@ -60,6 +61,7 @@ pub struct Args<'a> {
     pub ram: u64,
     pub mmio64: Option<Window>,
     pub nvme: Option<Disk<'a>>,
+    pub opencore: Option<Disk<'a>>,
     pub blk: Option<Disk<'a>>,
     pub xhci: bool,
     pub net: bool,
@@ -111,6 +113,18 @@ pub(super) fn control(value: &str) -> Result<IpcAddress, String> {
     Err(r"expected --control stdio, pipe:\\.\pipe\<name> or unix:<path>".into())
 }
 
+impl<'a> Args<'a> {
+    pub(super) fn disk_pairs(&self) -> impl Iterator<Item = (&Disk<'a>, &Disk<'a>)> {
+        [
+            self.nvme.as_ref().zip(self.blk.as_ref()),
+            self.nvme.as_ref().zip(self.opencore.as_ref()),
+            self.blk.as_ref().zip(self.opencore.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 fn number(flag: &str, value: &str, unit: u64) -> Result<u64, String> {
     value
         .parse::<u64>()
@@ -157,6 +171,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
             "--memory-mib" => a.ram = number(flag, value()?, MemoryLayout::MIB)?,
             "--mmio64-gib" => size = Some(number(flag, value()?, MemoryLayout::GIB)?),
             "--nvme" => a.nvme = Some(disk(value()?)?),
+            "--nvme-opencore" => a.opencore = Some(disk(value()?)?),
             "--virtio-blk" => a.blk = Some(disk(value()?)?),
             "--xhci" => a.xhci = true,
             "--virtio-net" => a.net = true,
@@ -316,11 +331,10 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     if a.serial.is_some() && a.serial == a.save {
         return Err("--serial-log and --save-state-on-exit require distinct paths".into());
     }
-    if let (Some(nvme), Some(blk)) = (&a.nvme, &a.blk)
-        && !(nvme.ro && blk.ro)
-        && nvme.path == blk.path
-    {
-        return Err("a writable image cannot occupy both disk slots".into());
+    for (left, right) in a.disk_pairs() {
+        if !(left.ro && right.ro) && left.path == right.path {
+            return Err("a writable image cannot occupy both disk slots".into());
+        }
     }
     let layout = MemoryLayout::macos_q35();
     let base = layout

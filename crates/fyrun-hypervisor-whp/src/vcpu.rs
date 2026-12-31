@@ -24,6 +24,7 @@ pub(crate) struct VmShared {
     pub(crate) map: GuestMap,
     pub(crate) cpuid: CpuidPolicy,
     pub(crate) local_apic: bool,
+    pub(crate) vcpu_count: u32,
 }
 
 /// State shared between a running vCPU and the threads that interrupt it.

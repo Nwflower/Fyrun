@@ -123,9 +123,13 @@ fn machine(a: &mut Args<'_>) -> Result<Machine> {
 }
 
 fn attach(m: &mut Machine, a: &Args<'_>, library: Option<Arc<HostLibrary>>) -> Result<()> {
-    if let Some(d) = &a.nvme {
-        let slot = PciSlot::NvmeSystem;
-        m.attach_nvme(slot, d.open(&a.wave)?, slot_gsi(slot, 0)?)?;
+    for (slot, disk) in [
+        (PciSlot::NvmeSystem, &a.nvme),
+        (PciSlot::NvmeOpenCore, &a.opencore),
+    ] {
+        if let Some(d) = disk {
+            m.attach_nvme(slot, d.open(&a.wave)?, slot_gsi(slot, 0)?)?;
+        }
     }
     if let Some(d) = &a.blk {
         m.attach_virtio_blk(d.open(&a.wave)?, *b"FyRun-disk-000000001")?;
@@ -379,7 +383,9 @@ fn start(
             profile.id
         );
     }
-    crate::shared::device_resources::ensure_distinct_disks(a.nvme.as_ref(), a.blk.as_ref())?;
+    for (left, right) in a.disk_pairs() {
+        crate::shared::device_resources::ensure_distinct_disks(Some(left), Some(right))?;
+    }
     let devices = super::devices::open(&a.wave)?;
     let forwards = super::devices::forwards(&devices);
     let mut m = machine(a)?;

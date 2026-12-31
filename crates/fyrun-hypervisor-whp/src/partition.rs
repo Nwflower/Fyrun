@@ -26,6 +26,7 @@ use windows_sys::Win32::Foundation::{
 const EXIT_CPUID: u64 = 1 << 0;
 const EXIT_MSR: u64 = 1 << 1;
 const EXIT_EXCEPTION: u64 = 1 << 2;
+const EXIT_APIC_INIT_SIPI: u64 = 1 << 6;
 const MSR_EXIT_UNHANDLED: u64 = 1 << 0;
 const EXCEPTION_GENERAL_PROTECTION: u64 = 1 << 13;
 
@@ -76,6 +77,15 @@ fn configure(
         )?;
     }
     let mut exits = EXIT_CPUID | EXIT_MSR;
+    // On pre-Server 2022 WHP a halted firmware AP can miss a second INIT.
+    // Use only the xAPIC trap here: x2APIC has a different destination field.
+    if config.vcpu_count > 1
+        && caps.local_apic_emulation
+        && !x2apic
+        && crate::caps::legacy_startup_trap() & EXIT_APIC_INIT_SIPI != 0
+    {
+        exits |= EXIT_APIC_INIT_SIPI;
+    }
     if config.intercept_msr_gp {
         exits |= EXIT_EXCEPTION;
     }
@@ -262,6 +272,7 @@ impl WhpVm {
                 part,
                 cpuid,
                 local_apic: caps.local_apic_emulation,
+                vcpu_count,
             }),
             gsi_routes: Mutex::new(Vec::new()),
             caps,

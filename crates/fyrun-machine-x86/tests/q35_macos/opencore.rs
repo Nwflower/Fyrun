@@ -342,6 +342,24 @@ fn file(m: &Machine, name: &str) -> Vec<u8> {
     )
 }
 #[test]
+fn firmware_only_advertises_an_attached_smc() {
+    for apple_smc in [false, true] {
+        let m = Machine::with_platform(
+            topology(1),
+            Arc::new(MockHypervisorVm::default()),
+            Boot::Manual,
+            PlatformOptions {
+                osk: apple_smc.then(|| fyrun_devices::pc::smc::Osk::new([0; 64])),
+                ..apple()
+            },
+        )
+        .unwrap();
+        let aml = file(&m, "etc/acpi/tables");
+        assert_eq!(aml.windows(4).any(|b| b == b"SMC_"), apple_smc);
+    }
+}
+
+#[test]
 fn firmware_pool_and_bootorder() {
     let t = topology(3).with_pool_size(2 << 20).unwrap();
     assert_eq!(t.pool().unwrap().gpa, Gpa(1 << 32));

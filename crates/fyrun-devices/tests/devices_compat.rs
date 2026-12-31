@@ -440,7 +440,7 @@ fn apple_rtc_smp_optional_smc_and_ioapic() {
     assert_eq!(t[pos(b"APIC") + 44 + 16 * 8 + 2], 0);
     assert_eq!(count(b"ACPI0007"), 16);
     assert_eq!(count(b"plugin-type"), 1);
-    assert_eq!(count(b"CP0F\x08_HID"), 1);
+    assert_eq!(count(b"CP0F\x0f\0\0\0\0\0\x08_HID"), 1);
 }
 
 #[test]

@@ -71,6 +71,10 @@ pub(crate) fn request_msi(part: &Partition, msg: MsiMessage, x2apic: bool) -> Re
     let Some(control) = decode_msi(msg, x2apic)? else {
         return Ok(());
     };
+    request(part, control)
+}
+
+fn request(part: &Partition, control: WHV_INTERRUPT_CONTROL) -> Result<(), VmmError> {
     // SAFETY: `control` outlives the call and its size is passed alongside.
     hr_err("WHvRequestInterrupt", unsafe {
         WHvRequestInterrupt(
@@ -79,6 +83,44 @@ pub(crate) fn request_msi(part: &Partition, msg: MsiMessage, x2apic: bool) -> Re
             size_of::<WHV_INTERRUPT_CONTROL>() as u32,
         )
     })
+}
+
+pub(crate) fn startup(part: &Partition, sender: u32, count: u32, icr: u64) -> Result<(), VmmError> {
+    route_startup(sender, count, icr, |control| request(part, control))
+}
+
+// Intel SDM vol. 3, Interrupt Command Register, xAPIC format.
+#[allow(non_upper_case_globals)]
+fn route_startup(
+    sender: u32,
+    count: u32,
+    icr: u64,
+    mut send: impl FnMut(WHV_INTERRUPT_CONTROL) -> Result<(), VmmError>,
+) -> Result<(), VmmError> {
+    let kind = (icr >> 8) & 7;
+    let level = (icr >> 15) & 1;
+    let vector = match kind as i32 {
+        WHvX64InterruptTypeInit if level == 1 && icr & (1 << 14) == 0 => return Ok(()),
+        WHvX64InterruptTypeInit => 0,
+        WHvX64InterruptTypeSipi => icr as u8,
+        _ => return Err(hv_err("startup IPI", "unexpected delivery mode")),
+    };
+    let shorthand = (icr >> 18) & 3;
+    let logical = shorthand == 0 && icr & (1 << 11) != 0;
+    let mut deliver = |id| {
+        send(WHV_INTERRUPT_CONTROL {
+            _bitfield: kind | (u64::from(logical) << 8) | (level << 12),
+            Destination: id,
+            Vector: vector.into(),
+        })
+    };
+    match shorthand {
+        0 => deliver((icr >> 56) as u32),
+        1 => deliver(sender),
+        _ => (0..count)
+            .filter(|&id| shorthand == 2 || id != sender)
+            .try_for_each(deliver),
+    }
 }
 
 fn encode(kind: WHV_X64_PENDING_INTERRUPTION_TYPE, vector: u8, error_code: Option<u32>) -> u64 {
@@ -330,6 +372,26 @@ mod tests {
             .expect("valid MSI")
             .expect("delivered MSI");
         (c._bitfield, c.Destination, c.Vector)
+    }
+
+    #[test]
+    fn startup_routes_the_icr_without_resetting_on_level_deassert() {
+        let route = |icr| {
+            let mut sent = Vec::new();
+            route_startup(1, 3, icr, |c| {
+                sent.push((c._bitfield, c.Destination, c.Vector));
+                Ok(())
+            })
+            .unwrap();
+            sent
+        };
+        assert_eq!(route(0x0100_0000_0000_0602), [(6, 1, 2)]);
+        assert_eq!(route(0x0200_0000_0000_0d00), [(0x105, 2, 0)]);
+        assert_eq!(route(0x4_0602), [(6, 1, 2)]);
+        assert_eq!(route(0x8_0602), [(6, 0, 2), (6, 1, 2), (6, 2, 2)]);
+        assert_eq!(route(0xc_c500), [(0x1005, 0, 0), (0x1005, 2, 0)]);
+        assert!(route(0xc_8500).is_empty());
+        assert!(route_startup(0, 2, 0x40, |_| unreachable!()).is_err());
     }
 
     #[test]

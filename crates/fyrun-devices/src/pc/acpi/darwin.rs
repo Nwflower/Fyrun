@@ -37,6 +37,15 @@ fn if_function(index: u8, result: Vec<u8>) -> Vec<u8> {
     block(&[0xa0], body)
 }
 
+// Darwin enumerates the legacy Processor object. Match the MADT ID and
+// advertise no P_BLK because the virtual chipset provides none.
+fn processor(name: &[u8; 4], id: u8, terms: Vec<u8>) -> Vec<u8> {
+    let mut body = name.to_vec();
+    body.extend([id, 0, 0, 0, 0, 0]);
+    body.extend(terms);
+    block(&[0x5b, 0x83], body)
+}
+
 pub(super) fn cpu(id: u8) -> Vec<u8> {
     let mut cpu = name(b"_HID", string("ACPI0007"));
     cpu.extend(name(b"_UID", integer(id.into())));
@@ -49,7 +58,7 @@ pub(super) fn cpu(id: u8) -> Vec<u8> {
         } else {
             [b'C', b'P', HEX[(id >> 4) as usize], HEX[(id & 15) as usize]]
         };
-        return device(&name, cpu);
+        return processor(&name, id, cpu);
     }
 
     let mut properties = vec![2];
@@ -64,5 +73,5 @@ pub(super) fn cpu(id: u8) -> Vec<u8> {
     dsm.push(0xa4);
     dsm.extend(buffer(&[0]));
     cpu.extend(method(b"_DSM", 4, dsm));
-    device(b"CPU0", cpu)
+    processor(b"CPU0", id, cpu)
 }

@@ -324,13 +324,15 @@ fn platform_darwin_dsdt_checksum_and_scoped_methods() {
     check_status(&mut ec);
     assert!(ec.is_empty());
 
-    let mut cpu = package(&mut scope, device)
-        .strip_prefix(b"CPU0\x08_HID\x0dACPI0007\0\x08_UID\0")
+    let processor = &[0x5b, 0x83];
+    let mut cpu = package(&mut scope, processor)
+        .strip_prefix(b"CPU0\0\0\0\0\0\0\x08_HID\x0dACPI0007\0\x08_UID\0")
         .unwrap();
     for id in 1..4 {
-        let dev = package(&mut scope, device);
+        let dev = package(&mut scope, processor);
         assert_eq!(&dev[..4], format!("CPU{id}").as_bytes());
-        let mut tail = dev[4..]
+        assert_eq!(&dev[4..10], &[id, 0, 0, 0, 0, 0]);
+        let mut tail = dev[10..]
             .strip_prefix(b"\x08_HID\x0dACPI0007\0\x08_UID")
             .unwrap();
         tail = if id == 1 {

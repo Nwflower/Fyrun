@@ -220,6 +220,7 @@ impl Platform {
                 apic_limit: n,
             },
             pm: opts.pm,
+            smc_present: opts.osk.is_some(),
             nographic: opts.nographic && opts.apple_profile.is_none(),
             ..PlatformConfig::default()
         };

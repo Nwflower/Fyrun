@@ -192,6 +192,24 @@ pub fn probe_host_caps() -> Result<HypervisorCaps, VmmError> {
     })
 }
 
+/// The perfmon capability arrived with build 20348. Older implementations
+/// can still support a subset of the extended APIC exit traps.
+pub(crate) fn legacy_startup_trap() -> u64 {
+    if capability(
+        "WHP perfmon probe",
+        WHvCapabilityCodeProcessorPerfmonFeatures,
+    )
+    .is_ok()
+    {
+        return 0;
+    }
+    match capability("WHP exit probe", WHvCapabilityCodeExtendedVmExits) {
+        // SAFETY: this capability fills the ExtendedVmExits union member.
+        Ok(value) => unsafe { value.ExtendedVmExits.AsUINT64 },
+        Err(_) => 0,
+    }
+}
+
 /// Returns the capabilities of this host, probing it once per process.
 pub(crate) fn host_caps() -> Result<HypervisorCaps, VmmError> {
     static CAPS: OnceLock<HypervisorCaps> = OnceLock::new();
