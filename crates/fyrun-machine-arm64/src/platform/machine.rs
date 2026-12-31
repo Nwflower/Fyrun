@@ -103,7 +103,7 @@ impl Arm64Machine {
             devices::attach_all_with_backends(&pci, &bus, &memory, &config.platform, backends)?;
         let monitor = ExclusiveMonitor::shared(usize::from(config.vcpu_count));
         let tlbi = TlbiBroadcast::shared();
-        monitor.attach_tlbi(tlbi.clone());
+        monitor.try_attach_tlbi(tlbi.clone())?;
         if config.profile == Arm64MachineProfile::Vmapple {
             tlbi.set_cpu_profile(crate::Arm64CpuProfile::Vmapple)?;
         }

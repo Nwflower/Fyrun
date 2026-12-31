@@ -3,50 +3,15 @@ use crate::{Result, lock, vmstate::state};
 use fyrun_core::vmstate::VmStateManager;
 use fyrun_types::{VmStateCodec, VmStateSection, VmmError};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::File,
     io::{self, BufReader, BufWriter, Read, Seek, Write},
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 type Codec = Arc<dyn VmStateCodec>;
 
-// Keep RAM and sparse GPU payloads off the Rust heap. Exclusive creation and
-// immediate unlink/delete-on-close prevent replacement between validation and
-// replay. No pathname is reopened, even to roll back.
-fn scratch() -> io::Result<File> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.debug/tmp");
-    fs::create_dir_all(&root)?;
-    let path = root.join(format!(
-        "q35-restore-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        options
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&path)?;
-    #[cfg(not(windows))]
-    fs::remove_file(path)?;
-    Ok(file)
-}
+use fyrun_core::vmstate::restore_scratch;
 
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| state("snapshot callback panicked"))?
@@ -63,7 +28,7 @@ impl Write for Image {
         match self {
             Self::Small(bytes) if data.len() <= 8192 - bytes.len() => bytes.write(data),
             Self::Small(bytes) => {
-                let mut file = scratch()?;
+                let mut file = restore_scratch()?;
                 file.write_all(bytes)?;
                 *self = Self::Disk(file);
                 self.write(data)
@@ -165,7 +130,7 @@ impl VmStateCodec for Stage {
                 image
             }
             Probe::Gpu(topology, bars) => {
-                let mut image = scratch().map_err(state)?;
+                let mut image = restore_scratch().map_err(state)?;
                 io::copy(reader, &mut image).map_err(state)?;
                 image.rewind().map_err(state)?;
                 crate::gpu::state::validate(&mut image, *topology, bars)?;

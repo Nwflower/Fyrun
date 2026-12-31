@@ -14,44 +14,12 @@ use fyrun_types::{
     guest_mem_ops::{guest_read_bytes, guest_write_bytes},
 };
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, BufReader, BufWriter, Read, Seek, Write},
-    path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    fs::File,
+    io::{BufReader, BufWriter, Read, Seek, Write},
     thread::{self, ThreadId},
 };
 
-// Same private, single-handle lifetime as the Q35 transaction journal. No
-// reopening by name and no multi-hundred-MiB image on the heap.
-fn scratch() -> io::Result<File> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.debug/tmp");
-    fs::create_dir_all(&root)?;
-    let path = root.join(format!(
-        "gpu-undo-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create_new(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        options
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(&path)?;
-    #[cfg(not(windows))]
-    fs::remove_file(path)?;
-    Ok(file)
-}
+use fyrun_core::vmstate::restore_scratch;
 
 pub(super) struct Journal {
     file: File,
@@ -140,11 +108,11 @@ impl ReimsGpu {
         lock(&self.host.queue)?.check_idle()?;
         let old = *lock(&live.pci)?;
         let mut journal = Journal {
-            file: scratch().map_err(state)?,
+            file: restore_scratch().map_err(state)?,
             changed: Vec::new(),
             buf: vec![0; CHUNK],
         };
-        let mut backend = scratch().map_err(state)?;
+        let mut backend = restore_scratch().map_err(state)?;
         let mut backend_touched = false;
         let mut bars_touched = false;
         let apply = (|| {
