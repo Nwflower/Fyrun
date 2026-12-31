@@ -40,6 +40,22 @@ impl<P> Interpreter<P> {
 }
 
 impl<P: Platform> Interpreter<P> {
+    /// Resolve an aligned access without touching the data bus. Updated
+    /// permissions, translation faults and Device mappings are handled by
+    /// the reference instruction path before a native alias can be installed.
+    pub fn native_data_pa(&mut self, va: u64, write: bool) -> Result<Option<u64>, VmmError> {
+        let kind = if write {
+            AccessKind::Write
+        } else {
+            AccessKind::Read
+        };
+        match self.translate_checked(va, kind, false, true) {
+            Ok((pa, _)) => Ok(Some(pa)),
+            Err(Trap::Host(err)) => Err(err),
+            Err(_) => Ok(None),
+        }
+    }
+
     /// Return None on an architectural fault so the interpreter can inject it.
     pub fn translate_fetch(&mut self, pc: u64) -> Result<Option<u64>, VmmError> {
         match self.translate(pc, AccessKind::Fetch, false) {

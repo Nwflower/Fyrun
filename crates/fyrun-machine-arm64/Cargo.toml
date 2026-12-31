@@ -22,5 +22,8 @@ fyrun-gpu-native.workspace = true
 fyrun-arm64.workspace = true
 fyrun-jit.workspace = true
 
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+fyrun-hypervisor-whp.workspace = true
+
 [dev-dependencies]
 fyrun-testkit = { workspace = true, features = ["arm64-fixtures"] }

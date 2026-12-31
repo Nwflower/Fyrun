@@ -14,20 +14,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result: Result<ExitCode, AppError> = match args.first().map(String::as_str) {
         None | Some("probe") => cmd::probe::run(),
-        Some("boot") => {
+        Some("boot") => match shared::cli_args::parse_boot_args(&args[1..]) {
+            Ok(None) => Ok(ExitCode::from(EXIT_OK)),
+            Err(e) => Err(e),
             #[cfg(all(windows, target_arch = "x86_64"))]
-            {
-                match shared::cli_args::parse_boot_args(&args[1..]) {
-                    Ok(Some(b)) => x86::boot_run::run_boot(b),
-                    Ok(None) => Ok(ExitCode::from(EXIT_OK)),
-                    Err(e) => Err(e),
-                }
-            }
+            Ok(Some(b)) => x86::boot_run::run_boot(b),
             #[cfg(not(all(windows, target_arch = "x86_64")))]
-            {
-                Err(AppError::WhpUnavailable("requires Windows x64".to_owned()))
-            }
-        }
+            Ok(Some(_)) => Err(AppError::WhpUnavailable("requires Windows x64".to_owned())),
+        },
         Some("arm64") => arm64::args::run(&args[1..]),
         Some("run") => cmd::run::run(&args[1..]),
         Some("img") => cmd::img::run(&args[1..]),

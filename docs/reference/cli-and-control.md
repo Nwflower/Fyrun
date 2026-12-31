@@ -48,10 +48,19 @@
 
 - **引导与平台**：`--image`（别名 `--kernel`）、`--machine-profile <linux-virt|vmapple>`、`--firmware`、`--load-addr`、`--entry`、`--initrd`、`--cmdline`、`--dtb-out`、`--load-blob <路径>@<物理地址>`。
 - **Apple 兼容平台专用**：`--vmapple-aux <路径>[,ro]`、`--ecid <十六进制>`、`--serial <字符串>`、`--xnu-boot`、`--xnu-ramdisk`、`--xnu-trustcache`、`--boot-fb-ppm`。
-- **执行与调度**：`--cpus`（1–64；兼容平台上限 32）、`--memory-mib`（至少 16）、`--engine <jit|interp>`、`--pauth <full|impdef|null>`、`--slice-budget`、`--budget`、`--realtime`。
+- **执行与调度**支持 `--cpus`（1–64，兼容平台上限 32）、`--memory-mib`（至少 16）、`--engine <jit|interp|whp>`、`--pauth <full|impdef|null>`、`--slice-budget`、`--budget`、`--realtime`。
   冷启动和恢复快照时，显式指定的执行器不可用会报错退出。省略 `--engine` 时按平台和配置自动选择。例如，在支持 AVX2 的宿主上使用 SSE2 上限会自动选择解释器。标准错误输出记录请求和选择结果，最终运行摘要中的 `engine` 表示实际执行器。
+  实验选项 `--engine whp` 仅支持已启用 Windows Hypervisor Platform 的 Windows x64 宿主、`--machine-profile linux-virt` 和 `--cpus 1`。自动选择不会启用 WHP。分区创建失败、硬件执行失败或全程没有硬件执行的客体指令时，命令返回非零退出码。
+  验证时检查 `actual_engine=whp` 和 `hardware_retired`。后者只统计硬件完成的 ARM64 指令。`hardware_pct` 是它占已完成客体指令总数 `guest_retired` 的百分比。`blocks` 统计完成的翻译块，`refills`、`loads`、`stores` 统计影子页填充和硬件访存，`slow_steps` 统计解释器步数，包括异常步骤。每块都要返回宿主，当前以正确性验证为主。
 - **存储、网络与图形**：`--nvme <路径>[,ro]`、`--virtio-blk <路径>[,ro]`、`--net-nat`、`--net-mac`、`--vsock-cid`、`--vsock-socket`、`--window`、`--native-fullscreen`、`--exit-hotkey`、`--display <宽x高>`、`--display-width`、`--display-height`。
 - **快照、控制与观测**：`--load-state`、`--save-state-on-exit`、`--control`、`--profile`、`--plugin-spec`、`--serial-log`、`--quiet-serial`、`--expect`、`--send`、`--send-after`、`--send-delay-ms`、`--timeout-secs`、`--emit-jit-stats`、`--telemetry-log`、`--trace-pc`、`--trace-el0-svc`。
+
+在支持 WHP 的 Windows x64 宿主上，可直接运行以下验收用例，无需外部镜像。第一组验证串口、快照恢复和失败退出，第二组对照解释器验证 TLBI 后的重映射和写保护异常。
+
+```powershell
+cargo test --locked -p fyrun --test cli_arm64 whp -- --include-ignored
+cargo test --locked -p fyrun-machine-arm64 --test arm64_smp whp -- --ignored
+```
 
 ### 3.4 共享可选外设选项
 

@@ -35,7 +35,8 @@ const USAGE: &str = r"Usage: fyrun arm64 [options]  (also: fyrun run --arch arm6
   --dtb-out <path>       Write generated FDT (.dtb) to a new file atomically
   --cpus <1..=64>        vCPU count (default 1)
   --memory-mib <MiB>     Guest RAM in MiB, >= 16 (default 256)
-  --engine <jit|interp>  Execution engine (default jit on x86_64 Windows/Linux, interp otherwise)
+  --engine <jit|interp|whp>  Default jit on x86_64 Windows/Linux, interp elsewhere
+                         whp is experimental and requires Windows x64, linux-virt, one vCPU
   --pauth <full|impdef|null>  Pointer authentication policy (default full, QARMA5)
   --control <spec>       JSON-lines v1 on stdio, pipe:\\.\pipe\<name> or unix:<path>
   --profile <path>       Validated JSON TuningProfile (up to 64 KiB)
@@ -122,6 +123,7 @@ fn default_engine() -> SmpEngineKind {
 fn parse_engine(raw: &str) -> Result<SmpEngineKind, String> {
     match raw {
         "interp" => Ok(SmpEngineKind::Interpreter),
+        "whp" => Ok(SmpEngineKind::Whp),
         "jit" => {
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             {
@@ -133,7 +135,7 @@ fn parse_engine(raw: &str) -> Result<SmpEngineKind, String> {
             }
         }
         other => Err(format!(
-            "invalid --engine {other:?} (expected jit or interp)"
+            "invalid --engine {other:?} (expected jit, interp or whp)"
         )),
     }
 }

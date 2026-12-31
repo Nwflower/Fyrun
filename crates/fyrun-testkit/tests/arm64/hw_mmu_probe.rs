@@ -58,3 +58,83 @@ fn translated_memory_fault_and_remap() -> Result<(), VmmError> {
     }
     Ok(())
 }
+
+/// Requires the x86_64-unknown-none core library. The guest uses no
+/// Linux runtime. rust-lld emits a flat, fixed-address image from no_std Rust.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires live WHP and rustup target add x86_64-unknown-none"]
+fn standalone_monitor() -> Result<(), Box<dyn std::error::Error>> {
+    use fyrun_testkit::arm64::hw_mmu_probe::verify_monitor_image;
+    use std::{fs, path::Path, process::Command};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let out = root.join("../../.debug/monitor");
+    fs::create_dir_all(&out)?;
+    let file = out.join(format!("monitor-{}.bin", std::process::id()));
+    let status = Command::new("rustc")
+        .current_dir(root.join("monitor"))
+        .args([
+            "--edition=2024",
+            "--target=x86_64-unknown-none",
+            "-Cpanic=abort",
+            "-Copt-level=s",
+            "-Cno-redzone=yes",
+            "-Crelocation-model=static",
+            "-Dwarnings",
+            "-Clink-arg=--oformat=binary",
+            "-Clink-arg=-Tlayout.ld",
+            "main.rs",
+            "-o",
+        ])
+        .arg(&file)
+        .status()?;
+    assert!(status.success(), "monitor build failed: {status}");
+    let image = fs::read(&file)?;
+    fs::remove_file(file)?;
+    println!("monitor bytes={}", image.len());
+    assert!(matches!(
+        verify_monitor_image(4096, false, &image[..image.len() - 1]),
+        Err(VmmError::InvalidConfig(_))
+    ));
+    let mut incompatible = image.clone();
+    incompatible[8] ^= 1;
+    assert!(matches!(
+        verify_monitor_image(4096, false, &incompatible),
+        Err(VmmError::InvalidConfig(_))
+    ));
+    // Enter the partition and force a failed OUT before READY. The four
+    // fresh partitions below also exercise teardown after a live error.
+    let mut interrupted = image.clone();
+    interrupted[24..26].copy_from_slice(&[0xe6, 0xef]);
+    assert!(matches!(
+        verify_monitor_image(4096, false, &interrupted),
+        Err(VmmError::Device(message)) if message.contains("invalid completion")
+            && message.contains("unexpected exit")
+    ));
+    for size in [4096, 16384] {
+        for readonly in [false, true] {
+            let proof = verify_monitor_image(size, readonly, &image)?;
+            let baseline =
+                fyrun_testkit::arm64::hw_mmu_probe::verify_translated_memory(size, readonly)?;
+            assert_eq!(proof.pf_count, baseline.pf_count);
+            assert_eq!(proof.host_vm_exits, 1);
+            assert_eq!(proof.checksum, baseline.checksum);
+            println!("WHP standalone granule={size} readonly={readonly} {proof:?}");
+            for depth in 2..=4 {
+                for sub in (0..size).step_by(4096) {
+                    let mixed = fyrun_testkit::arm64::hw_mmu_probe::verify_mixed(
+                        &image, size, depth, readonly, sub,
+                    )?;
+                    assert_eq!(mixed.pf_count, proof.pf_count);
+                    assert_eq!(mixed.host_vm_exits, 1);
+                    println!(
+                        "WHP mixed granule={size} depth={depth} readonly={readonly} sub={sub} {mixed:?}"
+                    );
+                }
+            }
+        }
+        fyrun_testkit::arm64::hw_mmu_probe::verify_rejections(&image, size)?;
+        println!("WHP rejected granule={size} unknown-site unaligned cross-page device bad-table");
+    }
+    Ok(())
+}

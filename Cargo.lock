@@ -193,6 +193,7 @@ dependencies = [
  "fyrun-gpu-reims",
  "fyrun-host",
  "fyrun-hypervisor",
+ "fyrun-hypervisor-whp",
  "fyrun-jit",
  "fyrun-memory",
  "fyrun-storage",
