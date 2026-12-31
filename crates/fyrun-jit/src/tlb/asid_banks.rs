@@ -13,6 +13,19 @@ const BANK_COUNT: usize = 3;
 const BANK_EL0: usize = 0;
 const BANK_EL1_PAN0: usize = 1;
 const BANK_EL1_PAN1: usize = 2;
+const IBTC_BLOOM_WORDS: usize = 8;
+
+#[inline]
+fn page_key(va: u64, shift: u8) -> u64 {
+    (va & 0x00ff_ffff_ffff_ffff) >> shift
+}
+
+#[inline]
+fn bloom_bits(page: u64) -> (usize, usize) {
+    let h1 = page.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let h2 = (h1 ^ (h1 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    ((h1 >> 55) as usize, (h2 >> 55) as usize)
+}
 
 #[inline]
 fn bank_index(el: u8, pan: bool) -> usize {
@@ -62,7 +75,9 @@ struct TlbBank {
     ibtc_global: [u64; IBTC_WORDS],
     ibtc_has_occupied: bool,
     ibtc_has_lower_or_nonglobal: bool,
+    ibtc_has_global: bool,
     ibtc_has_block: [bool; 2],
+    ibtc_page_bloom: [u64; IBTC_BLOOM_WORDS],
     ibtc_ctx: Option<IbtcContext>,
 }
 
@@ -76,9 +91,25 @@ impl TlbBank {
             ibtc_global: [0; IBTC_WORDS],
             ibtc_has_occupied: false,
             ibtc_has_lower_or_nonglobal: false,
+            ibtc_has_global: false,
             ibtc_has_block: [false; 2],
+            ibtc_page_bloom: [0; IBTC_BLOOM_WORDS],
             ibtc_ctx: None,
         }
+    }
+
+    #[inline]
+    fn bloom_insert(&mut self, page: u64) {
+        let (b1, b2) = bloom_bits(page);
+        self.ibtc_page_bloom[b1 >> 6] |= 1u64 << (b1 & 63);
+        self.ibtc_page_bloom[b2 >> 6] |= 1u64 << (b2 & 63);
+    }
+
+    #[inline]
+    fn bloom_may_contain(&self, page: u64) -> bool {
+        let (b1, b2) = bloom_bits(page);
+        self.ibtc_page_bloom[b1 >> 6] & (1u64 << (b1 & 63)) != 0
+            && self.ibtc_page_bloom[b2 >> 6] & (1u64 << (b2 & 63)) != 0
     }
 
     // The active bank was bound to this entry's final RAM borrow. Require
@@ -120,7 +151,9 @@ impl TlbBank {
 
     fn clear_ibtc(&mut self) {
         if !self.ibtc_has_occupied {
+            self.ibtc_has_global = false;
             self.ibtc_has_block = [false; 2];
+            self.ibtc_page_bloom = [0; IBTC_BLOOM_WORDS];
             return;
         }
         for w in 0..IBTC_WORDS {
@@ -134,7 +167,9 @@ impl TlbBank {
         }
         self.ibtc_has_occupied = false;
         self.ibtc_has_lower_or_nonglobal = false;
+        self.ibtc_has_global = false;
         self.ibtc_has_block = [false; 2];
+        self.ibtc_page_bloom = [0; IBTC_BLOOM_WORDS];
     }
 
     fn clear_all(&mut self) {
@@ -155,8 +190,13 @@ impl TlbBank {
         self.ibtc_has_occupied = true;
         let upper = pc & (1 << 55) != 0;
         self.ibtc_has_block[usize::from(upper)] |= is_block;
+        match self.ibtc_ctx {
+            Some(ctx) => self.bloom_insert(page_key(pc, ctx.layout.shift(pc))),
+            None => self.ibtc_page_bloom.fill(!0),
+        }
         if global {
             self.ibtc_global[w] |= bit;
+            self.ibtc_has_global = true;
         } else {
             self.ibtc_global[w] &= !bit;
         }
@@ -182,7 +222,7 @@ impl TlbBank {
         select: impl Fn(&Self, usize) -> u64,
         mut drop_pc: impl FnMut(u64) -> bool,
     ) {
-        let (mut any_occ, mut any_ng) = (false, false);
+        let (mut any_occ, mut any_ng, mut any_g) = (false, false, false);
         for w in 0..IBTC_WORDS {
             let bits = select(self, w);
             scan_bits(bits, w << 6, |slot, _| {
@@ -192,11 +232,14 @@ impl TlbBank {
             });
             any_occ |= self.ibtc_occupied[w] != 0;
             any_ng |= self.ibtc_lower_or_nonglobal[w] != 0;
+            any_g |= self.ibtc_global[w] != 0;
         }
         self.ibtc_has_occupied = any_occ;
         self.ibtc_has_lower_or_nonglobal = any_ng;
+        self.ibtc_has_global = any_g;
         if !any_occ {
             self.ibtc_has_block = [false; 2];
+            self.ibtc_page_bloom = [0; IBTC_BLOOM_WORDS];
         }
     }
 
@@ -224,14 +267,30 @@ impl TlbBank {
         }
     }
 
+    #[inline]
+    fn should_scan_ibtc(&self, va: u64, shift: u8, only_global: bool) -> bool {
+        if !self.ibtc_has_occupied || (only_global && !self.ibtc_has_global) {
+            return false;
+        }
+        let upper = va & (1 << 55) != 0;
+        if !upper && !self.ibtc_has_lower_or_nonglobal {
+            return false;
+        }
+        if self.ibtc_has_block[usize::from(upper)] {
+            return true;
+        }
+        self.ibtc_ctx.is_none_or(|c| c.layout.shift(va) != shift)
+            || self.bloom_may_contain(page_key(va, shift))
+    }
+
     fn invalidate_va(&mut self, va: u64, shift: u8, only_global: bool) {
         self.tlb.invalidate_va(va, only_global);
-        if !self.ibtc_has_occupied {
+        if !self.should_scan_ibtc(va, shift, only_global) {
             return;
         }
         let upper = va & (1 << 55) != 0;
         let half_has_block = self.ibtc_has_block[usize::from(upper)];
-        let target_page = (va & 0x00ff_ffff_ffff_ffff) >> shift;
+        let target_page = page_key(va, shift);
         let mask = |s: &Self, w| {
             let occ = s.ibtc_occupied[w];
             if only_global {
@@ -244,7 +303,7 @@ impl TlbBank {
             if half_has_block {
                 (pc & (1 << 55) != 0) == upper
             } else {
-                ((pc & 0x00ff_ffff_ffff_ffff) >> shift) == target_page
+                page_key(pc, shift) == target_page
             }
         };
         self.prune_ibtc(mask, hit);
@@ -634,53 +693,5 @@ impl FastTlbBanks {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lazy_growth_and_colliding_hints_survive_retag_and_reset() {
-        let mut banks = FastTlbBanks::new(64);
-        let mut cpu = CpuState::default();
-        cpu.sys.sctlr_el1 = 1;
-        cpu.sys.ttbr0_el1 = 1 << 48;
-        banks.select(&cpu);
-        assert_eq!(banks.sets.len(), 1);
-        let mut switch = |banks: &mut FastTlbBanks, asid: u64, root| {
-            let old = cpu.sys.ttbr0_el1;
-            cpu.sys.ttbr0_el1 = (asid << 48) | root;
-            banks.on_ttbr0_write(&cpu, old);
-        };
-        for i in 1..ASID_WAYS {
-            switch(&mut banks, i as u64 + 1, 0);
-            assert_eq!(banks.sets.len(), i + 1);
-        }
-        switch(&mut banks, 1, 0);
-        switch(&mut banks, 65, 0);
-        let find_asid = |b: &FastTlbBanks, asid: u16| {
-            b.sets
-                .iter()
-                .position(|s| s.tag.is_some_and(|t| t.asid == asid))
-        };
-        assert_eq!(find_asid(&banks, 2), None);
-        assert_eq!(find_asid(&banks, 65), Some(1));
-        switch(&mut banks, 1, 0x4000);
-        assert_eq!(banks.active_set, 0);
-        assert_eq!(
-            banks.sets[0].tag,
-            Some(BankTag {
-                asid: 1,
-                ttbr0: (1 << 48) | 0x4000,
-                ttbr1: 0,
-            })
-        );
-        assert_eq!(banks.sets.iter().filter(|s| s.matches_asid(1)).count(), 1);
-        assert_eq!(find_asid(&banks, 65), Some(1));
-        banks.clear_all();
-        assert!(banks.tag_hint.iter().all(|&h| h == u8::MAX));
-        assert!(banks.sets.iter().all(|s| s.tag.is_none()));
-        for i in 1..=ASID_WAYS {
-            switch(&mut banks, i as u64, 0);
-        }
-        assert_eq!(banks.sets.len(), ASID_WAYS);
-    }
-}
+#[path = "asid_banks_tests.rs"]
+mod tests;
