@@ -18,7 +18,6 @@ impl WindowArgs {
     }
 }
 
-#[cfg(any(windows, test))]
 #[derive(Default)]
 pub struct BootOptions {
     pub window: WindowArgs,
@@ -27,7 +26,6 @@ pub struct BootOptions {
     pub prefault_bytes: u64,
 }
 
-#[cfg(any(windows, test))]
 impl BootOptions {
     pub fn parse<'a>(
         &mut self,
