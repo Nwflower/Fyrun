@@ -4,6 +4,7 @@
 #[allow(unsafe_code)] // Native span and callback contracts.
 mod backend;
 mod bars;
+mod config;
 mod doorbell;
 mod edid;
 #[allow(unsafe_code)] // Pinned backing and HV map calls.
@@ -23,6 +24,7 @@ mod vmstate;
 
 use ReimsGpuBarLayout as Layout;
 pub use backend::*;
+pub use config::{DoorbellOptions, GpaRange, ReimsGpuOptions, ReimsGpuResources};
 pub use edid::generate_edid;
 use fyrun_core::bus::DeviceBus;
 use fyrun_hypervisor::HypervisorVm;
@@ -48,26 +50,6 @@ fn error(reason: impl ToString) -> VmmError {
 }
 fn lock<T>(m: &Mutex<T>) -> Result<MutexGuard<'_, T>, VmmError> {
     m.lock().map_err(|_| error("GPU lock poisoned"))
-}
-
-/// The machine owns the control notifier for the lifetime of this transport.
-/// On unique-match hosts opt in only if all partition devices coordinate match keys.
-#[derive(Default)]
-pub struct DoorbellOptions {
-    pub control: Option<NotifierHandle>,
-    pub allow_unique_match_control: bool,
-}
-
-/// Half-open guest physical address interval, in bytes.
-pub type GpaRange = std::ops::Range<u64>;
-
-#[derive(Default)]
-pub struct ReimsGpuOptions {
-    pub timeline: bool,
-    /// Immutable PCI expansion ROM, between 1 byte and 16 MiB.
-    pub option_rom: Option<Vec<u8>>,
-    /// Optional high PCI window. Also enables wide BAR4 when BAR5 is free.
-    pub mmio64: Option<GpaRange>,
 }
 
 /// Owner of one PCI function. Bus handlers hold weak references. Lifecycle operations
@@ -137,16 +119,6 @@ impl Host {
     fn tracking(&self) -> bool {
         self.config.enable_dirty_scanout_watch && self.hv.caps().dirty_page_tracking
     }
-}
-
-/// Host resources supplied by the machine for one GPU instance.
-pub struct ReimsGpuResources {
-    pub bus: Arc<DeviceBus>,
-    pub mem: Arc<GuestMemoryManager>,
-    pub hv: Arc<dyn HypervisorVm>,
-    pub irq: Arc<dyn IrqSink>,
-    pub bells: DoorbellOptions,
-    pub factory: BackendFactory,
 }
 
 impl ReimsGpu {

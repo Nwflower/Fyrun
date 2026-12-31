@@ -135,8 +135,6 @@ impl<T, P: RadioPeer> Adapter<T, P> {
         ensure(s.frozen)?;
         Ok(s)
     }
-}
-impl<T, P: RadioPeer> Adapter<T, P> {
     fn image(&self, bytes: &[u8]) -> Result<T>
     where
         T: Image,

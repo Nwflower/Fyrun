@@ -1,6 +1,6 @@
 //! Validate detached sections first. Commit only immutable, privately staged bytes.
 use crate::{Result, lock, vmstate::state};
-use fyrun_core::vmstate::VmStateManager;
+use fyrun_core::vmstate::{VmStateManager, restore_scratch};
 use fyrun_types::{VmStateCodec, VmStateSection, VmmError};
 use std::{
     fs::File,
@@ -11,14 +11,14 @@ use std::{
 
 type Codec = Arc<dyn VmStateCodec>;
 
-use fyrun_core::vmstate::restore_scratch;
-
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|_| state("snapshot callback panicked"))?
 }
 
 // Small PCI and platform records need no file per section. Bound both
 // staging and undo to 8 KiB each per codec, spilling larger records once.
+const INLINE_LIMIT: usize = 8 * 1024;
+
 enum Image {
     Small(Vec<u8>),
     Disk(File),
@@ -26,7 +26,7 @@ enum Image {
 impl Write for Image {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         match self {
-            Self::Small(bytes) if data.len() <= 8192 - bytes.len() => bytes.write(data),
+            Self::Small(bytes) if data.len() <= INLINE_LIMIT - bytes.len() => bytes.write(data),
             Self::Small(bytes) => {
                 let mut file = restore_scratch()?;
                 file.write_all(bytes)?;
@@ -311,5 +311,28 @@ fn abort(error: VmmError, paused: &mut Vec<Codec>, poisoned: &mut bool) -> Resul
         Err(state(format!(
             "{error}, rollback resume failed (machine fenced): {failures:?}"
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spilling_after_exactly_eight_kib_keeps_the_prefix() -> io::Result<()> {
+        let mut image = Image::Small(Vec::new());
+        image.write_all(&[0x5a; 8192])?;
+        assert!(matches!(image, Image::Small(_)));
+        image.write_all(&[1, 2])?;
+        image.write_all(&[3])?;
+        let Image::Disk(mut file) = image else {
+            return Err(io::Error::other("expected a spilled record"));
+        };
+        file.rewind()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        assert_eq!(&bytes[..8192], &[0x5a; 8192]);
+        assert_eq!(&bytes[8192..], &[1, 2, 3]);
+        Ok(())
     }
 }

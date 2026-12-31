@@ -1,6 +1,7 @@
 //! Bound one stuck WHP entry without creating a thread per translated span.
 use fyrun_hypervisor::VcpuCanceller;
 use fyrun_types::VmmError;
+use std::io::Write;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -50,7 +51,9 @@ impl Watch {
                 {
                     let current = observed.load(Ordering::Acquire);
                     if let Some(e) = progress.tick(current, cancel.as_ref()) {
-                        eprintln!(
+                        // A closed diagnostic stream must not stop cancellation retries.
+                        let _ = writeln!(
+                            std::io::stderr(),
                             "ARM64 WHP watchdog cancel failed (entry {current}), retrying: {e}"
                         );
                     }
@@ -76,7 +79,7 @@ impl Drop for Watch {
         if let Some(thread) = self.thread.take()
             && thread.join().is_err()
         {
-            eprintln!("ARM64 WHP watchdog thread panicked");
+            let _ = writeln!(std::io::stderr(), "ARM64 WHP watchdog thread panicked");
         }
     }
 }

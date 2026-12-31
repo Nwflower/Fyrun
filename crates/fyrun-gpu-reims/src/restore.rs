@@ -9,6 +9,7 @@ use super::{
     pool::Work,
     vmstate::{CHUNK, load_region, state},
 };
+use fyrun_core::vmstate::restore_scratch;
 use fyrun_types::{
     VmmError,
     guest_mem_ops::{guest_read_bytes, guest_write_bytes},
@@ -18,8 +19,6 @@ use std::{
     io::{BufReader, BufWriter, Read, Seek, Write},
     thread::{self, ThreadId},
 };
-
-use fyrun_core::vmstate::restore_scratch;
 
 pub(super) struct Journal {
     file: File,
