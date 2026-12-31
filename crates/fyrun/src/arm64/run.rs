@@ -6,12 +6,11 @@ use super::telemetry;
 use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
 use crate::shared::device_resources::ensure_distinct_disks;
 use fyrun_machine_arm64::platform::{
-    Arm64MachineBackends,
     boot_video::capture_boot_video_ppm,
     session::{LaunchOptions, RunOptions, RunningSession, ServiceExit, WindowOptions},
 };
 use fyrun_machine_arm64::{CpuState, ExitReason, SmpEngineKind, SmpRunOutcome};
-use fyrun_types::{BlockBackend, Gpa, GuestMemory, VmmError};
+use fyrun_types::{Gpa, GuestMemory, VmmError};
 use std::fs::File;
 use std::io::Write;
 use std::process::ExitCode;
@@ -227,48 +226,6 @@ fn validate_outputs_and_disks(a: &Arm64Args<'_>) -> Result<()> {
     ensure_distinct_disks(a.boot.aux.as_ref(), a.virtio_blk.as_ref())
 }
 
-fn prepare_backends(
-    a: &mut Arm64Args<'_>,
-    chosen: fyrun_machine_arm64::platform::FdtChosen,
-    library: Option<Arc<fyrun_host::HostLibrary>>,
-    writable_disks: &mut Vec<Arc<dyn BlockBackend>>,
-) -> Result<Arm64MachineBackends> {
-    let devices = crate::shared::device_resources::Devices::open(&a.devices, None)?;
-    let mut open_disk = |d: &crate::shared::device_options::Disk<'_>| -> Result<_> {
-        let backend = d.open(&a.devices)?;
-        if !d.ro {
-            writable_disks.push(Arc::clone(&backend));
-        }
-        Ok(backend)
-    };
-    let nvme_disk = a.nvme.as_ref().map(&mut open_disk).transpose()?;
-    let virtio_blk_disk = a.virtio_blk.as_ref().map(&mut open_disk).transpose()?;
-    let vmapple_aux_disk = a.boot.aux.as_ref().map(open_disk).transpose()?;
-    let mut backends = Arm64MachineBackends {
-        vmapple_firmware: a.firmware.take(),
-        plugin: a.plugin.take().map(|spec| spec.launch()).transpose()?,
-        nvme_disk,
-        virtio_blk_disk,
-        vmapple_aux_disk,
-        vmapple_ecid: a.boot.ecid.unwrap_or(u64::from(a.xnu)),
-        chosen,
-        tuning_profile: a.profile.take(),
-        virtio_gpu_display: a.display,
-        ..Default::default()
-    };
-    super::devices::attach(devices, &mut backends, &a.devices)?;
-    if let Some(lib) = library {
-        let opts = fyrun_machine_arm64::platform::NativeArm64GpuOptions {
-            connected_displays: 0,
-            loads_snapshot: a.load_state.is_some(),
-        };
-        // SAFETY: --reims-gpu-lib explicitly trusts the pinned native ABI. The
-        // launcher pins the module through machine destruction and quiescence.
-        backends = unsafe { backends.with_native_gpu_library(lib, opts) }?;
-    }
-    Ok(backends)
-}
-
 fn select_engine(
     a: &mut Arm64Args<'_>,
     machine: &fyrun_machine_arm64::Arm64Machine,
@@ -336,7 +293,8 @@ fn execute(
     validate_outputs_and_disks(&a)?;
     let initrd_range = plan.chosen.initrd_range;
     let mut writable_disks = Vec::new();
-    let backends = prepare_backends(&mut a, plan.chosen, library, &mut writable_disks)?;
+    let backends =
+        super::devices::prepare_backends(&mut a, plan.chosen, library, &mut writable_disks)?;
     let stdio_control = matches!(
         a.control,
         Some(fyrun_control::protocol::ControlEndpointSpec::Stdio)
