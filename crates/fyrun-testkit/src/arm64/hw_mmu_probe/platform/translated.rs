@@ -5,13 +5,15 @@
 use super::*;
 #[path = "../../../../monitor/abi.rs"]
 mod abi;
+mod mixed;
 use fyrun_jit::emit_x64::{Alu, Cc, Encoder, Reg::*, Rel32, Shift};
 use fyrun_jit::hardware::{FaultSite, lower_memory};
+pub use mixed::{verify_mixed, verify_rejections};
 
 const USER: usize = CODE + 4096;
 const HANDLER: usize = CODE + 0x500;
 const REMAP: usize = CODE + 0xc00;
-const ROOT: usize = abi::ROOT;
+const ROOT: usize = 0x20000;
 const _: () = assert!(
     abi::SHADOW == LEAVES
         && abi::RESULT == PF_COUNT
@@ -133,6 +135,50 @@ impl Monitor {
     }
 }
 
+fn install_image(
+    ram: &Ram,
+    image: &[u8],
+    boot: [u64; abi::WORDS],
+    sites: &[[u64; abi::SITE]],
+) -> Result<(), VmmError> {
+    if !abi::valid_sites(&boot, sites)
+        || image.get(..8) != Some(&abi::MAGIC.to_le_bytes())
+        || image.get(8..16) != Some(&abi::VERSION.to_le_bytes())
+        || image.get(16..abi::ENTRY) != Some(&boot[3].to_le_bytes())
+    {
+        return Err(VmmError::InvalidConfig(
+            "incompatible monitor image or layout".into(),
+        ));
+    }
+    // Remove the old entry and handlers even though this path never calls them.
+    ram.write(CODE, &[0; 4096])?;
+    ram.write(abi::IMAGE, image)?;
+    for (index, value) in boot.iter().enumerate() {
+        ram.write(abi::BOOT + index * 8, &value.to_le_bytes())?;
+    }
+    for (i, word) in sites.iter().flatten().enumerate() {
+        ram.write(abi::BOOT + (abi::WORDS + i) * 8, &word.to_le_bytes())?;
+    }
+    for addr in (abi::IMAGE..abi::IMAGE + abi::LIMIT)
+        .step_by(4096)
+        .chain([abi::BOOT])
+    {
+        ram.write(0x5000 + addr / 512, &(addr as u64 | 1).to_le_bytes())?;
+    }
+    for (vector, offset, flags) in [
+        (14, 0x40, 0x8e00u64),
+        (0x81, 0x80, 0xee00),
+        (0x80, 0xc0, 0xee00),
+        (0x82, 0x100, 0xee00),
+    ] {
+        let addr = (abi::IMAGE + offset) as u64;
+        let gate = (addr & 0xffff) | (8 << 16) | (flags << 32) | ((addr >> 16) << 48);
+        ram.write(0x8000 + vector * 16, &gate.to_le_bytes())?;
+    }
+
+    restrict_identity_alias(ram)
+}
+
 fn install(
     ram: &Ram,
     size: usize,
@@ -171,41 +217,23 @@ fn install(
             SECOND as u64,
             u64::from(readonly),
             resume as u64,
-            (resume + next.sites[1].offset) as u64,
-            ARM_PC,
+            ROOT as u64,
+            39,
             va as u64,
-            SOURCE,
+            WORDS.len() as u64,
         ];
-        if !abi::valid(&boot)
-            || image.get(..8) != Some(&abi::MAGIC.to_le_bytes())
-            || image.get(8..16) != Some(&abi::VERSION.to_le_bytes())
-            || image.get(16..abi::ENTRY) != Some(&boot[3].to_le_bytes())
-        {
-            return Err(VmmError::InvalidConfig(
-                "incompatible monitor image or layout".into(),
-            ));
+        let mut sites = Vec::new();
+        for (base, block) in [(USER, &first), (resume, &next)] {
+            for site in &block.sites {
+                sites.push([
+                    (base - USER + site.offset) as u64,
+                    site.pc,
+                    u64::from(site.write),
+                    (block_end - USER - 4) as u64,
+                ]);
+            }
         }
-        // Remove the old entry and handlers even though this path never calls them.
-        ram.write(CODE, &[0; 4096])?;
-        ram.write(abi::IMAGE, image)?;
-        for (index, value) in boot.iter().enumerate() {
-            ram.write(abi::BOOT + index * 8, &value.to_le_bytes())?;
-        }
-        for addr in (abi::IMAGE..abi::IMAGE + abi::LIMIT)
-            .step_by(4096)
-            .chain([abi::BOOT])
-        {
-            ram.write(0x5000 + addr / 512, &(addr as u64 | 1).to_le_bytes())?;
-        }
-        for (vector, offset, flags) in [
-            (14, 0x40, 0x8e00u64),
-            (0x81, 0x80, 0xee00),
-            (0x80, 0xc0, 0xee00),
-        ] {
-            let addr = (abi::IMAGE + offset) as u64;
-            let gate = (addr & 0xffff) | (8 << 16) | (flags << 32) | ((addr >> 16) << 48);
-            ram.write(0x8000 + vector * 16, &gate.to_le_bytes())?;
-        }
+        return install_image(ram, image, boot, &sites);
     } else {
         let mut pf = Monitor::new();
         pf.code.memory_imm(Alu::Cmp, Bp, 0, 0);
@@ -250,7 +278,12 @@ fn install(
         )?;
         ram.write(0x8810, &(0xee00_0008_0000u64 | REMAP as u64).to_le_bytes())?;
     }
-    // Remove user access through the original identity alias.
+    restrict_identity_alias(ram)
+}
+
+// Ram::tables grants ring 3 access to the timing probe's original data
+// pages. Only the shadow aperture should expose RAM in translated runs.
+fn restrict_identity_alias(ram: &Ram) -> Result<(), VmmError> {
     for addr in (DATA..SECOND + 0x4000).step_by(4096) {
         ram.write(0x5000 + addr / 512, &(addr as u64 | 3).to_le_bytes())?;
     }

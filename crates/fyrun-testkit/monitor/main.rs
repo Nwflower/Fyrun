@@ -1,13 +1,14 @@
-//! Freestanding single-vCPU monitor for the translated-memory differential.
-//! Only this guest image runs privileged instructions. No OS or allocator.
+//! Freestanding monitor. The only vCPU runs trusted, generated code in ring 3.
 #![no_std]
 #![no_main]
 mod abi;
+mod walk;
 use abi::*;
 use core::arch::{asm, global_asm};
+use walk::{Access, Fault, Mapping, Regime};
 
-// Exception stacks grow from TSS.RSP0 (16-byte aligned). Save the volatile
-// part of the translated register ABI before calling SysV Rust functions.
+// Preserve every SysV volatile GPR, including the JIT's R10 context.
+// A ring change pushes five words, #PF pushes one more. Align for CALL.
 global_asm!(r#"
 .section .entry,"ax"
 .global start
@@ -28,37 +29,11 @@ start:
     push 0x23
     push {user}
     iretq
-.org start - 24 + 0x40
-    mov rdx, [rsp + 16]
-    push r11
-    push rdi
-    push rsi
-    push rax
-    mov rdi, [rsp + 32]
-    mov rsi, [rsp + 40]
-    call fault
-    test eax, eax
-    pop rax
-    pop rsi
-    pop rdi
-    pop r11
-    jnz terminal
-    add rsp, 8
-    iretq
-terminal:
-    add rsp, 8
-    jmp complete
-.org start - 24 + 0x80
-    push r11
-    push rdi
-    push rsi
-    mov rdi, [rsp + 24]
-    call remap
-    pop rsi
-    pop rdi
-    pop r11
-    iretq
-.org start - 24 + 0xc0
+.org start - {entry} + 0x40
+    jmp page_fault
+.org start - {entry} + 0x80
+    jmp invalidate
+.org start - {entry} + 0xc0
 complete:
     push r11
     push rdi
@@ -70,8 +45,57 @@ complete:
     mov al, 0x5a
     out 0xe9, al
     ud2
+.org start - {entry} + 0x100
+    push rax
+    call slow
+    ud2
 .text
-"#, user = const USER, magic = const MAGIC, version = const VERSION);
+.macro save
+    push rax
+    push rcx
+    push rdx
+    push rdi
+    push rsi
+    push r8
+    push r9
+    push r10
+    push r11
+.endm
+.macro restore
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rsi
+    pop rdi
+    pop rdx
+    pop rcx
+    pop rax
+.endm
+page_fault:
+    save
+    push rax
+    mov rdi, [rsp+80]
+    mov rsi, [rsp+88]
+    mov rdx, [rsp+96]
+    call fault
+    test rax, rax
+    jz 1f
+    mov [rsp+88], rax
+1:
+    pop rax
+    restore
+    add rsp, 8
+    iretq
+invalidate:
+    save
+    mov rdi, [rsp+72]
+    call remap
+    restore
+    iretq
+.purgem save
+.purgem restore
+"#, entry = const ENTRY, user = const USER, magic = const MAGIC, version = const VERSION);
 
 fn read(p: usize) -> u64 {
     // SAFETY: callers use aligned supervisor words in identity-mapped RAM.
@@ -79,13 +103,23 @@ fn read(p: usize) -> u64 {
 }
 
 fn put(p: usize, v: u64) {
-    // SAFETY: fixed monitor-owned slots, with the only vCPU in ring 0.
+    // SAFETY: checked supervisor slots, with the only vCPU in ring 0.
     unsafe { (p as *mut u64).write_volatile(v) }
 }
 
 fn header() -> &'static [u64; WORDS] {
     // SAFETY: initialized and made read-only before entry, never remapped.
     unsafe { &*(BOOT as *const [u64; WORDS]) }
+}
+
+fn sites() -> &'static [[u64; SITE]] {
+    // SAFETY: valid(header) bounds count to 64 records within the RO boot page.
+    unsafe {
+        core::slice::from_raw_parts(
+            (BOOT + WORDS * 8) as *const [u64; SITE],
+            header()[13] as usize,
+        )
+    }
 }
 
 fn fail() -> ! {
@@ -100,13 +134,14 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn boot(x1: u64, x2: u64) {
-    if header()[12] != x1
-        || header()[13] != x2
-        || read(IMAGE + 16) != header()[3]
+extern "C" fn boot(x1: u64) {
+    let h = header();
+    if !valid(h)
+        || h[12] != x1
+        || read(IMAGE + 16) != h[3]
         || read(IMAGE) != MAGIC
         || read(IMAGE + 8) != VERSION
-        || !valid(header())
+        || !valid_sites(h, sites())
         || read(STATUS) != 0
     {
         fail();
@@ -114,80 +149,114 @@ extern "C" fn boot(x1: u64, x2: u64) {
     put(STATUS, READY);
 }
 
-fn leaf(va: usize, size: usize) -> usize {
-    let shift = size.trailing_zeros();
-    let index = |level: u32| ((va >> (shift + level * (shift - 3))) & (size / 8 - 1)) * 8;
-    let mut table = ROOT;
-    for (level, next) in [(2, 0x24000), (1, 0x28000)] {
-        let d = read(table + index(level));
-        if d != next | 3 {
-            fail();
-        }
-        table = (d & !3) as usize;
+fn translate(va: u64, access: Access) -> Result<Mapping, Fault> {
+    let h = header();
+    let regime = Regime {
+        root: h[10],
+        bits: h[11] as u32,
+        size: h[5] as usize,
+        mair: 0xff,
+        el: 0,
+        pan: false,
+        uao: false,
+        wxn: false,
+    };
+    let map = regime.walk(va, access, false, |addr| {
+        table_word(addr).then(|| read(addr))
+    })?;
+    let base = map.pa & !(h[5] - 1);
+    if base < 0x100000 || base > h[2] - h[5] {
+        return Err(Fault::OutsideRam);
     }
-    table + index(0)
+    Ok(map)
 }
 
-fn update(size: usize, frame: Option<u64>) {
+fn update(va: usize, frame: Option<u64>) {
+    let size = header()[5] as usize;
+    let start = va & !(size - 1);
+    if !(WINDOW..WINDOW * 2).contains(&start) {
+        fail();
+    }
     for offset in (0..size).step_by(4096) {
         put(
-            SHADOW + offset / 512,
+            SHADOW + (start - WINDOW + offset) / 512,
             frame.map_or(0, |p| p + offset as u64),
         );
-        // SAFETY: in ring 0, invalidate only the designated shadow window.
-        unsafe { asm!("invlpg [{}]", in(reg) WINDOW + offset, options(nostack)) }
+        // SAFETY: invalidate only a checked shadow aperture subpage.
+        unsafe { asm!("invlpg [{}]", in(reg) start+offset, options(nostack)) }
     }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn remap(ip: u64) {
     let h = header();
-    if ip != h[9] || read(RESULT) != 1 {
+    if ip != h[9] || read(RESULT + 8) != 0 {
         fail();
     }
-    let size = h[5] as usize;
-    put(leaf(WINDOW, size), h[7] | 0x443 | (h[8] << 7));
-    update(size, None);
+    let map = translate(h[12], Access::Read).unwrap_or_else(|_| fail());
+    if map.level != 3 || map.pa & !(h[5] - 1) != h[6] {
+        fail();
+    }
+    let attrs = read(map.slot) & !((0xffff_ffff_ffff & !(h[5] - 1)) | 0x80);
+    put(map.slot, h[7] | attrs | (h[8] << 7));
+    update(h[12] as usize, None);
+    put(RESULT + 8, 1);
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn fault(error: u64, ip: u64, cs: u64) -> u32 {
+extern "C" fn slow() -> ! {
+    put(SLOW, read(SLOW) + 1);
+    fail()
+}
+
+// Zero retries the original RIP. For a terminal fault return the exact
+// generated spill stub. No instruction after the fault may retire.
+#[unsafe(no_mangle)]
+extern "C" fn fault(error: u64, ip: u64, cs: u64) -> u64 {
     let va: u64;
-    // SAFETY: the exception gate has entered ring 0 with interrupts masked.
+    // SAFETY: the exception gate entered ring 0 with interrupts masked.
     unsafe { asm!("mov {}, cr2", out(reg) va, options(nostack, nomem)) }
-    let h = header();
-    let n = read(RESULT);
-    let (expected, disp, pc, flags) = match n {
-        0 => (USER as u64, 8, 0, 4),
-        1 => (h[9], 8, 12, 4),
-        2 if h[8] == 1 => (h[10], 24, 16, 7),
-        _ => fail(),
-    };
-    if (cs & 0xffff, ip, error, va) != (0x23, expected, flags, h[12] + disp) {
+    let [_, pc, write, abort] = lookup(sites(), ip).unwrap_or_else(|| fail());
+    if cs & 0xffff != 0x23
+        || error & !1 != 4 | (write << 1)
+        || !(WINDOW as u64..(WINDOW * 2) as u64).contains(&va)
+        || va & 7 != 0
+    {
         fail();
     }
-    let size = h[5] as usize;
-    let d = read(leaf(va as usize, size));
-    let expected_frame = if n == 0 { h[6] } else { h[7] };
-    if d != expected_frame | 0x443 | (if n == 0 { 0 } else { h[8] << 7 }) {
-        fail();
-    }
-    put(RESULT, n + 1);
-    put(RESULT + 16, h[11] + pc);
+    put(RESULT, read(RESULT) + 1);
+    put(RESULT + 16, pc);
     put(RESULT + 32, va);
-    if n == 2 {
-        put(RESULT + 24, 1);
-        put(RESULT + 40, (0x24 << 26) | (1 << 25) | (1 << 6) | 15);
-        return 1;
+    let access = if write != 0 {
+        Access::Write
+    } else {
+        Access::Read
+    };
+    match translate(va, access) {
+        Ok(m) if error & 1 == 0 => {
+            let base = m.pa & !(header()[5] - 1);
+            update(
+                va as usize,
+                Some(base | (1 << 63) | if m.writable { 7 } else { 5 }),
+            );
+            0
+        }
+        Err(Fault::Abort(fsc)) => {
+            put(RESULT + 24, 1);
+            put(
+                RESULT + 40,
+                (0x24 << 26) | (1 << 25) | (write << 6) | u64::from(fsc),
+            );
+            USER as u64 + abort
+        }
+        Err(Fault::Device | Fault::OutsideRam) => slow(),
+        _ => fail(),
     }
-    let access = if d & 0x80 == 0 { 7 } else { 5 };
-    update(size, Some((d & !(size as u64 - 1)) | (1 << 63) | access));
-    0
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn finish() {
-    if read(RESULT) != 2 + header()[8] || read(STATUS) != READY {
+    if read(STATUS) != READY {
         fail();
     }
     put(STATUS, COMPLETE);

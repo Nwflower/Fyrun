@@ -1,6 +1,8 @@
 //! E008: guest-local shadow PTE refill on WHP. No ARM translation is timed here.
 use fyrun_types::VmmError;
 
+mod tests;
+
 #[derive(Debug)]
 pub struct RefillProof {
     pub pf_count: u64,
@@ -37,7 +39,9 @@ pub struct ProbeReport {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use platform::translated::{verify_monitor_image, verify_translated_memory};
+pub use platform::translated::{
+    verify_mixed, verify_monitor_image, verify_rejections, verify_translated_memory,
+};
 pub use platform::{measure_hw_mmu_probe, verify_zero_vmexit_pf_refill};
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]

@@ -5,6 +5,9 @@ use crate::emit_x64::{Encoder, Reg, Reg::*};
 use fyrun_arm64::{Index, Instruction, Operand, decode};
 use fyrun_types::VmmError;
 
+mod mixed;
+pub use mixed::{FLAGS_OFFSET, MixedBlock, Recovery, lower_mixed, register_offset};
+
 /// X0..X5 remain live across faults. The monitor owns all other host GPRs.
 const LIVE: [Reg; 6] = [R11, Di, Si, R12, R13, R14];
 

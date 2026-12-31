@@ -120,7 +120,21 @@ fn standalone_monitor() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(proof.host_vm_exits, 1);
             assert_eq!(proof.checksum, baseline.checksum);
             println!("WHP standalone granule={size} readonly={readonly} {proof:?}");
+            for depth in 2..=4 {
+                for sub in (0..size).step_by(4096) {
+                    let mixed = fyrun_testkit::arm64::hw_mmu_probe::verify_mixed(
+                        &image, size, depth, readonly, sub,
+                    )?;
+                    assert_eq!(mixed.pf_count, proof.pf_count);
+                    assert_eq!(mixed.host_vm_exits, 1);
+                    println!(
+                        "WHP mixed granule={size} depth={depth} readonly={readonly} sub={sub} {mixed:?}"
+                    );
+                }
+            }
         }
+        fyrun_testkit::arm64::hw_mmu_probe::verify_rejections(&image, size)?;
+        println!("WHP rejected granule={size} unknown-site unaligned cross-page device bad-table");
     }
     Ok(())
 }
