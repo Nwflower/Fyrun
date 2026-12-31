@@ -32,6 +32,7 @@ pub(super) fn err(msg: impl ToString) -> VmmError {
 fn engine_name(kind: SmpEngineKind) -> &'static str {
     match kind {
         SmpEngineKind::Interpreter => "interp",
+        SmpEngineKind::Whp => "whp",
         #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
         SmpEngineKind::Jit => "jit",
     }
@@ -213,6 +214,7 @@ fn execute(
     mut a: Arm64Args<'_>,
     plan: super::args::Placement,
     library: Option<Arc<fyrun_host::HostLibrary>>,
+    whp_reported: &mut bool,
 ) -> Result<u8> {
     for (lbl, p) in [
         ("boot framebuffer", a.boot.ppm),
@@ -318,6 +320,7 @@ fn execute(
         eprintln!("[fyrun] ARM64 automatic selection: SSE2 profile on AVX2 host requires interp");
         a.engine = effective;
     }
+    effective.validate(&machine)?;
     let session = match a.load_state {
         Some(path) => session.restore(path, &zeros)?,
         None => session,
@@ -366,6 +369,25 @@ fn execute(
         )
     })();
     if let Ok(outcome) = &run_res {
+        if let Some(stats) = outcome.vcpus.first().and_then(|v| v.whp) {
+            *whp_reported = true;
+            let j = outcome.jit_stats;
+            eprintln!(
+                "[fyrun] ARM64 actual_engine=whp partition=created blocks={} hardware_retired={} slow_steps={} refills={} loads={} stores={} slow_instruction={} slow_memory={} slow_fetch={} interrupts={} guest_retired={} hardware_pct={:.2}",
+                j.native_entries,
+                j.native_retired,
+                j.slow_steps,
+                stats.refills,
+                stats.loads,
+                stats.stores,
+                stats.slow_instruction,
+                stats.slow_memory,
+                stats.slow_fetch,
+                stats.interrupts,
+                outcome.exec_stats.retired,
+                100.0 * j.native_retired as f64 / outcome.exec_stats.retired as f64,
+            );
+        }
         report_diagnostics(outcome, stop_cause.load(Ordering::Acquire));
     }
     eprintln!(
@@ -425,6 +447,31 @@ fn execute(
 }
 
 pub fn run(a: Arm64Args<'_>) -> std::result::Result<ExitCode, AppError> {
+    let whp = a.engine == SmpEngineKind::Whp;
+    let restore = a.load_state.is_some();
+    if whp {
+        eprintln!(
+            "[fyrun] ARM64 requested_engine=whp whp_target={} restore={restore}",
+            cfg!(all(windows, target_arch = "x86_64"))
+        );
+    }
+    let mut whp_reported = false;
+    let result = launch_arm64(a, &mut whp_reported);
+    if whp
+        && !whp_reported
+        && let Err(err) = &result
+    {
+        eprintln!(
+            "[fyrun] ARM64 requested_engine=whp actual_engine=none restore={restore} failed={err:?}"
+        );
+    }
+    result
+}
+
+fn launch_arm64(
+    a: Arm64Args<'_>,
+    whp_reported: &mut bool,
+) -> std::result::Result<ExitCode, AppError> {
     let plan = plan_placement(&a, PAGE as u64).map_err(|e| AppError::Runtime(e.to_string()))?;
     if a.xnu
         && super::args::is_macho(&plan.image)
@@ -435,7 +482,7 @@ pub fn run(a: Arm64Args<'_>) -> std::result::Result<ExitCode, AppError> {
         ));
     }
     crate::shared::native_gpu::launch(a.wave.gpu, "--reims-gpu-lib", |library, _| {
-        execute(a, plan, library)
+        execute(a, plan, library, whp_reported)
     })
     .map(ExitCode::from)
     .map_err(|e| AppError::Runtime(e.to_string()))

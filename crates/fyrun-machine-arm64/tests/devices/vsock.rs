@@ -351,10 +351,14 @@ fn worker_child() {
     peer.write_payload(&desc, b"pong").unwrap();
     peer.publish(desc).unwrap();
     peer.signal().unwrap();
+    // No request is outstanding while the parent saves and restores RAM.
+    // Bound that interval separately from the guest's request timeout.
     assert_eq!(
-        peer.wait_submission(TIMEOUT).unwrap(),
+        peer.wait_submission(Duration::from_secs(180)).unwrap(),
         WaitOutcome::Signaled
     );
+    let (_, data) = peer.try_request().unwrap().unwrap();
+    assert_eq!(data, b"stop");
     std::process::exit(17);
 }
 
@@ -414,6 +418,7 @@ fn attached_worker_roundtrip_snapshot_and_crash() {
     }
     m.restore_vmstate(&bytes).unwrap();
     // Trigger the failure from an actual guest PL011 write, then execute SYSTEM_OFF.
+    assert_eq!(plugin.state().unwrap(), ChannelState::Ready);
     let channel = plugin.clone();
     m.uart()
         .set_tx_sink(Some(Arc::new(move |_| {

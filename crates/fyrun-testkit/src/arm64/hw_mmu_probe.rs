@@ -1,6 +1,8 @@
 //! E008: guest-local shadow PTE refill on WHP. No ARM translation is timed here.
 use fyrun_types::VmmError;
 
+mod tests;
+
 #[derive(Debug)]
 pub struct RefillProof {
     pub pf_count: u64,
@@ -37,7 +39,9 @@ pub struct ProbeReport {
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use platform::translated::verify_translated_memory;
+pub use platform::translated::{
+    verify_mixed, verify_monitor_image, verify_rejections, verify_translated_memory,
+};
 pub use platform::{measure_hw_mmu_probe, verify_zero_vmexit_pf_refill};
 
 #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -398,9 +402,7 @@ mod platform {
         };
         // SAFETY: ram outlives the local partition, handle and scoped canceller on all paths.
         let token = unsafe { vm.map_region(Gpa(0), mapping) }?;
-        let mut cpu = vm.create_vcpu(0)?;
-        let result = run(&ram, &mut cpu);
-        drop(cpu);
+        let result = vm.create_vcpu(0).and_then(|mut cpu| run(&ram, &mut cpu));
         vm.unmap_region(token)?;
         result
     }
