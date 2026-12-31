@@ -79,6 +79,21 @@ python -B tools/bench compare --run <记录ID>
 - `.debug/bench/runs/<ID>/` 保存 result.json、report.md、串口及退出日志。measurements.json 提供省略本机路径、进程名和命令行的摘要。启动从创建进程到客体 READY。单项使用宿主单调时钟接收 BEGIN 和 END 的间隔。整机耗时含校验和关机。短任务对串口和系统调度敏感。
 - pin 仅接受 OK，保存可移植摘要至 `.debug/bench/baselines/<签名>/`。本机基线优先，其次读取[仓库基线](baselines/README.md)。签名必须匹配宿主、绑核、夹具、协议与档位。新采集自动对照，compare 可离线复核。负百分比表示耗时缩短。历史范围仅用于识别波动，不生成额外轮次。
 
+## ARM64 架构实验
+
+日常诊断沿用单轮。改变默认执行路径、宣称性能提升或验收阶段成果时，按[架构决策标准](../../docs/ARCHITECTURE.md#arm64-北极星目标与验收)执行正式 A/B。在实验记录或 PR 中逐项填写下表。
+
+| 时点 | 必填证据 |
+| --- | --- |
+| 改动前 | 真实任务、耗时分布、瓶颈假设、唯一变量、预期阈值和停止条件。预先选定主任务、计时起止点和不得回退的项目。 |
+| 对照准备 | 记录双方提交和二进制摘要、编译选项、请求与实际后端、客体和夹具指纹、PAuth 模式、vCPU 与宿主线程配置、内存、绑核和缓存状态。除实验变量外保持一致。先核对计算结果、异常与副作用、退出码、关机和进程清理。 |
+| 正式计时 | 固定同一组性能核，背景 CPU 不超过 10%，可用内存至少 8 GiB。至少 3 轮有效配对，按 A→B、B→A 交替。保留每轮原始记录、顺序、被排除的样本与原因。干扰或采样缺失使整对失效。 |
+| 复测与决策 | 逐项报告中位数、范围、最慢项、绝对差与相对变化。分列冷启、缓存命中、稳态和多核结果。附正确性差分、整机复测、未覆盖项及保留、撤回或待补证的理由。 |
+
+现有命令每次执行一轮。用 `FYRUN_BIN` 选择对应构建，按同一指纹重放，逐轮保存运行 ID。[ARM64 Linux 启动命令](suite/runner.py)显式选择 `jit`，替换二进制不会自动测到 WHP。硬件实验须另存显式选择后端的命令与实际执行日志。正式实验需额外核对后台采样和可用内存，`--wait-quiet` 和单轮 `OK` 只覆盖部分条件。
+
+单独采集带诊断开关的剖析数据，避免将采样开销混入正式计时。按客体 BEGIN/END 标记取计数器增量，启动与关机单列。若只有全程累计值，只能归因到整组。不要混用不同夹具、后端或缓存状态的记录补齐轮次。
+
 ## 可选对照与测试
 
 QEMU 从 PATH 或 FYRUN_QEMU_AARCH64 查找。Rootstock 需在 .debug/external/rootstock 准备[对应提交](https://github.com/steelbrain/rootstock/tree/40973d97b77df82c697debfa5941440446860b8a)，另需对应的 .debug/target-rootstock/x86_64-unknown-none/release/monitor 和 Cargo 缓存。运行 `python -B tools/bench prepare --rootstock` 构建独立的 [Linux 启动适配器](suite/root-linux/src/main.rs)，只在对照程序内链接上游。共享 rpi 内核可适配当前 WHP 地址宽度。板级设备树、计时器和监控核实现仍可能不同。
