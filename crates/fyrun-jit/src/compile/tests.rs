@@ -1,4 +1,4 @@
-use crate::{JitPlatform, Ram, Tier1JitEngine};
+use crate::{JitPlatform, Ram, SharedCodeCache, Tier1JitEngine};
 use fyrun_arm64::atomic::ExclusiveMonitor;
 use fyrun_arm64::{Platform, coherence::TlbiBroadcast};
 use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
@@ -102,7 +102,8 @@ fn short_budget_publication_and_smp_transition() -> Result<(), VmmError> {
     let code = [0x9100_0400u32, 0x17ff_ffff].map(u32::to_le_bytes).concat(); // ADD X0, X0, #1; B -4
     m.memory().write_gpa(Gpa(pc), &code)?;
     let bus = Bus(m.vcpu_platform(0)?, Cell::new(u8::MAX));
-    let mut jit = Tier1JitEngine::new(m.config().exec_config, bus, 0)?;
+    let cache = Arc::new(SharedCodeCache::new(1 << 20)?);
+    let mut jit = Tier1JitEngine::new_shared(m.config().exec_config, bus, 0, cache)?;
     jit.replace_state(m.initial_cpu_state())?;
     let slot = super::ibtc_slot(pc);
 

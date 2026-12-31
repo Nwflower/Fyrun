@@ -188,7 +188,7 @@ mod tests {
         let mut jit = Tier1JitEngine::new(cfg, m.vcpu_platform(0)?, 0)?;
         vm.replace_state(cpu.clone())?;
         jit.replace_state(cpu)?;
-        jit.vm.set_el0_trace(trace);
+        jit.set_el0_trace(trace);
         assert_eq!(vm.run(budget)?, jit.run(budget)?);
         assert_eq!(vm.state(), jit.state());
         Ok(jit)
