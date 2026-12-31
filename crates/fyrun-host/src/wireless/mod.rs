@@ -303,3 +303,37 @@ impl Drop for WirelessBusPeer {
         }
     }
 }
+
+impl fyrun_types::wireless::RadioPeer for WirelessBusPeer {
+    type Station = crate::net::HostNet;
+    fn address(&self) -> Address {
+        self.address()
+    }
+    fn try_batch(&self, tx: Vec<Transmission>) -> Result<bool> {
+        self.try_batch(tx)
+    }
+    fn try_recv(&self, queue: Queue) -> Result<Option<Reception>> {
+        self.try_recv(queue)
+    }
+    fn connected_acl(&self) -> Result<bool> {
+        self.stats().map(|s| s.connected_acl)
+    }
+    fn flush(&self, timeout: Duration) -> Result<()> {
+        self.flush(timeout)
+    }
+}
+
+impl fyrun_types::wireless::StationNetwork for crate::net::HostNet {
+    fn link_up(&self) -> bool {
+        self.link_up()
+    }
+    fn set_mac(&self, mac: Address) -> Result<()> {
+        self.set_mac(mac)
+    }
+    fn try_send_frame(&self, frame: &[u8]) -> Result<bool> {
+        Ok(matches!(self.send_frame(frame)?, crate::net::NetSend::Sent))
+    }
+    fn receive_frame(&self) -> Result<Option<Vec<u8>>> {
+        self.receive_frame()
+    }
+}

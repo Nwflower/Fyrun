@@ -1,18 +1,15 @@
 //! Legacy LE controller commands and complete H4 packets behind the USB transport.
-use crate::{
-    Result, device,
-    wireless::state::{Adapter, Image, Reader, blob, ensure, queue},
+use super::{
+    Result,
+    adapter::{Adapter, Image, Reader, blob, device, ensure, queue},
 };
-use fyrun_devices::wireless::BtBackend;
-use fyrun_host::{
-    net::HostNet,
-    wireless::{
-        Address, Advertising, MAX_ACL, Queue, Reception, Transmission as Tx, WirelessBusPeer,
-    },
+use crate::wireless::BtBackend;
+use fyrun_types::wireless::{
+    Address, Advertising, MAX_ACL, Queue, RadioPeer, Reception, StationNetwork, Transmission as Tx,
 };
 use std::{collections::VecDeque, sync::Arc};
 
-pub type HostBtAdapter = Adapter<Bluetooth>;
+pub type HostBtAdapter<P> = Adapter<Bluetooth, P>;
 const LIMIT: usize = 128;
 
 pub struct Bluetooth {
@@ -52,7 +49,7 @@ impl Bluetooth {
             filter_duplicates: self.filter,
         }
     }
-    fn pull(&mut self, peer: &WirelessBusPeer) -> Result<bool> {
+    fn pull(&mut self, peer: &impl RadioPeer) -> Result<bool> {
         match peer.try_recv(Queue::Bluetooth)? {
             Some(Reception::H4(b)) => {
                 self.input.push_back(b);
@@ -75,11 +72,11 @@ fn validate_h4(b: &[u8]) -> Result<Vec<u8>> {
 }
 impl Image for Bluetooth {
     const MAGIC: [u8; 4] = *b"HBT1";
-    fn ready(&self, p: &WirelessBusPeer) -> Result<()> {
+    fn ready(&self, p: &impl RadioPeer) -> Result<()> {
         // A live link belongs to two independent guests. Never rewind one end.
-        ensure(!p.stats()?.connected_acl)
+        ensure(!p.connected_acl()?)
     }
-    fn capture(&mut self, p: &WirelessBusPeer) -> Result<()> {
+    fn capture(&mut self, p: &impl RadioPeer) -> Result<()> {
         while self.input.len() < LIMIT && self.pull(p)? {}
         ensure(self.input.len() < LIMIT)
     }
@@ -126,16 +123,17 @@ impl Image for Bluetooth {
             offset,
         })
     }
-    fn publish(&self, _: Option<&HostNet>) -> Result<Vec<Tx>> {
+    fn publish(&self, _: Option<&dyn StationNetwork>) -> Result<Vec<Tx>> {
         Ok(vec![self.advertisement(), self.scanning()])
     }
 }
-impl HostBtAdapter {
-    pub fn new(peer: Arc<WirelessBusPeer>) -> Self {
+impl<P: RadioPeer> HostBtAdapter<P> {
+    pub fn new(peer: Arc<P>) -> Self {
         let id = peer.address();
         Self::create(id, Some(peer), None, false, Bluetooth::new(id))
     }
-    pub(crate) fn detached(id: Address) -> Self {
+    /// Detached validation only. Never performs live radio I/O.
+    pub fn detached(id: Address) -> Self {
         Self::create(id, None, None, false, Bluetooth::new(id))
     }
     fn submit(&self, tx: Tx) -> Result<()> {
@@ -240,7 +238,7 @@ impl HostBtAdapter {
         Ok(())
     }
 }
-impl BtBackend for HostBtAdapter {
+impl<P: RadioPeer> BtBackend for HostBtAdapter<P> {
     fn read(&self, dst: &mut [u8]) -> Result<usize> {
         self.with(|b| {
             if b.input.is_empty() && !b.pull(self.bus()?)? {

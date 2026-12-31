@@ -14,6 +14,7 @@ pub mod memory;
 pub mod plugin;
 pub mod storage;
 pub mod vmstate;
+pub mod wireless;
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

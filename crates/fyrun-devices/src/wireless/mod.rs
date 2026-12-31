@@ -1,4 +1,9 @@
 //! RWLN v1 PCI transport and USB Bluetooth HCI. Host policy lives in injected backends.
+mod adapter;
+mod radio_bt;
+mod radio_wlan;
+pub use radio_bt::HostBtAdapter;
+pub use radio_wlan::HostWlanAdapter;
 pub mod awdl;
 pub mod backend;
 mod bt_h4;
