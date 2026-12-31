@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 const WAIT_SLICE: Duration = Duration::from_millis(2);
-const DEFAULT_SLICE_BUDGET: u64 = 262_144;
+pub const DEFAULT_SLICE_BUDGET: u64 = 262_144;
 
 pub(super) struct SmpSync<'a> {
     pub(super) first_dispatch: Option<&'a super::startup::FirstSlice>,

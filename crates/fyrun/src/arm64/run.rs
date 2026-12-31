@@ -230,10 +230,10 @@ fn execute(
     ensure_distinct_disks(a.nvme.as_ref(), a.virtio_blk.as_ref())?;
     ensure_distinct_disks(a.boot.aux.as_ref(), a.nvme.as_ref())?;
     ensure_distinct_disks(a.boot.aux.as_ref(), a.virtio_blk.as_ref())?;
-    let devices = crate::shared::device_resources::Devices::open(&a.wave, None)?;
+    let devices = crate::shared::device_resources::Devices::open(&a.devices, None)?;
     let mut writable_disks: Vec<Arc<dyn BlockBackend>> = Vec::new();
     let mut open_disk = |d: &crate::shared::device_options::Disk<'_>| -> Result<_> {
-        let backend = d.open(&a.wave)?;
+        let backend = d.open(&a.devices)?;
         if !d.ro {
             writable_disks.push(Arc::clone(&backend));
         }
@@ -255,7 +255,7 @@ fn execute(
         virtio_gpu_display: a.display,
         ..Default::default()
     };
-    super::devices::attach(devices, &mut backends, &a.wave)?;
+    super::devices::attach(devices, &mut backends, &a.devices)?;
     if let Some(lib) = library {
         let opts = fyrun_machine_arm64::platform::NativeArm64GpuOptions {
             connected_displays: 0,
@@ -277,7 +277,7 @@ fn execute(
         }),
         native_display: a.boot.display,
         vsock: a.vsock_cid.map(|cid| (cid, a.vsock_socket.take())),
-        console_port: a.wave.console.map(str::to_owned),
+        console_port: a.devices.console.map(str::to_owned),
     };
     let mut zeros = Vec::new();
     let session = launch.prepare(plan.cfg, backends, |machine| {
@@ -481,7 +481,7 @@ fn launch_arm64(
             "Mach-O supplies its own segment addresses and entry".into(),
         ));
     }
-    crate::shared::native_gpu::launch(a.wave.gpu, "--reims-gpu-lib", |library, _| {
+    crate::shared::native_gpu::launch(a.devices.gpu, "--reims-gpu-lib", |library, _| {
         execute(a, plan, library, whp_reported)
     })
     .map(ExitCode::from)
