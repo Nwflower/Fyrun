@@ -6,6 +6,8 @@ use fyrun_arm64::{CpuState, FloatInsn, FloatOp, PauthPolicy};
 use fyrun_host::DualMappedCodeRegion;
 use fyrun_types::{HostSimdCap, VmmError};
 
+mod batch;
+
 #[test]
 #[allow(unsafe_code)]
 fn f16c_scalar_fixtures() -> Result<(), fyrun_types::VmmError> {
