@@ -1,9 +1,8 @@
 //! End-to-end tests for `fyrun arm64` and `fyrun run --arch arm64`.
 mod whp;
 
-use fyrun_machine_arm64::platform::{FDT_MAGIC, PL011_BASE, RAM_BASE, parse_header};
+use fyrun_machine_arm64::platform::{FDT_MAGIC, RAM_BASE, parse_header};
 use std::fs;
-
 use std::time::{Duration, Instant};
 
 use super::fixture::*;
