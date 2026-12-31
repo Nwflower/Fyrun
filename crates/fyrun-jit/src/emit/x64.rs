@@ -93,6 +93,7 @@ pub struct Encoder {
     pub(crate) staged: bool,
     pub(crate) checked_fp: bool,
     pub(crate) checked_fpcr: bool,
+    pub(crate) guest_mxcsr: bool,
     pub(crate) vectors: crate::xmm_cache::Vectors,
     pub(crate) simd: crate::probe::Simd,
     pub(crate) shared_leave: bool,

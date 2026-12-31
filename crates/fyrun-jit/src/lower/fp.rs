@@ -48,9 +48,15 @@ impl Encoder {
         self.imm(R9, 0);
     }
 
+    pub(crate) fn restore_mxcsr(&mut self) {
+        self.mem(false, &[0x0f, 0xae], 2, CTX, SAVED, false);
+    }
+
     pub(crate) fn finish_float(&mut self, pc: u64, word: u32) -> Result<(), VmmError> {
         self.mem(false, &[0x0f, 0xae], 3, CTX, STATUS, false);
-        self.mem(false, &[0x0f, 0xae], 2, CTX, SAVED, false);
+        if !self.guest_mxcsr {
+            self.restore_mxcsr();
+        }
         self.load(Dx, CTX, STATUS, 4, false);
         self.mov(Ax, Dx, false);
         // IE, ZE, OE, UE require reference handling. DE is benign with FZ=0.

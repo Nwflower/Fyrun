@@ -487,6 +487,7 @@ pub(super) fn lower(
             }
         }
         code.prefix += 1;
+        code.finish_indexed_run(ir.nodes.get(index + 1));
         pc = pc.wrapping_add(4);
     }
     if !block.terminal
