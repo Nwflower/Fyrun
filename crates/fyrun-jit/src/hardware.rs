@@ -6,7 +6,9 @@ use fyrun_arm64::{Index, Instruction, Operand, decode};
 use fyrun_types::VmmError;
 
 mod mixed;
+mod runtime;
 pub use mixed::{FLAGS_OFFSET, MixedBlock, Recovery, lower_mixed, register_offset};
+pub use runtime::{RamAccess, RuntimeBlock, lower_runtime};
 
 /// X0..X5 remain live across faults. The monitor owns all other host GPRs.
 const LIVE: [Reg; 6] = [R11, Di, Si, R12, R13, R14];

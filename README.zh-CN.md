@@ -45,6 +45,8 @@ cargo run --locked --release -- --help
 
 查看帮助和检查环境无需镜像。启动系统所需的镜像和固件请自行准备。
 
+Windows x64 上可用 `fyrun arm64 --engine whp --cpus 1` 试用硬件辅助翻译。当前仅支持单核 `linux-virt`，默认执行器保持不变。适用范围和验证方法见[命令参考](docs/reference/cli-and-control.md)。
+
 ## ARM64 Linux 性能对比
 
 在 i7-12700K 上用单个 vCPU 测试了 12 项负载。同一项目的三个 ARM64 引擎共用内核与客体镜像，各取一次通过校验和噪声检查的结果。

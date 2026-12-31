@@ -45,6 +45,8 @@ If FyRun is already on your `PATH`, run `fyrun --help`.
 
 You can check your setup without a disk image. To boot a system, supply your own images and any required firmware.
 
+On Windows x64, `fyrun arm64 --engine whp --cpus 1` opts into experimental hardware-assisted translation for single-vCPU `linux-virt` guests. The default engine is unchanged. See the [CLI reference](docs/reference/cli-and-control.md) for limits and verification steps.
+
 Guides in Chinese · [Setup and examples](docs/guides/quickstart.md) · [CLI and control protocol](docs/reference/cli-and-control.md) · [Architecture](docs/ARCHITECTURE.md)
 
 ## ARM64 Linux benchmarks

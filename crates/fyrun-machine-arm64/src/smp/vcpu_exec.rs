@@ -17,12 +17,25 @@ pub(crate) enum SpawnFault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmpEngineKind {
     Interpreter,
+    Whp,
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     Jit,
 }
 
+#[derive(Default, Debug, Clone, Copy)]
+pub struct WhpStats {
+    pub refills: u64,
+    pub loads: u64,
+    pub stores: u64,
+    pub slow_instruction: u64,
+    pub slow_memory: u64,
+    pub slow_fetch: u64,
+    pub interrupts: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct VcpuExit {
+    pub whp: Option<WhpStats>,
     pub vcpu: u16,
     pub reason: ExitReason,
     pub retired: u64,
@@ -54,6 +67,8 @@ pub(super) struct VcpuExec {
 }
 
 enum Engine {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Whp(Box<super::whp::Executor>),
     Interp(Box<Interpreter<Arm64VcpuPlatform>>),
     #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
     Jit(Box<fyrun_jit::Tier1JitEngine<Arm64VcpuPlatform>>),
@@ -74,6 +89,16 @@ impl VcpuExec {
         let cfg = machine.config().exec_config;
         let plat = machine.vcpu_platform(vcpu)?;
         let engine = match kind {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            SmpEngineKind::Whp => {
+                let mut vm = Interpreter::new(cfg, TranslationMode::SoftTlb, plat, vcpu)?;
+                vm.set_el0_trace(trace);
+                Engine::Whp(Box::new(super::whp::Executor::new(vm, _telemetry_enabled)?))
+            }
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            SmpEngineKind::Whp => {
+                return Err(VmmError::Unsupported("ARM64 WHP requires Windows x86-64"));
+            }
             SmpEngineKind::Interpreter => {
                 let mut vm = Interpreter::new(cfg, TranslationMode::SoftTlb, plat, vcpu)?;
                 vm.set_el0_trace(trace);
@@ -107,8 +132,18 @@ impl VcpuExec {
         matches!(&self.engine, Engine::Jit(jit) if jit.has_private_cache())
     }
 
+    pub(super) fn whp_stats(&self) -> Option<WhpStats> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Engine::Whp(whp) = &self.engine {
+            return Some(whp.stats);
+        }
+        None
+    }
+
     pub(super) fn exit_profile(&self) -> Option<ExitProfile> {
         match &self.engine {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Engine::Whp(_) => None,
             Engine::Interp(_) => None,
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             Engine::Jit(jit) => jit.enabled_exit_profile(),
@@ -117,6 +152,8 @@ impl VcpuExec {
 
     pub(super) fn stats(&self) -> (crate::ExecutionStats, super::JitStats, u8) {
         match &self.engine {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Engine::Whp(w) => (w.vm.stats(), w.jit, w.vm.state().pstate.el),
             Engine::Interp(vm) => (vm.stats(), Default::default(), vm.state().pstate.el),
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             Engine::Jit(jit) => (jit.execution_stats(), jit.stats(), jit.state().pstate.el),
@@ -126,6 +163,8 @@ impl VcpuExec {
     pub(super) fn replace_state(&mut self, state: CpuState) -> Result<(), VmmError> {
         self.batch = INITIAL_BATCH;
         match &mut self.engine {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Engine::Whp(w) => w.vm.replace_state(state),
             Engine::Interp(vm) => vm.replace_state(state),
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             Engine::Jit(jit) => jit.replace_state(state),
@@ -181,6 +220,8 @@ impl VcpuExec {
 
     fn run(&mut self, budget: u64) -> Result<RunOutcome, VmmError> {
         match &mut self.engine {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Engine::Whp(w) => w.run(budget),
             Engine::Interp(vm) => vm.run(budget),
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             Engine::Jit(jit) => jit.run(budget),
@@ -189,6 +230,8 @@ impl VcpuExec {
 
     pub(super) fn state(&self) -> CpuState {
         match &self.engine {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Engine::Whp(w) => w.vm.state().clone(),
             Engine::Interp(vm) => vm.state().clone(),
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             Engine::Jit(jit) => jit.state().clone(),
@@ -197,6 +240,8 @@ impl VcpuExec {
 
     pub(super) fn platform(&self) -> &Arm64VcpuPlatform {
         match &self.engine {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Engine::Whp(w) => w.vm.platform(),
             Engine::Interp(vm) => vm.platform(),
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             Engine::Jit(jit) => jit.platform(),

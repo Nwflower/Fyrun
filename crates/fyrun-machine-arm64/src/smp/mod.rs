@@ -9,10 +9,12 @@ mod telemetry;
 mod tests;
 mod vcpu_exec;
 mod wake;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod whp;
 
 pub use crate::coherence::{CoherenceEvent, TlbiBroadcast, TlbiEvents};
 pub use crate::stats::JitStats;
 pub use runner::Arm64SmpRunner;
 pub use telemetry::{LiveTelemetry, VcpuSample};
-pub use vcpu_exec::{SmpEngineKind, SmpRunOutcome, VcpuExit};
+pub use vcpu_exec::{SmpEngineKind, SmpRunOutcome, VcpuExit, WhpStats};
 pub use wake::VcpuWake;

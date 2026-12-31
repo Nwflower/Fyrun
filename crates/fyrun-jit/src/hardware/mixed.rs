@@ -39,7 +39,7 @@ impl MixedBlock {
     }
 }
 
-fn complete(out: &mut Encoder) {
+pub(super) fn complete(out: &mut Encoder) {
     out.regs.spill(out);
     out.store_pins();
     out.bytes.extend([0xcd, 0x80, 0x0f, 0x0b]);

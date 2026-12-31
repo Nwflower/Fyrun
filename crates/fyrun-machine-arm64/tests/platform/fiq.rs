@@ -1,5 +1,4 @@
 //! Synthetic EL1 sequences for the Group 0 timer and interrupt interface.
-
 use crate::common::*;
 use fyrun_arm64::{CpuState, ExitReason, Platform};
 use fyrun_machine_arm64::gic::sysreg::{
@@ -133,6 +132,7 @@ fn sgi0r_targets_group_zero_and_wakes_the_runner() {
 
 fn execute(m: Arm64Machine, cpu: CpuState, steps: u64, kind: SmpEngineKind) -> CpuState {
     match kind {
+        SmpEngineKind::Whp => unreachable!("software engine differential"),
         SmpEngineKind::Interpreter => run_interpreter(m, cpu, steps).0.state().clone(),
         #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
         SmpEngineKind::Jit => run_jit(m, cpu, steps).0.state().clone(),

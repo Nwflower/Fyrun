@@ -40,7 +40,7 @@ ALLOWLIST = {
     "fyrun-machine-x86": BOARDS | BACKENDS,
     "fyrun-arm64": {"fyrun-types", "fyrun-memory"},
     "fyrun-jit": {"fyrun-types", "fyrun-host", "fyrun-arm64"},
-    "fyrun-machine-arm64": BOARDS | CPU,
+    "fyrun-machine-arm64": BOARDS | CPU | {"fyrun-hypervisor-whp"},
     "fyrun-testkit": (BOARDS - {"fyrun-gpu-native", "fyrun-gpu-reims"}) | MACHINES | CPU | BACKENDS,
     "fyrun": {
         "fyrun-types", "fyrun-control", "fyrun-host", "fyrun-storage", "fyrun-devices",
