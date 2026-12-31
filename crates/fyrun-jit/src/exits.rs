@@ -87,6 +87,7 @@ struct ExitState {
     vectors: super::xmm_cache::Vectors,
     pending: Option<bool>,
     staged: bool,
+    guest_mxcsr: bool,
     prefix: i8,
     hits: i8,
     loop_blocks: i8,
@@ -112,6 +113,7 @@ impl Encoder {
             vectors: self.vectors,
             pending: self.pending,
             staged: self.staged,
+            guest_mxcsr: self.guest_mxcsr,
             prefix: self.prefix,
             hits: self.hits,
             loop_blocks: self.loop_blocks,
@@ -119,6 +121,9 @@ impl Encoder {
     }
 
     fn commit_exit(&mut self, state: ExitState) {
+        if state.guest_mxcsr {
+            self.restore_mxcsr();
+        }
         state.regs.spill(self);
         self.spill_vectors(state.vectors);
         self.write_flags(state.pending, NZCV);

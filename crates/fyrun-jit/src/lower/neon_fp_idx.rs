@@ -1,10 +1,36 @@
 //! Indexed FP elements from validated VectorExt words (see neon/fp_ext_decode).
 use crate::emit::sse::Xmm::*;
 use crate::emit::x64::Encoder;
-use fyrun_arm64::{FloatInsn, FloatOp};
+use crate::ir::IrNode;
+use fyrun_arm64::{FloatInsn, FloatOp, Instruction, IsaExt, MemExt};
 use fyrun_types::VmmError;
 
+pub(super) fn is_indexed_fp(word: u32) -> bool {
+    word & 0x8f00_0400 == 0x0f00_0000
+}
+
+fn continues_run(node: &IrNode) -> bool {
+    match node.insn {
+        Ok(Instruction::Nop) => true,
+        Ok(Instruction::MemExt(MemExt::IsaExt(IsaExt::VectorExt { .. }))) => {
+            is_indexed_fp(node.word)
+        }
+        _ => node
+            .access
+            .is_some_and(|a| a.transfer.vector && a.transfer.load),
+    }
+}
+
 impl Encoder {
+    // Keep the guest environment only across indexed arithmetic and inline
+    // vector loads/prefetches. A side exit restores its own saved host state.
+    pub(crate) fn finish_indexed_run(&mut self, next: Option<&IrNode>) {
+        if self.guest_mxcsr && !next.is_some_and(continues_run) {
+            self.restore_mxcsr();
+            self.guest_mxcsr = false;
+        }
+    }
+
     pub(crate) fn neon_fp_indexed(
         &mut self,
         pc: u64,
@@ -61,7 +87,12 @@ impl Encoder {
         };
         self.read_vector(elem, rm);
         self.pshufd(elem, elem, shuffle);
-        self.begin_float();
+        // Every operation checks its result before committing. Only benign DE
+        // and sticky PE can reach the next one, with no intervening FPSR write.
+        if !self.guest_mxcsr {
+            self.begin_float();
+            self.guest_mxcsr = true;
+        }
         if let FloatOp::Fused { neg_product, .. } = op {
             // V[F/N]MADD231 X0, X1, X2 = X0 +/- X1 * X2 (one rounding).
             self.fused(i, if neg_product { 0xbc } else { 0xb8 });

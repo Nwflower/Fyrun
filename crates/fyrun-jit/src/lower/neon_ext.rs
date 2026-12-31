@@ -13,7 +13,7 @@ impl Encoder {
         rn: u8,
         rm: u8,
     ) -> Result<bool, VmmError> {
-        if w & 0x8f00_0400 == 0x0f00_0000 {
+        if super::neon_fp_idx::is_indexed_fp(w) {
             return self.neon_fp_indexed(pc, w, rd, rn, rm);
         }
         if w & 0x8f80_0400 == 0x0f00_0400 {
