@@ -335,6 +335,10 @@ impl Platform for PlatformContext {
 impl fyrun_jit::JitPlatform for PlatformContext {
     const INLINE_CORE_REGS: bool = true;
 
+    fn pac_hvc_fast(&self) -> Option<Arc<dyn fyrun_arm64::native::PacHvcFast>> {
+        self.psci.fast_handler()
+    }
+
     fn ram(&self) -> Option<fyrun_jit::Ram<'_>> {
         Some(match &self.fw_lease {
             Some(fw) => fyrun_jit::Ram::DualLease {

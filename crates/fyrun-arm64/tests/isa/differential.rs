@@ -210,14 +210,25 @@ fn mapped(shift: u8, words: &[u32]) -> (Bus, CpuState) {
 #[test]
 fn inline_tlb_hit_miss_and_invalidation() {
     for shift in [12, 14] {
-        for flush in [0xd508871f, 0xd5182002, 0xd5182043, 0xd518a204, 0xd5181005] {
+        for (flush, changed) in [
+            (0xd508871f, true), // TLBI VMALLE1
+            (0xd5182002, true), // TTBR0 ASID switch
+            (0xd5182043, true),
+            (0xd5182043, false), // TCR
+            (0xd518a204, true),
+            (0xd518a204, false), // MAIR
+            (0xd5181005, true),
+            (0xd5181005, false), // SCTLR.WXN
+        ] {
             let (bus, mut s) = mapped(shift, &[LDR, STR, flush, LDR, STR]);
             s.x[2] = s.sys.ttbr0_el1 ^ (1 << 48);
-            s.x[3] = s.sys.tcr_el1;
-            s.x[4] = s.sys.mair_el1;
-            s.x[5] = s.sys.sctlr_el1;
+            let toggle = u64::from(changed);
+            s.x[3] = s.sys.tcr_el1 ^ (toggle << 37);
+            s.x[4] = s.sys.mair_el1 ^ toggle;
+            s.x[5] = s.sys.sctlr_el1 ^ (toggle << 19);
             let stats = compare(bus, s, 5, 16384).stats();
-            assert_eq!((stats.fast_hits, stats.fast_misses), (2, 2));
+            let expected = if changed { (2, 2) } else { (3, 1) };
+            assert_eq!((stats.fast_hits, stats.fast_misses), expected);
         }
     }
     // One 16 KiB tag covers all four 4 KiB host pages.

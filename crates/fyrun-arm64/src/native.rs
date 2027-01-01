@@ -2,6 +2,7 @@
 //! Memory, live register state and translation results share a single entry lifetime.
 use crate::atomic::{AtomicOp, ExclusiveMonitor};
 pub use crate::decode::{ones, ror, sign};
+pub use crate::exec::sys::SCTLR_TLB_MASK;
 pub use crate::exit_profile::TOP_SLOW;
 use crate::interp::Trap;
 pub use crate::neon::exec_vector;
@@ -148,6 +149,26 @@ impl ExclusiveMonitor {
     }
 }
 
+/// Native EL1 HVC #0 service. A successful call may change only X0, X2,
+/// X3, the caller's keys and private PAC state. Never access guest memory,
+/// reenter the engine or change power state. Declines and errors have no effects.
+pub trait PacHvcFast: Send + Sync {
+    fn handle_pac_hvc(
+        &self,
+        vcpu: u16,
+        x: &mut [u64; 31],
+        keys: &mut crate::PauthKeys,
+    ) -> Result<bool, VmmError>;
+}
+
+/// The VMApple calls with the restricted PAC-only side effects.
+pub fn is_pac_hvc_fn(id: u64) -> bool {
+    matches!(
+        id,
+        0xc100_0000 | 0xc100_0001 | 0xc100_0003 | 0xc100_0004 | 0xc100_0005
+    )
+}
+
 /// Return only contiguous, side-effect-free RAM. The physical bus must agree
 /// with this range. DMA, external writers and remapping require quiescing
 /// the CPU and calling invalidate_all before resumption.
@@ -155,6 +176,11 @@ pub trait JitPlatform: Platform {
     /// Opt in only when platform hooks never override core system registers.
     /// Keep this choice stable throughout a native entry, including trap transitions.
     const INLINE_CORE_REGS: bool = false;
+
+    /// The handler remains bound for the engine lifetime, like the monitor.
+    fn pac_hvc_fast(&self) -> Option<std::sync::Arc<dyn PacHvcFast>> {
+        None
+    }
 
     fn ram(&self) -> Option<Ram<'_>>;
 

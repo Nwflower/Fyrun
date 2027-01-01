@@ -195,6 +195,12 @@ fn mmu_register_writes_evict_all_three_regimes() -> Result<(), VmmError> {
     // MSR SCTLR_EL1/TCR_EL1/MAIR_EL1, X2
     for msr in [0xd518_1002, 0xd518_2042, 0xd518_a202] {
         let mut e = Engines::warm_data_then_abort(&[msr])?;
+        if msr == 0xd518_1002 {
+            for vm in [&mut e.cached, &mut e.jit.vm, &mut e.walk] {
+                let cpu = vm.native_entry().cpu;
+                cpu.x[2] = cpu.sys.sctlr_el1 | (1 << 19); // WXN changes cached execute permission.
+            }
+        }
         e.run(1)?;
         e.assert_cached_data(None);
     }

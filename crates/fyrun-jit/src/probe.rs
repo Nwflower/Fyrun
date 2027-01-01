@@ -24,11 +24,11 @@ fn head_exclusive(word: u32) -> bool {
 // Loads, translation-only cache probes and computations with no patched successors.
 // Indirect branches use the caller's store-mode-specific IBTC.
 pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
-    use fyrun_arm64::Instruction::{Branch, Dc, Ic, IntExt, Integer, Nop};
+    use fyrun_arm64::Instruction::{Branch, Dc, Hvc, Ic, IntExt, Integer, Nop};
     ir.nodes.iter().all(|node| {
         matches!(
             node.insn,
-            Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. } | Dc { .. } | Ic { .. })
+            Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. } | Dc { .. } | Hvc(0) | Ic { .. })
         ) || node.access.is_some_and(|a| a.transfer.load)
     })
 }
@@ -147,6 +147,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             self.vm.pauth_policy(),
             smp,
             self.vm.platform().cntvct_fast_path(),
+            self.jit_ctx.pac_hvc.is_some(),
             lockfree_smp_store,
             watch,
             (
@@ -212,6 +213,7 @@ impl MissCompiler<'_> {
                 self.policy,
                 key.context.smp,
                 platform.cntvct_fast_path(),
+                key.context.mode.fast_pac_hvc,
                 false,
                 key.context.watch,
                 (

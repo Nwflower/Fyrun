@@ -229,6 +229,10 @@ impl IrNode {
                     }
                 }
             }
+            I::Hvc(0) => {
+                self.uses = gpr(0) | gpr(1) | gpr(2);
+                self.defs = gpr(0) | gpr(2) | gpr(3);
+            }
             I::System { read, register, rt } => {
                 if read {
                     self.defs = gpr(rt);

@@ -4,7 +4,7 @@ use super::{ATOMIC, BLOCK, EXCLUSIVE, GLOBAL, IC_CLEAN, Layout, READ, Slot, WRIT
 use crate::engine::Tier1JitEngine;
 use crate::probe::Invalidation;
 use crate::ram::{CodeWindows, JitPlatform, RamExt, Window};
-use fyrun_arm64::native::Tag;
+use fyrun_arm64::native::{SCTLR_TLB_MASK, Tag, is_pac_hvc_fn};
 use fyrun_arm64::{
     AccessKind, ExecutionStats, Instruction, Interpreter, Invalidate, Platform, StepOutcome,
 };
@@ -154,7 +154,12 @@ pub(crate) struct MmuSnapshot {
     pstate: (u8, bool, bool),
     pub ttbr0: u64,
     pub ttbr1: u64,
-    regs: [u64; 6],
+    sctlr: u64,
+    tcr: u64,
+    mair: u64,
+    cpacr: u64,
+    cntkctl: u64,
+    invalidations: u64,
 }
 
 impl MmuSnapshot {
@@ -164,27 +169,14 @@ impl MmuSnapshot {
             pstate: (c.pstate.el, c.pan, c.uao),
             ttbr0: s.ttbr0_el1,
             ttbr1: s.ttbr1_el1,
-            regs: [
-                s.sctlr_el1,
-                s.tcr_el1,
-                s.mair_el1,
-                s.cpacr_el1,
-                s.cntkctl_el1,
-                vm.stats().tlb_invalidations,
-            ],
+            sctlr: s.sctlr_el1,
+            tcr: s.tcr_el1,
+            mair: s.mair_el1,
+            cpacr: s.cpacr_el1,
+            cntkctl: s.cntkctl_el1,
+            invalidations: vm.stats().tlb_invalidations,
         }
     }
-}
-
-fn is_pac_hvc_fn(id: u64) -> bool {
-    matches!(
-        id,
-        0xc100_0000 | 0xc100_0001 | 0xc100_0003 | 0xc100_0004 | 0xc100_0005
-    )
-}
-
-fn sysreg_flushes_all(id: u16) -> bool {
-    matches!(id, 0xc080 | 0xc082 | 0xc102 | 0xc510 | 0xc708)
 }
 
 impl<P: JitPlatform> Tier1JitEngine<P> {
@@ -453,17 +445,28 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && self.vm.local_ic() == LocalIc::None
             && !self.vm.writes_hit(|_| true)
             && MmuSnapshot::capture(&self.vm) == prev_mmu;
-        // Both UAO writes only select FAST vs FAST_EL0 for LDTR/STTR. Dispatch
-        // keys code on UAO and syncs the active IBTC before native re-entry.
+        // UAO and alignment/EL0 access checks specialize the block context.
+        // Dispatch syncs the corresponding IBTC before native re-entry.
         let must_flush = out != StepOutcome::Exception
-            && (insn.is_none()
-                || matches!(insn, Some(Instruction::Smc(_)))
-                || (matches!(insn, Some(Instruction::Hvc(_))) && !pac_hvc_only)
-                || matches!(
-                    insn,
-                    Some(Instruction::System { read: false, register, .. })
-                        if sysreg_flushes_all(register)
-                ));
+            && match insn {
+                None | Some(Instruction::Smc(_)) => true,
+                Some(Instruction::Hvc(_)) => !pac_hvc_only,
+                Some(Instruction::System {
+                    read: false,
+                    register,
+                    ..
+                }) => {
+                    let sys = &self.vm.state().sys;
+                    match register {
+                        0xc080 => (prev_mmu.sctlr ^ sys.sctlr_el1) & SCTLR_TLB_MASK != 0,
+                        0xc102 => prev_mmu.tcr != sys.tcr_el1,
+                        0xc510 => prev_mmu.mair != sys.mair_el1,
+                        0xc082 | 0xc708 => true,
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
         if must_flush {
             self.clear_fast();
         } else if out != StepOutcome::Exception && !write_evicted {

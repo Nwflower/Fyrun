@@ -84,7 +84,13 @@ impl TlbBank {
             && prev != norm
         {
             self.ibtc.clear();
-            if prev.smp != norm.smp || prev.mmu != norm.mmu || prev.layout != norm.layout {
+            // SP and data alignment checks live in the generated code.
+            if prev.smp != norm.smp
+                || prev.mmu != norm.mmu
+                || prev.layout.mask != norm.layout.mask
+                || prev.layout.lower != norm.layout.lower
+                || prev.layout.upper != norm.layout.upper
+            {
                 self.tlb.clear_fast();
             }
         }

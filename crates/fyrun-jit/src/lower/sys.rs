@@ -27,6 +27,7 @@ enum Source {
 pub(crate) struct SysMode {
     source: Source,
     pub(crate) user: bool,
+    pub(crate) fast_pac_hvc: bool,
     pub(crate) uao: bool,
     pub(crate) core_regs: bool,
     pub(crate) uma: bool,
@@ -150,11 +151,13 @@ pub(crate) fn make_exec_ctx(
     policy: fyrun_arm64::PauthPolicy,
     smp: bool,
     cntvct: CntvctFastPath,
+    fast_pac_hvc: bool,
     lockfree_smp_store: bool,
     watch: bool,
     polls: (bool, bool, bool, bool),
 ) -> (IbtcContext, Option<Arc<dyn fyrun_arm64::CounterSource>>) {
-    let (mode, timer) = SysMode::new(cpu, cntvct, lockfree_smp_store, polls);
+    let (mut mode, timer) = SysMode::new(cpu, cntvct, lockfree_smp_store, polls);
+    mode.fast_pac_hvc = fast_pac_hvc;
     let ctx = IbtcContext {
         el: cpu.pstate.el,
         mmu: cpu.sys.sctlr_el1 & 1 != 0,
@@ -207,6 +210,30 @@ pub(crate) extern "C" fn jit_cntvct_helper(ctx: &mut JitContext, id: u32) -> u64
     };
     match result {
         Ok(value) => value,
+        Err(error) => {
+            ctx.sys_error = Some(error);
+            ctx.sys_failed = 1;
+            0
+        }
+    }
+}
+
+pub(crate) extern "C" fn jit_pac_hvc_helper(ctx: &mut JitContext) -> u32 {
+    if !fyrun_arm64::native::is_pac_hvc_fn(ctx.x[0]) {
+        return 0;
+    }
+    let Some(handler) = &ctx.pac_hvc else {
+        return 0;
+    };
+    let mut keys = ctx.pauth_keys();
+    match handler.handle_pac_hvc(ctx.vcpu as u16, &mut ctx.x, &mut keys) {
+        Ok(true) => {
+            ctx.keys = [keys.ia, keys.ib, keys.da, keys.db];
+            ctx.key_ga = keys.ga;
+            ctx.keys_dirty = true;
+            1
+        }
+        Ok(false) => 0,
         Err(error) => {
             ctx.sys_error = Some(error);
             ctx.sys_failed = 1;
@@ -447,10 +474,7 @@ impl Encoder {
         Ok(true)
     }
 
-    fn timer_read(&mut self, pc: u64, word: u32, id: u16) -> Result<(), VmmError> {
-        self.stage_flags();
-        // Evict only volatile vector mappings. SysV also clobbers two
-        // guest GPR mappings (RSI and RDI). R10 holds the context on both.
+    fn evict_volatile_vectors(&mut self) {
         let volatile = if cfg!(windows) {
             3
         } else {
@@ -459,6 +483,32 @@ impl Encoder {
         for &xmm in &crate::xmm_cache::HOST[..volatile] {
             self.borrow_scratch(xmm);
         }
+    }
+
+    pub(crate) fn pac_hvc(&mut self, pc: u64, word: u32) {
+        self.stage_flags();
+        self.evict_volatile_vectors();
+        // The handler sees the complete GPR file and may replace X0, X2 and X3.
+        std::mem::take(&mut self.regs).spill(self);
+        self.store(CTX, slot(0), X0_REG, 8);
+        self.push(CTX); // align RSP
+        #[cfg(windows)]
+        self.immediate(Alu::Sub, Sp, 32);
+        self.mov(ARG, CTX, true);
+        self.load(Ax, CTX, PAC_HVC_FN, 8, false);
+        self.call(Ax);
+        #[cfg(windows)]
+        self.immediate(Alu::Add, Sp, 32);
+        self.pop(CTX);
+        self.test_zero(Ax, false);
+        self.slow_exit(Some(Cc::Equal), pc, word);
+        self.load(X0_REG, CTX, slot(0), 8, false);
+    }
+
+    fn timer_read(&mut self, pc: u64, word: u32, id: u16) -> Result<(), VmmError> {
+        self.stage_flags();
+        self.evict_volatile_vectors();
+        // SysV also clobbers two guest GPR mappings (RSI and RDI).
         self.push(CTX); // align RSP
         #[cfg(windows)]
         {
@@ -492,6 +542,7 @@ impl Encoder {
 
 #[cfg(test)]
 mod tests {
+    mod pac_hvc;
     mod spsel;
 
     use crate::Tier1JitEngine;

@@ -539,6 +539,7 @@ pub(super) fn lower(
                     break;
                 }
             }
+            Ok(Instruction::Hvc(0)) if !sys.user && sys.fast_pac_hvc => code.pac_hvc(pc, word),
             Ok(Instruction::Barrier) => code.barrier(pc, word, smp_mode)?,
             Ok(Instruction::Dc {
                 rt,

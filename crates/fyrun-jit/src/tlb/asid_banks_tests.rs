@@ -10,6 +10,7 @@ fn smp_ctx(cpu: &CpuState, lockfree: bool) -> IbtcContext {
         PauthPolicy::NullCompat,
         true,
         CntvctFastPath::Slow,
+        false,
         lockfree,
         false,
         (false, true, false, false),

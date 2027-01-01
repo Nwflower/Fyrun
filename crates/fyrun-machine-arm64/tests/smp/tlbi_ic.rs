@@ -202,7 +202,7 @@ fn sustained_tlbi_makes_progress_and_preserves_code() {
 }
 
 /// Regression (a): PAC-only `HVC #0` preserves FastTlb & IBTC while updating PAC keys
-/// bit-for-bit vs Interpreter; non-PAC `HVC` and `TTBR0`/`SCTLR` writes still flush FastTlb.
+/// bit-for-bit vs Interpreter. Only the non-PAC HVC forces a full flush.
 #[test]
 fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
     let mk = || {
@@ -232,7 +232,7 @@ fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
         0xd63f_0120, // BLR X9         (must hit IBTC!)
         0xaa0d_03e0, // MOV X0, X13 (PSCI_VERSION — non-PAC HVC)
         0xd400_0002, // HVC #0         (must flush FastTlb!)
-        0xd518_1010, // MSR SCTLR_EL1, X16 (must flush FastTlb!)
+        0xd518_1010, // MSR SCTLR_EL1, X16 (unchanged)
         0xd518_200f, // MSR TTBR0_EL1, X15 (must isolate TTBR0)
         0xf940_01c8, // LDR X8, [X14]
     ];
@@ -263,6 +263,7 @@ fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
     let st0 = jit.stats();
     assert_eq!(vm.run(11).unwrap(), jit.run(11).unwrap());
     assert_eq!(jit.state(), vm.state());
+    assert_eq!(jit.stats().slow_steps, st0.slow_steps);
     assert!(jit.state().keys.ib != 0 && jit.state().keys.ia != 0);
     assert!(jit.state().x[4] != 0x20000 && jit.state().x[5] != 0x21000);
     assert_eq!(jit.stats().fast_invalidations, st0.fast_invalidations);
@@ -278,7 +279,7 @@ fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
         (jit.state(), jit.state().x[8]),
         (vm.state(), 0x1122_3344_5566_7788)
     );
-    assert!(jit.stats().fast_invalidations >= st0.fast_invalidations + 2);
+    assert_eq!(jit.stats().fast_invalidations, st0.fast_invalidations + 1);
 }
 
 /// Regression (b): MMIO read/write and page-crossing RAM load/store do not wipe unrelated FastTlb/IBTC.

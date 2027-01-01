@@ -116,6 +116,8 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let capacity = cache.read()?.capacity();
         let vm = Interpreter::new_with_pauth(config, TranslationMode::SoftTlb, platform, vcpu)?;
         let monitor = vm.monitor();
+        let mut jit_ctx = Box::new(JitContext::empty());
+        jit_ctx.pac_hvc = vm.platform().pac_hvc_fast();
         let tlbi_sync = vm
             .platform()
             .tlbi_sync()
@@ -132,7 +134,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             cursor: CacheCursor::default(),
             capacity,
             fast: FastTlbBanks::new(count),
-            jit_ctx: Box::new(JitContext::empty()),
+            jit_ctx,
             v_in_jit: false,
             monitor,
             up_active: OnceCell::new(),
@@ -195,7 +197,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
     pub fn platform(&self) -> &P {
         self.vm.platform()
     }
-    /// The monitor, broadcast hub and IRQ flag must remain stable for the engine lifetime.
+    /// The monitor, PAC handler, broadcast hub and IRQ flag must remain stable for the engine lifetime.
     pub fn platform_mut(&mut self) -> &mut P {
         self.clear_context();
         self.vm.platform_mut()

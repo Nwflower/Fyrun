@@ -474,6 +474,10 @@ impl Platform for Arm64Machine {
 impl fyrun_jit::JitPlatform for Arm64Machine {
     const INLINE_CORE_REGS: bool = true;
 
+    fn pac_hvc_fast(&self) -> Option<Arc<dyn fyrun_arm64::native::PacHvcFast>> {
+        self.context.pac_hvc_fast()
+    }
+
     fn ram(&self) -> Option<fyrun_jit::Ram<'_>> {
         self.context.ram()
     }
