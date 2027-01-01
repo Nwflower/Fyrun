@@ -308,13 +308,25 @@ impl Host {
         Ok(())
     }
 
-    fn poll_devices(&self) -> Result<(), VmmError> {
+    fn poll_devices(&self, last_usb: &mut Option<Instant>) -> Result<(), VmmError> {
         self.check_panic()?;
         self.machine.rtc().sync()?;
         self.machine.service_peripherals()?;
         let devices = self.machine.devices();
         if let Some(e) = devices.gpu.transport().fault() {
             return Err(e);
+        }
+        if devices.xhci.running()? {
+            let now = Instant::now();
+            let prev = *last_usb.get_or_insert(now);
+            let step = (now.saturating_duration_since(prev).as_micros() / 125)
+                .min(u128::from(u32::MAX)) as u32;
+            if step > 0 {
+                devices.xhci.advance_microframes(step)?;
+                *last_usb = Some(prev + Duration::from_micros(u64::from(step) * 125));
+            }
+        } else {
+            *last_usb = None;
         }
         if let Some(vsock) = &devices.virtio_vsock {
             vsock.poll()?;
@@ -362,6 +374,7 @@ pub(crate) fn run_host(host: Arc<Host>, options: &RunOptions) -> Result<Outcome,
             }
         }
 
+        let mut last_usb = None;
         while !host.internal_stop.load(Acquire) {
             std::thread::sleep(POLL_INTERVAL);
             if host.internal_stop.load(Acquire) {
@@ -376,6 +389,7 @@ pub(crate) fn run_host(host: Arc<Host>, options: &RunOptions) -> Result<Outcome,
                 break;
             }
             if external.is_pause_requested() {
+                last_usb = None;
                 if !external.is_frozen()
                     && let Err(e) = host.mapper.cancel_running()
                 {
@@ -390,7 +404,7 @@ pub(crate) fn run_host(host: Arc<Host>, options: &RunOptions) -> Result<Outcome,
                     host.finish_err(e);
                     break;
                 }
-            } else if let Err(e) = host.poll_devices() {
+            } else if let Err(e) = host.poll_devices(&mut last_usb) {
                 host.finish_err(e);
                 break;
             }

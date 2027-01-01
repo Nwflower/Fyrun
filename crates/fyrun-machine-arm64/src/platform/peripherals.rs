@@ -68,6 +68,7 @@ impl UsbPorts {
     pub const TRACKPAD: u8 = 9;
     pub const BLUETOOTH: u8 = 10;
     pub const HOST: u8 = 11;
+    pub const KEYBOARD: u8 = 12;
     pub const HOST_SUPER: u8 = 4;
 }
 

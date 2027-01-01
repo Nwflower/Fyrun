@@ -37,6 +37,29 @@ fn acpi_pulses_gpio_until_guest_shutdown_or_force() {
 }
 
 #[test]
+fn acpi_pulses_pin6_when_macos_unmasks_bit6() {
+    let mut m = machine(vec![]);
+    enable(&mut m);
+    m.write_u32(GPIO + 0x40c, 0x40).unwrap(); // Rising edge on pin 6 (VirtualMac2,1).
+    m.write_u32(GPIO + 0x410, 0x40).unwrap();
+    let m = Arc::new(m);
+    let control = Arm64ControlHandler::new(m.clone());
+    assert_eq!(m.gic().pending_irq(0).unwrap(), None);
+    let reply = handle_request_line(
+        r#"{"method":"shutdown","params":{"mode":"acpi"}}"#,
+        &control,
+    );
+    assert!(reply.contains(r#""ok":true"#), "{reply}");
+    assert_eq!(m.gic().pending_irq(0).unwrap(), Some(37));
+    assert_eq!(
+        m.bus()
+            .mmio_write(fyrun_types::Gpa(GPIO + 0x41c), &0x40u32.to_le_bytes()),
+        fyrun_types::BusAccessResult::Handled
+    );
+    assert_eq!(m.gic().pending_irq(0).unwrap(), None);
+}
+
+#[test]
 fn linux_virt_acpi_still_stops_immediately() {
     let m = Arc::new(crate::common::build_machine(8, 1));
     let control = Arm64ControlHandler::new(m.clone());

@@ -1,6 +1,6 @@
 //! USB HID Keyboard/Keypad page (0x07) to Linux input-event codes.
 
-pub(super) fn hid_usage_to_evdev(usage: u16) -> Option<u16> {
+pub(in crate::platform) fn hid_usage_to_evdev(usage: u16) -> Option<u16> {
     const LETTERS: [u16; 26] = [
         30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17,
         45, 21, 44,
@@ -36,9 +36,29 @@ pub(super) fn hid_usage_to_evdev(usage: u16) -> Option<u16> {
     })
 }
 
+pub(in crate::platform) fn evdev_to_hid_usage(code: u16) -> Option<u8> {
+    (0x04u16..=0xe7)
+        .find(|&usage| hid_usage_to_evdev(usage) == Some(code))
+        .map(|usage| usage as u8)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::hid_usage_to_evdev;
+    use super::{evdev_to_hid_usage, hid_usage_to_evdev};
+
+    #[test]
+    fn evdev_to_hid_round_trips_navigation_and_modifiers() {
+        for (evdev, hid) in [
+            (28, 0x28),  // Enter
+            (108, 0x51), // Down
+            (103, 0x52), // Up
+            (16, 0x14),  // Q
+            (125, 0xe3), // Left GUI / Cmd
+        ] {
+            assert_eq!(evdev_to_hid_usage(evdev), Some(hid));
+            assert_eq!(hid_usage_to_evdev(u16::from(hid)), Some(evdev));
+        }
+    }
 
     #[test]
     fn keyboard_page_groups() {

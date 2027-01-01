@@ -80,7 +80,9 @@ impl Pl061 {
     }
     pub fn trigger_power_button(&self) -> Result<(), VmmError> {
         let mut r = self.lock()?;
-        let pin = 8 & !r.direction;
+        // VirtualMac2,1 macOS guests unmask pin 6 (0x40); retain pin 3 (0x08) for legacy/virt tests.
+        let bit = if r.enable & 0x40 != 0 { 0x40 } else { 8 };
+        let pin = bit & !r.direction;
         for input in [pin, 0] {
             r.edges |= pin & !r.sense & (r.both | !(input ^ r.event));
             self.irq.set(r.raw(input) & r.enable != 0)?;

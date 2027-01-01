@@ -101,6 +101,9 @@ impl Arm64Machine {
         let chosen = std::mem::take(&mut backends.chosen);
         let devices =
             devices::attach_all_with_backends(&pci, &bus, &memory, &config.platform, backends)?;
+        if vmapple.is_some() {
+            devices.xhci.attach_keyboard(super::UsbPorts::KEYBOARD)?;
+        }
         let monitor = ExclusiveMonitor::shared(usize::from(config.vcpu_count));
         let tlbi = TlbiBroadcast::shared();
         monitor.try_attach_tlbi(tlbi.clone())?;

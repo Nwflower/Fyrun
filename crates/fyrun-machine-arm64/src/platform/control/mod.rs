@@ -159,6 +159,15 @@ impl ControlHandler for Arm64ControlHandler {
             .keyboard()
             .send_key(code, pressed)
             .map_err(failure)?;
+        if self.machine.vmapple().is_some()
+            && let Some(usage) = super::gpu::hid_keymap::evdev_to_hid_usage(code)
+        {
+            let _ = self
+                .machine
+                .devices()
+                .xhci
+                .key(super::UsbPorts::KEYBOARD, usage, pressed);
+        }
         self.machine.wake().notify_all();
         Ok(())
     }

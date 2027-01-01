@@ -76,7 +76,20 @@ pub(super) extern "C" fn pointer(
 
 pub(super) extern "C" fn key(ctx: Handle, usage: u16, down: bool) {
     if let Some(code) = hid_usage_to_evdev(usage) {
-        inject(ctx, |input| input.keyboard.send_key(code, down));
+        inject(ctx, |input| {
+            input.keyboard.send_key(code, down)?;
+            if let Some(machine) = input.machine.upgrade()
+                && machine.vmapple().is_some()
+                && let Ok(hid) = u8::try_from(usage)
+                && matches!(hid, 4..=231)
+            {
+                let _ = machine
+                    .devices()
+                    .xhci
+                    .key(crate::platform::UsbPorts::KEYBOARD, hid, down);
+            }
+            Ok(())
+        });
     }
 }
 
