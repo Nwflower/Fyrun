@@ -1,5 +1,6 @@
 //! Width-exact RAM-only exclusives. Use the same native monitor transaction
 //! as the interpreter, without dispatching, translating again or touching MMIO.
+use crate::ExitEdge;
 use crate::abi::{CTX, EXCLUSIVE_FN, JitContext, X0_REG, slot};
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
 use crate::tlb::{EXCLUSIVE, Layout, READ, WRITE};
@@ -54,7 +55,9 @@ impl Encoder {
         if let Some(t) = insn {
             if t.rn == 31 && layout.check_sp {
                 self.test_al(15);
-                misses.plain.push(self.jump(Some(Cc::NotEqual)));
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
             }
             self.lookup(
                 t.bytes,
@@ -95,7 +98,9 @@ impl Encoder {
         // the error before the engine can retry a potentially committed CAS.
         self.mov(Ax, Ax, false);
         self.test(Ax, Ax);
-        misses.plain.push(self.jump(Some(Cc::NotEqual)));
+        misses
+            .plain
+            .push(self.jump(Some(Cc::NotEqual)), ExitEdge::DirectSlow);
         self.record_access(misses, pc, word);
         if insn.is_none() {
             self.hits -= 1;

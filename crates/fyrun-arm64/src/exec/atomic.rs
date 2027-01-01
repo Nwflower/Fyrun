@@ -112,45 +112,34 @@ impl<P: Platform> Interpreter<P> {
         } else {
             (1u64 << (u32::from(insn.bytes) * 8)) - 1
         };
-        // Serialize BOTH hardware-atomic and fallback LSE RMWs under the monitor lock so
-        // memory mutation and sibling reservation invalidation cannot suffer ABA races.
-        let old = monitor.with_atomic(pa, u64::from(insn.bytes), || {
-            if let Some(prev) =
-                self.platform
-                    .atomic_ram(Gpa(pa), insn.op, operand, compare, insn.bytes)?
-            {
-                if insn.op != AtomicOp::Cas || prev & mask == compare & mask {
-                    self.writes.record(pa, insn.bytes.into());
-                }
-                return Ok(prev);
+        let size = u64::from(insn.bytes);
+        let hw = monitor.with_atomic_ram(pa, size, || {
+            self.platform
+                .atomic_ram(Gpa(pa), insn.op, operand, compare, insn.bytes)
+        })??;
+        let old = if let Some(prev) = hw {
+            if insn.op != AtomicOp::Cas || prev & mask == compare & mask {
+                self.writes.record(pa, insn.bytes.into());
             }
-            let mut buf = [0u8; 8];
-            let status = self.bus_read(pa, &mut buf[..usize::from(insn.bytes)])?;
-            if status != BusAccessResult::Handled {
-                return Err(Trap::abort(AccessKind::Read, addr, 0x10));
-            }
-            let current = u64::from_le_bytes(buf) & mask;
-            let (write_needed, next) = if insn.op == AtomicOp::Cas {
-                if current == (compare & mask) {
-                    (true, operand & mask)
+            prev
+        } else {
+            monitor.with_atomic(pa, size, || {
+                let len = usize::from(insn.bytes);
+                let current = self.read_atomic_value(pa, addr, len)? as u64;
+                let next = if insn.op == AtomicOp::Cas {
+                    if current != compare & mask {
+                        return Ok(current);
+                    }
+                    operand & mask
                 } else {
-                    (false, current)
-                }
-            } else {
-                (
-                    true,
-                    crate::atomic::compute_lse(insn.op, current, operand, insn.bytes).1,
-                )
-            };
-            if write_needed {
-                let wbuf = next.to_le_bytes();
-                let ws = self.bus_write(pa, &wbuf[..usize::from(insn.bytes)])?;
-                if ws != BusAccessResult::Handled {
+                    crate::atomic::compute_lse(insn.op, current, operand, insn.bytes).1
+                };
+                if self.bus_write(pa, &next.to_le_bytes()[..len])? != BusAccessResult::Handled {
                     return Err(Trap::abort(AccessKind::Write, addr, 0x10));
                 }
-            }
-            Ok(current)
-        })??;
+                Ok(current)
+            })??
+        };
         if insn.op == AtomicOp::Cas {
             self.cpu.put(insn.rs, false, old);
         } else {
@@ -182,33 +171,49 @@ impl<P: Platform> Interpreter<P> {
         if release {
             fence(Ordering::Release);
         }
-        let old = monitor.with_atomic(pa, bytes.into(), || {
-            let len = usize::from(bytes);
-            let mut current = self.read_atomic_value(pa, addr, len)? as u64;
-            loop {
-                let smaller = (operand ^ bias) < (current ^ bias);
-                let next = if smaller == min { operand } else { current };
-                // A sibling can issue a native RMW outside the interpreter's lock.
-                match self
-                    .platform
-                    .atomic_ram(Gpa(pa), AtomicOp::Cas, next, current, bytes)?
-                {
-                    Some(prev) if prev & mask != current => {
-                        current = prev & mask;
-                        continue;
-                    }
-                    Some(_) => self.writes.record(pa, len),
-                    None => {
-                        if self.bus_write(pa, &next.to_le_bytes()[..len])?
-                            != BusAccessResult::Handled
-                        {
-                            return Err(Trap::abort(AccessKind::Write, addr, 0x10));
-                        }
+        let next = |current: u64| {
+            let smaller = (operand ^ bias) < (current ^ bias);
+            if smaller == min { operand } else { current }
+        };
+        let len = usize::from(bytes);
+        let hw = monitor.with_atomic_ram(
+            pa,
+            bytes.into(),
+            || -> Result<_, fyrun_types::VmmError> {
+                // Seed the CAS loop with an atomic load when available. Otherwise
+                // start with zero and let a failed CAS supply the observed value.
+                let mut buf = [0; 8];
+                self.platform.read_ram_scalar(Gpa(pa), &mut buf[..len])?;
+                let mut current = u64::from_le_bytes(buf);
+                loop {
+                    match self.platform.atomic_ram(
+                        Gpa(pa),
+                        AtomicOp::Cas,
+                        next(current),
+                        current,
+                        bytes,
+                    )? {
+                        Some(prev) if prev & mask != current => current = prev & mask,
+                        Some(_) => return Ok(Some(current)),
+                        None => return Ok(None),
                     }
                 }
-                return Ok(current);
-            }
-        })??;
+            },
+        )??;
+        let old = if let Some(prev) = hw {
+            self.writes.record(pa, len);
+            prev
+        } else {
+            monitor.with_atomic(pa, bytes.into(), || {
+                let current = self.read_atomic_value(pa, addr, len)? as u64;
+                if self.bus_write(pa, &next(current).to_le_bytes()[..len])?
+                    != BusAccessResult::Handled
+                {
+                    return Err(Trap::abort(AccessKind::Write, addr, 0x10));
+                }
+                Ok(current)
+            })??
+        };
         if acquire {
             fence(Ordering::Acquire);
         }
@@ -298,25 +303,27 @@ impl<P: Platform> Interpreter<P> {
             }
             Cas => {
                 let expected = pack(p.rs, p.rs + 1);
-                let old = monitor.with_atomic(pa, size, || {
-                    if let Some(prev) =
-                        self.platform
-                            .cas_pair_ram(Gpa(pa), expected, desired, p.bytes)?
-                    {
-                        if prev == expected {
-                            self.writes.record(pa, len);
-                        }
-                        return Ok::<_, Trap>(prev);
-                    }
-                    if self.platform.is_smp() && len == 16 {
-                        return Err(no_cx16());
-                    }
-                    let old = self.read_atomic_value(pa, addr, len)?;
-                    if old == expected {
-                        write(self)?;
-                    }
-                    Ok::<_, Trap>(old)
+                let hw = monitor.with_atomic_ram(pa, size, || {
+                    self.platform
+                        .cas_pair_ram(Gpa(pa), expected, desired, p.bytes)
                 })??;
+                let old = if let Some(prev) = hw {
+                    if prev == expected {
+                        self.writes.record(pa, len);
+                    }
+                    prev
+                } else {
+                    monitor.with_atomic(pa, size, || {
+                        if self.platform.is_smp() && len == 16 {
+                            return Err(no_cx16());
+                        }
+                        let old = self.read_atomic_value(pa, addr, len)?;
+                        if old == expected {
+                            write(self)?;
+                        }
+                        Ok::<_, Trap>(old)
+                    })??
+                };
                 (p.rs, p.rs + 1, old)
             }
         };

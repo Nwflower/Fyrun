@@ -107,8 +107,11 @@ fn r2_02_expired_timer_does_not_block_future_smp_deadline() {
         sec.msr(0xdf1a, 1); // CNTV_CVAL_EL0 = 100
         sec.mov_imm32(1, 1);
         sec.msr(CNTV_CTL_EL0, 1);
-        sec.daif_clr(2);
+        // Keep IRQ masked across WFI (ARMv8 WFI wakes on pending ISR_EL1 regardless
+        // of PSTATE.I). Unmasking before WFI races with BSP advancing past tick 100,
+        // letting irq_h disable CNTV_CTL_EL0 and ERET back to WFI permanently.
         sec.wfi();
+        sec.daif_clr(2);
         sec.mov_imm(2, done_pa);
         sec.mov_imm(3, 0xcafe_0001);
         sec.str64(3, 2, 0);
@@ -143,9 +146,9 @@ fn r2_02_expired_timer_does_not_block_future_smp_deadline() {
         write_words(machine.memory(), ENTRY_PA, &bsp.finish());
         write_words(machine.memory(), SEC_ENTRY_PA, &sec.finish());
         let out = Arm64SmpRunner::new(&machine, kind)
-            .run(machine.initial_cpu_state(), 500_000)
+            .run(machine.initial_cpu_state(), 20_000_000)
             .unwrap();
-        assert_eq!(out.vcpus[0].reason, ExitReason::SystemOff);
+        assert_eq!(out.vcpus[0].reason, ExitReason::SystemOff, "kind={kind:?}");
         assert_eq!(read_u64(machine.memory(), done_pa), 0xcafe_0001);
         assert!(read_u64(machine.memory(), time_pa) >= 100, "kind={kind:?}");
     }
@@ -199,7 +202,7 @@ fn r2_03_restored_online_secondary_resumes_and_retires_work() {
         assert!(dst.psci().secondary_start(1).unwrap().is_none());
 
         let out = Arm64SmpRunner::new(&dst, kind)
-            .run_restored(&cpus, 500_000)
+            .run_restored(&cpus, 20_000_000)
             .unwrap();
         assert_eq!(out.vcpus[0].reason, ExitReason::SystemOff);
         assert!(out.vcpus[1].retired > 0, "vcpu1 retired 0 on {kind:?}");

@@ -3,12 +3,12 @@
 use crate::common::*;
 use crate::common::{Bus, LeaseBus};
 use fyrun_arm64::{CpuState, ExitReason, Platform, default_macos_config};
-use fyrun_jit::{JitPlatform, Ram, Tier1JitEngine};
+use fyrun_jit::{DispatchBailReason, JitPlatform, Ram, Tier1JitEngine};
 use fyrun_machine_arm64::smp::TlbiBroadcast;
 use fyrun_machine_arm64::{Arm64SmpRunner, SmpEngineKind};
 use fyrun_types::{BusAccessResult, Gpa, VmmError};
+use std::cell::Cell;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const SEC_ENTRY_PA: u64 = RAM_BASE + 0x4000;
 
@@ -28,9 +28,8 @@ fn r3_04_sustained_late_broadcasts_make_bounded_progress() {
     struct StormBus {
         bus: LeaseBus,
         hub: Arc<TlbiBroadcast>,
-        remaining: Arc<AtomicU64>,
-        fired: Arc<AtomicU64>,
-        ram_calls: Arc<AtomicU64>,
+        remaining: Cell<u64>,
+        pure: bool,
     }
     impl Platform for StormBus {
         fn read(&mut self, gpa: Gpa, bytes: &mut [u8]) -> Result<BusAccessResult, VmmError> {
@@ -48,13 +47,12 @@ fn r3_04_sustained_late_broadcasts_make_bounded_progress() {
     }
     impl JitPlatform for StormBus {
         fn ram(&self) -> Option<Ram<'_>> {
-            let n = self.ram_calls.fetch_add(1, Ordering::AcqRel) + 1;
             // Inject the late broadcast during the RAM borrow preceding native entry.
-            if n >= 1 {
-                let prev = self.remaining.load(Ordering::Relaxed);
-                if prev > 0 {
-                    self.remaining.store(prev - 1, Ordering::Relaxed);
-                    self.fired.fetch_add(1, Ordering::Relaxed);
+            if let Some(next) = self.remaining.get().checked_sub(1) {
+                self.remaining.set(next);
+                if self.pure {
+                    self.hub.bump_epoch();
+                } else {
                     self.hub.broadcast_tlbi(fyrun_arm64::Invalidate::All, 0);
                 }
             }
@@ -64,21 +62,27 @@ fn r3_04_sustained_late_broadcasts_make_bounded_progress() {
 
     let mut bus = Bus::new(4096);
     put_words(&mut bus, 0, &[0x9100_0400, 0xd503_201f]); // add x0, x0, #1; nop
-    let fired = Arc::new(AtomicU64::new(0));
-    let plat = StormBus {
-        bus: LeaseBus::from_bus(&bus),
-        hub: TlbiBroadcast::shared(),
-        remaining: Arc::new(AtomicU64::new(128)),
-        fired: fired.clone(),
-        ram_calls: Arc::new(AtomicU64::new(0)),
-    };
-    let mut jit = Tier1JitEngine::with_arena(default_macos_config(), plat, 0, 65536).unwrap();
-    let out = jit.run(1).unwrap();
-    assert_eq!(out.retired, 1);
-    assert_eq!(jit.state().x[0], 1);
-    assert!(fired.load(Ordering::Relaxed) >= 1);
-    assert!(jit.stats().compiled_blocks >= 1 && jit.stats().compiled_blocks <= 2);
-    assert_eq!(jit.stats().slow_steps, 1);
+    for (pure, bumps, slow) in [(true, 4, 0), (true, 128, 1), (false, 128, 1)] {
+        let plat = StormBus {
+            bus: LeaseBus::from_bus(&bus),
+            hub: TlbiBroadcast::shared(),
+            remaining: Cell::new(bumps),
+            pure,
+        };
+        let mut jit = Tier1JitEngine::with_arena(default_macos_config(), plat, 0, 65536).unwrap();
+        jit.set_exit_profiling(true);
+        let out = jit.run(1).unwrap();
+        assert_eq!((out.steps, out.retired), (1, 1));
+        assert_eq!(jit.state().x[0], 1);
+        assert_eq!(bumps - jit.platform().remaining.get(), bumps.min(5));
+        assert!((1..=2).contains(&jit.stats().compiled_blocks));
+        assert_eq!(jit.stats().native_retired, 1 - slow);
+        assert_eq!(jit.stats().slow_steps, slow);
+        assert_eq!(
+            jit.exit_profile().dispatch_bail_counts[DispatchBailReason::TlbiEpochChanged as usize],
+            slow
+        );
+    }
 }
 
 #[test]

@@ -1,5 +1,6 @@
 pub(crate) mod asid_banks;
 pub(crate) mod banks;
+use crate::ExitEdge;
 use crate::abi::{CTX, ELIGIBILITY, FAST};
 use crate::emit::x64::{Alu::*, Cc, Encoder, Reg::*, Shift::*};
 use crate::ram::{Ram, RamExt, Window};
@@ -138,6 +139,22 @@ impl FastTlb {
             ..Self::default()
         }
     }
+
+    // Match the aligned lookup. Reservations, busy stripes and CAS retries
+    // can fall back with an eligible translation still in this slot.
+    pub fn atomic_miss(
+        &self,
+        layout: Layout,
+        (bytes, va, load, exclusive): (u8, u64, bool, bool),
+    ) -> bool {
+        let slot = layout.index(va);
+        let entry = &self.entries[slot];
+        let tag = if load { entry.rd_tag } else { entry.wr_tag };
+        let lookup_tag = va & ((u64::MAX << layout.shift(va)) | u64::from(bytes - 1));
+        let required = if exclusive { EXCLUSIVE } else { ATOMIC };
+        tag != lookup_tag || u32::from(self.eligibility[slot]) & required == 0
+    }
+
     pub fn invalidate(&mut self, i: usize) {
         self.entries[i] = Entry::default();
         self.eligibility[i] = 0;
@@ -472,7 +489,7 @@ impl Encoder {
             self.alu_mem(Add, Dx, CTX, ELIGIBILITY, true);
             self.mem(false, &[0xf6], 0, Dx, 0, false);
             self.bytes.push(extra as u8);
-            misses.push(self.jump(Some(Cc::Equal)));
+            misses.push(self.jump(Some(Cc::Equal)), ExitEdge::TlbEligibility);
         }
         self.alu_mem(Add, R8, CTX, table, true);
         let tag = if permission & WRITE != 0 {
@@ -488,7 +505,7 @@ impl Encoder {
             self.immediate(And, Cx, mask(layout.lower) as i32);
         }
         self.alu_mem(Cmp, Cx, R8, tag as i32, true);
-        misses.push(self.jump(Some(Cc::NotEqual)));
+        misses.push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
         // Probe #2 checks the end of a pair or unaligned span against CX (including VA wrap).
         if let Some(offset) = last {
             self.lea(Dx, Ax, i32::from(offset));
@@ -498,7 +515,7 @@ impl Encoder {
                 self.immediate(And, Dx, mask(layout.lower) as i32);
             }
             self.alu(Cmp, Dx, Cx, true);
-            misses.push(self.jump(Some(Cc::NotEqual)));
+            misses.push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbSpanEnd);
         }
     }
 }

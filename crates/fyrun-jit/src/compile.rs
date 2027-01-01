@@ -21,6 +21,7 @@ pub struct Block {
     pub lowered_insns: u32,
     pub terminal: bool,
     pub variable: bool,
+    pub head_exclusive: bool,
     pub store_mode_independent: bool,
 }
 
@@ -480,7 +481,7 @@ pub(super) fn lower(
             Ok(_) if let Some(ext) = extended => {
                 code.memory_ext(pc, word, ext, layout, (smp_mode, sys), store_guard, policy)?
             }
-            Ok(_) if let Some(t) = cas_loop => code.cas_loop(pc, word, t, layout, smp_mode)?,
+            Ok(_) if let Some(t) = cas_loop => code.cas_loop(pc, word, t, layout, store_guard)?,
             Ok(Instruction::Exclusive(t)) if word & (1 << 23) == 0 => {
                 if sys.lockfree_smp_store {
                     if code.prefix > 0 {
@@ -503,7 +504,7 @@ pub(super) fn lower(
                 let remaining = ir.nodes.len() - index;
                 let limit = if block.variable { 1 } else { remaining };
                 let rest = &input[..input.len().min(limit)];
-                let n = code.lse(pc, rest, t, layout, smp_mode)?;
+                let n = code.lse(pc, rest, t, layout, store_guard)?;
                 code.prefix += n as i8;
                 pc = pc.wrapping_add(4 * n as u64);
                 continue;

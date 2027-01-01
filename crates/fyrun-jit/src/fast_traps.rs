@@ -67,8 +67,7 @@ impl<'a> FastTrapState<'a> {
         }
         cpu.pstate.daif = (ctx.daif_bits >> 6) as u8 & 15;
         let (mut p, mut ttbr, mut pan, mut uao) = (cpu.pstate, sys.ttbr0_el1, cpu.pan, cpu.uao);
-        let (saved, mut svc, mut eret, mut auth, mut target) =
-            (ctx.spsr_el1, None, false, false, 1);
+        let (saved, mut svc, mut eret, mut target) = (ctx.spsr_el1, None, false, 1);
         match fyrun_arm64::decode(word).ok()? {
             Instruction::System {
                 read: false,
@@ -109,7 +108,6 @@ impl<'a> FastTrapState<'a> {
                 uao = saved & (1 << 23) != 0;
                 target = ctx.elr_el1;
                 if let Instruction::MemExt(MemExt::IsaExt(IsaExt::EretAuth { key_b })) = op {
-                    auth = true;
                     target = authenticate(ctx, target, key_b)?;
                 }
                 let upper = target & (1 << 55) != 0;
@@ -176,7 +174,6 @@ impl<'a> FastTrapState<'a> {
         } else if eret {
             (cpu.dit, cpu.ssbs) = (saved & (1 << 24) != 0, saved & (1 << 12) != 0);
             ctx.nzcv = std::array::from_fn(|i| (p.nzcv >> i) & 1);
-            stats.tlb_invalidations += u64::from(auth);
         }
         cpu.sp_el0 = ctx.sp_el0;
         cpu.put(31, true, ctx.sp);
@@ -424,6 +421,12 @@ pub(super) mod tests {
                 check(&mut j, &mut v, 24)?;
                 assert_eq!(check(&mut j, &mut v, 600)?, 0);
                 assert_eq!(j.state().sys.esr_el1, 0x5600_0000);
+                assert_eq!(v.stats().tlb_invalidations, 0, "interpreter {op:#x}");
+                assert_eq!(
+                    j.execution_stats().tlb_invalidations,
+                    0,
+                    "fast trap {op:#x}"
+                );
                 let trace = Arc::new(El0Trace::new(32)?);
                 j.set_el0_trace(Some(trace.clone()));
                 assert!(check(&mut j, &mut v, 24)? >= 8);

@@ -1,3 +1,4 @@
+use crate::DispatchBailReason as Bail;
 use crate::{JitPlatform, Ram, SharedCodeCache, Tier1JitEngine};
 use fyrun_arm64::atomic::ExclusiveMonitor;
 use fyrun_arm64::{Platform, coherence::TlbiBroadcast};
@@ -70,38 +71,107 @@ fn scratch_survives_mixed_blocks_and_preserves_fresh_encoding() -> Result<(), Vm
     Ok(())
 }
 
+// Interrupt a miss at a chosen RAM borrow, while the entry guard is dropped.
+struct Bus<P> {
+    inner: P,
+    countdown: Cell<u8>,
+    event: Bail,
+}
+
+impl<P: Platform> Platform for Bus<P> {
+    fn read(&mut self, gpa: Gpa, b: &mut [u8]) -> Result<BusAccessResult, VmmError> {
+        self.inner.read(gpa, b)
+    }
+    fn write(&mut self, gpa: Gpa, b: &[u8]) -> Result<BusAccessResult, VmmError> {
+        self.inner.write(gpa, b)
+    }
+    fn is_smp(&self) -> bool {
+        self.event != Bail::FetchOrWindow || self.countdown.get() == 0
+    }
+    fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
+        self.inner.exclusive_monitor()
+    }
+    fn tlbi_sync(&self) -> Option<&Arc<TlbiBroadcast>> {
+        self.inner.tlbi_sync()
+    }
+}
+impl<P: JitPlatform> JitPlatform for Bus<P> {
+    fn ram(&self) -> Option<Ram<'_>> {
+        self.countdown.set(self.countdown.get().saturating_sub(1));
+        if self.countdown.get() == 0 && self.event != Bail::FetchOrWindow {
+            self.countdown.set(u8::MAX);
+            match self.event {
+                Bail::PublishOrLookupMiss => return None,
+                Bail::FastNativeLost => {
+                    self.exclusive_monitor()?
+                        .record_with::<VmmError>(1, RAM_BASE + 0x2000, 8, || Ok(0))
+                        .ok()?
+                        .ok()?;
+                }
+                Bail::TlbiEpochChanged => self.tlbi_sync()?.bump_epoch(),
+                _ => unreachable!(),
+            }
+        }
+        self.inner.ram()
+    }
+}
+
+#[test]
+fn publication_retries_only_transient_bails_and_profiles_actual_entries() -> Result<(), VmmError> {
+    for reason in [
+        Bail::PublishOrLookupMiss,
+        Bail::FastNativeLost,
+        Bail::TlbiEpochChanged,
+    ] {
+        let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
+        let cpu = m.initial_cpu_state();
+        m.memory()
+            .write_gpa(Gpa(cpu.pc), &0x9100_0400u32.to_le_bytes())?;
+        let bus = Bus {
+            inner: m.vcpu_platform(0)?,
+            countdown: Cell::new(2),
+            event: reason,
+        };
+        let cache = Arc::new(SharedCodeCache::new(1 << 20)?);
+        let mut jit = Tier1JitEngine::new_shared(m.config().exec_config, bus, 0, cache.clone())?;
+        jit.replace_state(cpu)?;
+        jit.enable_telemetry();
+        jit.set_exit_profiling(true);
+        jit.jit_ctx.exit_edge = crate::ExitEdge::DirectSlow as u8;
+        let out = jit.run(1)?;
+        assert_eq!((out.steps, out.retired), (1, 1));
+        let profile = jit.exit_profile();
+        let slow = u64::from(reason == Bail::PublishOrLookupMiss);
+        assert_eq!(jit.stats().slow_steps, slow, "{reason:?}");
+        assert_eq!(jit.stats().native_retired, 1 - slow);
+        assert_eq!(profile.total(), slow, "{reason:?}");
+        assert_eq!(
+            profile.edge_counts[crate::ExitEdge::DispatchBail as usize],
+            slow
+        );
+        assert_eq!(
+            profile.dispatch_bail_counts[reason as usize], slow,
+            "{reason:?}"
+        );
+        let guarded = u64::from(reason == Bail::FastNativeLost);
+        assert_eq!(profile.guarded_source_counts, [guarded, 0, 0]);
+        assert_eq!(jit.stats().smp_guarded_entries, guarded);
+    }
+    Ok(())
+}
+
 #[test]
 fn short_budget_publication_and_smp_transition() -> Result<(), VmmError> {
-    // Count down to CPU_ON during the second RAM borrow of a miss.
-    struct Bus<P>(P, Cell<u8>);
-    impl<P: Platform> Platform for Bus<P> {
-        fn read(&mut self, gpa: Gpa, b: &mut [u8]) -> Result<BusAccessResult, VmmError> {
-            self.0.read(gpa, b)
-        }
-        fn write(&mut self, gpa: Gpa, b: &[u8]) -> Result<BusAccessResult, VmmError> {
-            self.0.write(gpa, b)
-        }
-        fn is_smp(&self) -> bool {
-            self.1.get() == 0
-        }
-        fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
-            self.0.exclusive_monitor()
-        }
-        fn tlbi_sync(&self) -> Option<&Arc<TlbiBroadcast>> {
-            self.0.tlbi_sync()
-        }
-    }
-    impl<P: JitPlatform> JitPlatform for Bus<P> {
-        fn ram(&self) -> Option<Ram<'_>> {
-            self.1.set(self.1.get().saturating_sub(1));
-            self.0.ram()
-        }
-    }
     let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
     let pc = m.initial_cpu_state().pc;
     let code = [0x9100_0400u32, 0x17ff_ffff].map(u32::to_le_bytes).concat(); // ADD X0, X0, #1; B -4
     m.memory().write_gpa(Gpa(pc), &code)?;
-    let bus = Bus(m.vcpu_platform(0)?, Cell::new(u8::MAX));
+    // Switch into SMP during the second RAM borrow of a miss.
+    let bus = Bus {
+        inner: m.vcpu_platform(0)?,
+        countdown: Cell::new(u8::MAX),
+        event: Bail::FetchOrWindow,
+    };
     let cache = Arc::new(SharedCodeCache::new(1 << 20)?);
     let mut jit = Tier1JitEngine::new_shared(m.config().exec_config, bus, 0, cache)?;
     jit.replace_state(m.initial_cpu_state())?;
@@ -118,10 +188,15 @@ fn short_budget_publication_and_smp_transition() -> Result<(), VmmError> {
     assert_eq!(jit.stats().compiled_blocks, compiled);
 
     assert_eq!(jit.run(1)?.retired, 1); // Reuse the short key when the full block cannot fit.
-    jit.platform().1.set(2);
+    jit.set_exit_profiling(true);
+    jit.platform().countdown.set(2);
     assert_eq!(jit.run(1)?.retired, 1);
     assert!(jit.platform().is_smp());
     assert_eq!(jit.stats().slow_steps, 1);
+    assert_eq!(
+        jit.exit_profile().dispatch_bail_counts[Bail::FetchOrWindow as usize],
+        1
+    );
     assert_eq!(jit.fast.active_ibtc()[slot].target, 0);
     assert_eq!(jit.run(2)?.retired, 2);
     assert_eq!(jit.stats().compiled_blocks, compiled + 2);

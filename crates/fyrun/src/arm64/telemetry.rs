@@ -1,7 +1,9 @@
 //! ARM64 execution counters. Append the summary after joining the sampler.
 use super::run::{Result, combine, err};
 use fyrun_machine_arm64::smp::{JitStats, LiveTelemetry, VcpuSample};
-use fyrun_machine_arm64::{ExecutionStats, ExitProfile, ExitReasonBucket, SmpRunOutcome};
+use fyrun_machine_arm64::{
+    DispatchBailReason, ExecutionStats, ExitEdge, ExitProfile, ExitReasonBucket, SmpRunOutcome,
+};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -74,6 +76,17 @@ fn profile_line(profile: &ExitProfile, wfi_ns: u64) -> String {
     )
 }
 
+fn named_counts<const N: usize>(
+    names: [&'static str; N],
+    counts: [u64; N],
+) -> std::collections::BTreeMap<&'static str, u64> {
+    names
+        .into_iter()
+        .zip(counts)
+        .filter(|&(_, count)| count != 0)
+        .collect()
+}
+
 fn summary(writer: &mut impl Write, elapsed: Duration, outcome: &SmpRunOutcome) -> Result<()> {
     let profile = outcome.exit_profile.unwrap_or_default();
     let counts: std::collections::BTreeMap<_, _> = buckets(&profile).collect();
@@ -87,6 +100,14 @@ fn summary(writer: &mut impl Write, elapsed: Duration, outcome: &SmpRunOutcome) 
         "exit_total":profile.total(),
         "exit_truncated":profile.slow_opcodes_truncated(),
         "exit_buckets":counts,
+        "exit_edges":named_counts(ExitEdge::ALL.map(ExitEdge::name), profile.edge_counts),
+        "atomic_edges":named_counts(ExitEdge::ALL.map(ExitEdge::name), profile.atomic_edge_counts),
+        "atomic_modes":named_counts(["lockfree", "guarded"], profile.atomic_mode_counts),
+        "dispatch_bails":named_counts(DispatchBailReason::ALL.map(DispatchBailReason::name), profile.dispatch_bail_counts),
+        "guarded_sources":named_counts(
+            ["fast_native_denied", "head_excl_rekey", "head_excl_second_lookup_hit"],
+            profile.guarded_source_counts,
+        ),
         "top_slow_opcodes":top,
     });
     writeln!(writer, "{line}")
@@ -302,10 +323,71 @@ mod tests {
                 "event":"summary", "elapsed_ms":last["elapsed_ms"], "total_wfi_ms":0.0,
                 "exit_total":3, "exit_truncated":false,
                 "exit_buckets":{"unsupported_int_ext":2,"unsupported_other_opcode":1},
+                "exit_edges":{"direct_slow":3},
+                "atomic_edges":{}, "atomic_modes":{}, "dispatch_bails":{}, "guarded_sources":{},
                 "top_slow_opcodes":[
                     {"bucket":"unsupported_int_ext","word":"0x9ac24c26","hits":2},
                     {"bucket":"unsupported_other_opcode","word":"0x04a00000","hits":1}
                 ]
+            })
+        );
+        Ok(())
+    }
+
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    #[test]
+    fn summary_names_nonzero_diagnostics() -> Result<()> {
+        let mut profile = ExitProfile::default();
+        for lockfree in [true, false, false] {
+            profile.record_attributed(
+                ExitReasonBucket::AtomicOrExclusiveFallback,
+                Some(0xf822_0023),
+                ExitEdge::TlbEligibility,
+                DispatchBailReason::None,
+                lockfree,
+            );
+        }
+        profile.record_attributed(
+            ExitReasonBucket::DispatchNoWordOrFault,
+            None,
+            ExitEdge::DispatchBail,
+            DispatchBailReason::FastNativeLost,
+            false,
+        );
+        profile.guarded_source_counts = [3, 2, 1];
+        let mut row = Vec::new();
+        summary(
+            &mut row,
+            Duration::ZERO,
+            &SmpRunOutcome {
+                vcpus: vec![],
+                exec_stats: Default::default(),
+                jit_stats: Default::default(),
+                total_wfi_ns: 0,
+                exit_profile: Some(profile),
+            },
+        )?;
+        let event: serde_json::Value = serde_json::from_slice(&row).map_err(err)?;
+        assert_eq!(
+            event["exit_edges"],
+            serde_json::json!({"tlb_eligibility":3, "dispatch_bail":1})
+        );
+        assert_eq!(
+            event["atomic_edges"],
+            serde_json::json!({"tlb_eligibility":3})
+        );
+        assert_eq!(
+            event["atomic_modes"],
+            serde_json::json!({"lockfree":1, "guarded":2})
+        );
+        assert_eq!(
+            event["dispatch_bails"],
+            serde_json::json!({"fast_native_lost":1})
+        );
+        assert_eq!(
+            event["guarded_sources"],
+            serde_json::json!({
+                "fast_native_denied":3, "head_excl_rekey":2, "head_excl_second_lookup_hit":1
             })
         );
         Ok(())

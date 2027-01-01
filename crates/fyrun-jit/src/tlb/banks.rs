@@ -487,8 +487,9 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 if unprivileged || !self.refill_firmware_slot(va, len, t.load) {
                     self.refill(va, len, t.load, false, unprivileged);
                 }
-            } else if let Some((bytes, va, load, exclusive)) = atomic {
-                self.stats.fast_misses += 1;
+            } else if let Some(a @ (bytes, va, load, exclusive)) = atomic {
+                let tlb = self.fast.active_tlb();
+                self.stats.fast_misses += u64::from(tlb.atomic_miss(self.layout(), a));
                 self.refill(va, u64::from(bytes), load, exclusive, false);
             } else if let Some(Instruction::Ic {
                 kind: IcKind::Va,

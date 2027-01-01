@@ -63,6 +63,7 @@ impl TrampolineArgs<'_> {
             .pointer()
             .wrapping_sub(self.ram.window().base as usize);
         ctx.slow = 0;
+        ctx.exit_edge = 0;
         ctx.x = cpu.x;
         ctx.sp = cpu.sp();
         ctx.irq_pending = irq.as_ptr();

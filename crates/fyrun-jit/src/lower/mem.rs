@@ -1,3 +1,4 @@
+use crate::ExitEdge;
 use crate::abi::{CTX, EXCL_ACTIVE, EXCL_LINES, FAST, FAST_EL0};
 use crate::emit::sse::Xmm::X0;
 use crate::emit::x64::{Alu::*, Cc, Encoder, Reg, Reg::*, Shift::*};
@@ -153,7 +154,14 @@ impl Encoder {
         };
         if align > 1 {
             self.test_al(align - 1);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+            misses.plain.push(
+                self.jump(Some(Cc::NotEqual)),
+                if sp {
+                    ExitEdge::SpUnaligned
+                } else {
+                    ExitEdge::TlbTagOrAlign
+                },
+            );
         }
         // Validate the first transfer itself before any exit can retire it.
         // In particular a pair or legal unaligned access may straddle a page.
@@ -187,7 +195,7 @@ impl Encoder {
                 self.alu(And, Dx, R9, true);
             }
             self.alu(Cmp, Dx, Cx, true);
-            first_only.push(self.jump(Some(Cc::NotEqual)));
+            first_only.push(self.jump(Some(Cc::NotEqual)), ExitEdge::Unknown);
         }
         self.record_access(misses, node.pc, node.word);
         if !first_only.is_empty() {
@@ -252,7 +260,9 @@ impl Encoder {
             }
             if t.rn == 31 && layout.check_sp {
                 self.test_al(15);
-                misses.plain.push(self.jump(Some(Cc::NotEqual)));
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
             }
             match t.offset {
                 Operand::Immediate(off) => match t.index {
@@ -315,27 +325,6 @@ impl Encoder {
         if !t.load && guard == StoreGuard::Smp {
             self.unlock_line();
         }
-    }
-
-    pub(crate) fn fast_address(
-        &mut self,
-        bytes: u8,
-        pair: bool,
-        permission: u32,
-        layout: Layout,
-        smp: bool,
-        misses: &mut Misses,
-    ) -> Result<(), VmmError> {
-        let guard = StoreGuard::from_mode(smp, false);
-        self.fast_address_with(
-            bytes,
-            pair,
-            permission,
-            layout,
-            guard,
-            AddrPolicy::ALIGNED,
-            misses,
-        )
     }
 
     pub(crate) fn fast_address_guarded(
@@ -402,7 +391,9 @@ impl Encoder {
     }
     fn check_write(&mut self, tag: Reg, misses: &mut Misses) {
         self.alu_mem(Cmp, tag, R8, offset_of!(Entry, wr_tag) as i32, true);
-        misses.plain.push(self.jump(Some(Cc::NotEqual)));
+        misses
+            .plain
+            .push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
     }
 
     // R8 and the resolved pointer survive the intervening loop ALU.
@@ -421,7 +412,9 @@ impl Encoder {
             if t.bytes > 1 {
                 self.mov(Dx, R11, false);
                 self.immediate(And, Dx, i32::from(t.bytes - 1));
-                misses.plain.push(self.jump(Some(Cc::NotEqual)));
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
             }
         }
         self.store_guard(
@@ -450,7 +443,9 @@ impl Encoder {
             StoreGuard::None => return Ok(()),
             StoreGuard::Up => {
                 self.memory_imm32(Cmp, CTX, EXCL_ACTIVE, 0);
-                misses.plain.push(self.jump(Some(Cc::NotEqual)));
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::UpExclActive);
                 return Ok(());
             }
             StoreGuard::Smp => {}
@@ -462,14 +457,18 @@ impl Encoder {
             self.mov(Cx, R9, false);
             self.immediate(And, Cx, 63);
             self.immediate(Cmp, Cx, 64 - i32::from(bytes));
-            misses.plain.push(self.jump(Some(Cc::Equal)));
+            misses
+                .plain
+                .push(self.jump(Some(Cc::Equal)), ExitEdge::DirectSlow);
         }
         self.stripe_offset(R9);
         self.alu_mem(Add, Dx, CTX, EXCL_LINES, true);
         self.imm(Cx, 1);
         self.mem(false, &[0x87], Cx as u8, Dx, 8, false);
         self.test(Cx, Cx);
-        misses.plain.push(self.jump(Some(Cc::NotEqual)));
+        misses
+            .plain
+            .push(self.jump(Some(Cc::NotEqual)), ExitEdge::StoreLineBusy);
         // The acquire must precede the stripe poll, even on a warm TLB.
         self.memory_imm(Cmp, Dx, 0, 0);
         misses.release = Some(Release::Line(self.jump(Some(Cc::NotEqual))));
