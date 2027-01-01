@@ -314,19 +314,29 @@ pub(crate) unsafe fn atomic_ram_op(
             AtomicOp::Cas => cas(ptr, compare, operand, bytes),
             AtomicOp::Swp => swap(ptr, operand, bytes),
             AtomicOp::LdAdd => fetch_add(ptr, operand, bytes),
-            AtomicOp::LdClr | AtomicOp::LdEor | AtomicOp::LdSet => {
-                let mut buf = [0u8; 8];
-                load_aligned(ptr, &mut buf[..usize::from(bytes)]);
-                let mut cur = u64::from_le_bytes(buf);
-                loop {
-                    let next = atomic::compute_lse(op, cur, operand, bytes).1;
-                    let prev = cas(ptr, cur, next, bytes);
-                    if prev == cur {
-                        break cur;
-                    }
-                    cur = prev;
-                }
+            AtomicOp::LdClr | AtomicOp::LdEor | AtomicOp::LdSet => update(ptr, bytes, |cur| {
+                atomic::compute_lse(op, cur, operand, bytes).1
+            }),
+        }
+    }
+}
+
+/// # Safety
+/// `ptr` must pin naturally aligned read/write RAM for `bytes` (1/2/4/8).
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+pub(crate) unsafe fn update(ptr: *mut u8, bytes: u8, next: impl Fn(u64) -> u64) -> u64 {
+    let mut buf = [0u8; 8];
+    // SAFETY: The caller checked alignment, width and read/write access.
+    unsafe {
+        load_aligned(ptr, &mut buf[..usize::from(bytes)]);
+        let mut cur = u64::from_le_bytes(buf);
+        loop {
+            let prev = cas(ptr, cur, next(cur), bytes);
+            if prev == cur {
+                return cur;
             }
+            cur = prev;
         }
     }
 }

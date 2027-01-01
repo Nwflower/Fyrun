@@ -27,10 +27,7 @@ pub(super) struct Misses {
 
 pub(super) enum Release {
     Line(Rel32),
-    Resident {
-        busy: Rel32,
-        exhausted: Option<Rel32>,
-    },
+    Resident(Rel32),
 }
 
 pub(super) enum ExitAction {
@@ -247,15 +244,9 @@ impl Encoder {
                 self.stamp(ExitEdge::StoreLineReserved);
                 self.unlock_line();
             }
-            Some(Release::Resident { busy, exhausted }) => {
-                self.cold_target(busy);
-                self.stamp(ExitEdge::GateOrReserved);
-                if let Some(site) = exhausted {
-                    let release = self.skip_stamp();
-                    self.cold_target(site);
-                    self.stamp(ExitEdge::CasExhausted);
-                    self.land_skip(release);
-                }
+            Some(Release::Resident(exhausted)) => {
+                self.cold_target(exhausted);
+                self.stamp(ExitEdge::CasExhausted);
                 self.release_resident();
             }
             None => {}

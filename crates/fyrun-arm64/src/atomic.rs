@@ -510,6 +510,21 @@ impl ExclusiveMonitor {
         Ok(result)
     }
 }
+pub(crate) fn extrema_update(
+    operand: u64,
+    bytes: u8,
+    signed: bool,
+    min: bool,
+) -> impl Fn(u64) -> u64 {
+    let operand = operand & crate::decode::ones(bytes * 8);
+    // Flipping the sign bit maps signed order to unsigned order at this width.
+    let bias = u64::from(signed) << (bytes * 8 - 1);
+    move |current| {
+        let smaller = (operand ^ bias) < (current ^ bias);
+        if smaller == min { operand } else { current }
+    }
+}
+
 /// Pure scalar LSE computation returning `(old_value, new_value)`.
 pub fn compute_lse(op: AtomicOp, old: u64, operand: u64, bytes: u8) -> (u64, u64) {
     let mask = if bytes == 8 {

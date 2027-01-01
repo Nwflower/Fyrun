@@ -196,6 +196,38 @@ impl Encoder {
         );
     }
 
+    pub(crate) fn exchange(&mut self, base: Reg, src: Reg, bytes: u8, add: bool) {
+        // Memory XCHG is implicitly locked. XADD needs an explicit LOCK.
+        if add {
+            self.bytes.push(0xf0);
+        }
+        if bytes == 2 {
+            self.bytes.push(0x66);
+        }
+        let op: &[u8] = match (add, bytes) {
+            (true, 1) => &[0x0f, 0xc0],
+            (true, _) => &[0x0f, 0xc1],
+            (false, 1) => &[0x86],
+            (false, _) => &[0x87],
+        };
+        self.mem(bytes == 8, op, src as u8, base, 0, bytes == 1);
+    }
+
+    pub(crate) fn zero_extend(&mut self, r: Reg, bytes: u8) {
+        match bytes {
+            1 => self.rr(false, &[0x0f, 0xb6], r as u8, r, true),
+            2 => self.rr(false, &[0x0f, 0xb7], r as u8, r, false),
+            4 => self.mov(r, r, false),
+            8 => {}
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn locked_cmpxchg16b(&mut self, base: Reg) {
+        self.bytes.push(0xf0);
+        self.mem(true, &[0x0f, 0xc7], 1, base, 0, false);
+    }
+
     pub fn alu(&mut self, op: Alu, d: Reg, s: Reg, wide: bool) {
         self.rr(wide, &[1 + 8 * op as u8], s as u8, d, false);
     }

@@ -367,6 +367,7 @@ pub(super) fn lower(
                         | Instruction::Exclusive(_)
                         | Instruction::Clrex
                         | Instruction::Atomic(_)
+                        | Instruction::AtomicPair(_)
                         | Instruction::Crypto { .. }
                         | Instruction::Vector { .. }
                         | Instruction::Float(_)
@@ -499,6 +500,12 @@ pub(super) fn lower(
                 code.exclusive_access(pc, word, Some(t), layout)?;
             }
             Ok(Instruction::Clrex) => code.exclusive_access(pc, word, None, layout)?,
+            Ok(Instruction::AtomicPair(p))
+                if p.kind == fyrun_arm64::PairKind::Cas
+                    && (p.bytes == 8 || code.simd.cmpxchg16b) =>
+            {
+                code.casp(pc, word, p, layout, store_guard)?;
+            }
             Ok(Instruction::Atomic(t)) if super::lower::lse::supported(t) => {
                 let from = page.map_or(index, |_| (pc as usize & 4095) / 4);
                 let input = &page.unwrap_or(words)[from..];

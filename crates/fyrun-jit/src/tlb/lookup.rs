@@ -74,6 +74,20 @@ impl Encoder {
             self.bytes.push(extra as u8);
             misses.push(self.jump(Some(Cc::Equal)), ExitEdge::TlbEligibility);
         }
+        if bytes == 16 && permission & ATOMIC != 0 {
+            // Slot::bind guarantees only 8-byte host alignment. The VA is
+            // aligned, so check the delta before publishing a CASP resident.
+            self.mem(
+                false,
+                &[0xf6],
+                0,
+                R8,
+                offset_of!(Entry, host_delta) as i32,
+                false,
+            );
+            self.bytes.push(15);
+            misses.push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbEligibility);
+        }
         // Probe #2 checks the end of a pair or unaligned span against CX (including VA wrap).
         if let Some(offset) = last {
             self.lea(Dx, Ax, i32::from(offset));

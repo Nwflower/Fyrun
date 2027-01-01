@@ -87,12 +87,17 @@ impl<P: Platform> Interpreter<P> {
 }
 
 impl ExclusiveMonitor {
-    /// Execute a translated CAS, SWP or LDADD, including reservation invalidation
+    fn native_rmw<T>(&self, pa: u64, bytes: u8, op: impl FnOnce() -> T) -> Result<T, VmmError> {
+        self.with_atomic_ram(pa, u64::from(bytes), || Ok::<_, VmmError>(Some(op())))??
+            .ok_or_else(|| VmmError::Device("native LSE returned no value".into()))
+    }
+
+    /// Execute a translated scalar LSE operation, including reservation invalidation
     /// on a failed comparison. Returns the zero-extended old value.
     ///
     /// # Safety
     /// `ptr` must point to naturally aligned, pinned read/write RAM backing
-    /// `pa` for the entire call. The access must exclude code and be 4 or 8
+    /// `pa` for the entire call. The access must exclude code and be 1, 2, 4 or 8
     /// bytes wide. The caller must have released its native resident slot.
     #[inline]
     #[allow(unsafe_code)]
@@ -105,13 +110,62 @@ impl ExclusiveMonitor {
         compare: u64,
         bytes: u8,
     ) -> Result<u64, VmmError> {
-        debug_assert!(matches!(bytes, 4 | 8));
-        self.with_atomic_ram(pa, u64::from(bytes), || {
+        debug_assert!(matches!(bytes, 1 | 2 | 4 | 8));
+        self.native_rmw(pa, bytes, || {
             // SAFETY: The caller verified the pinned RAM access and width.
-            let old = unsafe { crate::atomic_ops::atomic_ram_op(ptr, op, operand, compare, bytes) };
-            Ok::<_, VmmError>(Some(old))
-        })??
-        .ok_or_else(|| VmmError::Device("native LSE returned no value".into()))
+            unsafe { crate::atomic_ops::atomic_ram_op(ptr, op, operand, compare, bytes) }
+        })
+    }
+
+    /// Execute a translated signed or unsigned atomic min/max.
+    ///
+    /// # Safety
+    /// The alignment, RAM and resident requirements of [Self::native_lse] apply.
+    #[allow(unsafe_code)]
+    pub unsafe fn native_extrema(
+        &self,
+        pa: u64,
+        ptr: *mut u8,
+        operand: u64,
+        bytes: u8,
+        signed: bool,
+        min: bool,
+    ) -> Result<u64, VmmError> {
+        let next = crate::atomic::extrema_update(operand, bytes, signed, min);
+        self.native_rmw(pa, bytes, || {
+            // SAFETY: The caller verified the pinned RAM access and width.
+            unsafe { crate::atomic_ops::update(ptr, bytes, next) }
+        })
+    }
+
+    /// Execute a translated pair CAS, invalidating reservations even on mismatch.
+    ///
+    /// # Safety
+    /// The caller must release its resident and pin naturally aligned, non-code
+    /// read/write RAM at `pa` for 8 or 16 bytes. The latter requires CMPXCHG16B.
+    #[allow(unsafe_code)]
+    pub unsafe fn native_casp(
+        &self,
+        pa: u64,
+        ptr: *mut u8,
+        expected: u128,
+        desired: u128,
+        bytes: u8,
+    ) -> Result<u128, VmmError> {
+        debug_assert!(matches!(bytes, 8 | 16));
+        // SAFETY: The caller checked the mapping, alignment and host feature.
+        self.native_rmw(pa, bytes, || unsafe {
+            if bytes == 8 {
+                u128::from(crate::atomic_ops::cas(
+                    ptr,
+                    expected as u64,
+                    desired as u64,
+                    8,
+                ))
+            } else {
+                crate::atomic_ops::cas16(ptr, expected, desired)
+            }
+        })
     }
 
     /// Execute an already translated LDXR/STXR under the reservation gates.

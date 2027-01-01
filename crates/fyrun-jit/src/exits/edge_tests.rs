@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const LDADD: u32 = 0xf822_0023;
 const LDSET: u32 = 0xf822_3023;
+const CASP: u32 = 0x4822_7c24;
 const STR: u32 = 0xf900_0022;
 
 fn emit(code: &mut Encoder, word: u32, layout: Layout, guard: StoreGuard) -> Result<(), VmmError> {
@@ -19,6 +20,8 @@ fn emit(code: &mut Encoder, word: u32, layout: Layout, guard: StoreGuard) -> Res
         code.cas_loop(0, word, t, layout, guard)?;
     } else if let Instruction::Atomic(t) = insn {
         code.lse(0, &[word], t, layout, guard)?;
+    } else if let Instruction::AtomicPair(p) = insn {
+        code.casp(0, word, p, layout, guard)?;
     } else {
         code.memory(0, word, Access::decode(insn, 0).unwrap(), layout, guard)?;
     }
@@ -76,7 +79,9 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
         (LDADD, Smp, TlbTagOrAlign),
         (LDADD, Smp, ResidentBusy),
         (LDADD, Smp, DirectSlow),
-        (LDSET, Smp, GateOrReserved),
+        (LDSET, Smp, DirectSlow),
+        (CASP, Smp, TlbEligibility),
+        (CASP, Up, TlbEligibility),
         (LDSET, Smp, CasExhausted),
         (LDSET, StoreGuard::None, CasExhausted),
         (STR, Smp, StoreLineBusy),
@@ -105,19 +110,21 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
         }
         let mut arena = DualMappedCodeRegion::new(4096)?;
         let ptr = arena.write_code(0, &code.bytes)?;
-        let mut data = [0u64; 2];
+        let mut data = [0u128; 2];
+        // CASP sees an aligned guest address but only 8-byte host alignment.
+        let host_delta = data.as_mut_ptr() as u64 + if word == CASP { 8 } else { 0 };
         let entry = Entry {
             wr_tag: if edge == TlbTagOrAlign { 4096 } else { 0 },
-            host_delta: data.as_mut_ptr() as u64,
+            host_delta,
             ..Default::default()
         };
-        let eligibility = if edge == TlbEligibility {
+        let eligibility = if edge == TlbEligibility && word != CASP {
             0
         } else {
             ATOMIC as u8
         };
         let mut gate = [0u64; 8];
-        gate[0] = u64::from(matches!(edge, GateOrReserved | StoreLineReserved));
+        gate[0] = u64::from(edge == StoreLineReserved);
         gate[1] = u64::from(edge == StoreLineBusy);
         let resident = AtomicU32::new(u32::from(edge == ResidentBusy));
         let mut ctx = JitContext::empty();

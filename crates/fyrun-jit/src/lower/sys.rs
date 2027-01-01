@@ -133,6 +133,9 @@ pub(crate) fn decode_slow_insn(
             Some((bytes, cpu.reg(rn, true), false, false))
         }
         Some(Instruction::Atomic(a)) => Some((a.bytes, cpu.reg(a.rn, true), false, false)),
+        Some(Instruction::AtomicPair(p)) if p.kind == fyrun_arm64::PairKind::Cas => {
+            Some((p.bytes, cpu.reg(p.rn, true), false, false))
+        }
         Some(Instruction::Exclusive(t)) if word.is_some_and(|w| w & (1 << 23) == 0) => {
             Some((t.bytes, cpu.reg(t.rn, true), t.load, true))
         }
