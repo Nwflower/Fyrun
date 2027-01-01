@@ -1,5 +1,7 @@
 //! Keep ordered, authenticated and structure accesses out of ordinary run fusion.
 use super::mem::{Access, AddrPolicy, StoreGuard};
+use crate::abi::FAST;
+use crate::emit::sse::Xmm::{X0, X1, X2};
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
 use crate::tlb::Layout;
 use fyrun_arm64::{CpuState, Index, Instruction, IsaExt, MemExt, Operand, PauthPolicy, Transfer};
@@ -11,6 +13,7 @@ enum Kind {
     Ordered,
     Auth(u8),
     Structure { elem: u8, count: u8 },
+    Ld2(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +81,28 @@ impl Extended {
                     t.offset = Operand::Immediate(u64::from(count) * u64::from(bytes));
                 }
                 (t, false, Kind::Structure { elem, count })
+            }
+            Instruction::MemExt(MemExt::Structure {
+                rt,
+                rn,
+                bytes: bytes @ (8 | 16),
+                load: true,
+                elem: elem @ (1 | 2 | 4 | 8),
+                post: post @ (None | Some(31)),
+                count: 2,
+                lane: None,
+                replicate: false,
+                interleaved: true,
+            }) if matches!((bytes, elem), (8, 1 | 2 | 4) | (16, 1 | 2 | 4 | 8)) => {
+                let mut t = scalar(rt, rn, bytes, true);
+                t.vector = true;
+                // Mark as a 2-register contiguous span so refill checks 2 * bytes.
+                t.second = Some((rt + 1) & 31);
+                if post.is_some() {
+                    t.index = Index::Post;
+                    t.offset = Operand::Immediate(u64::from(bytes) * 2);
+                }
+                (t, false, Kind::Ld2(elem))
             }
             _ => return None,
         };
@@ -153,6 +178,35 @@ impl Encoder {
             }
             Kind::Structure { elem, count } => {
                 return self.structure_access(pc, word, a, elem, count, layout, guard);
+            }
+            Kind::Ld2(elem) => {
+                self.guard_fp(pc, word)?;
+                self.get(Ax, t.rn, true);
+                if t.rn == 31 && layout.check_sp {
+                    self.test_al(15);
+                    misses.plain.push(self.jump(Some(Cc::NotEqual)));
+                }
+                let total = t.bytes * 2;
+                if t.index == Index::Post {
+                    self.lea(R11, Ax, i32::from(total));
+                }
+                // Prove full 2 * bytes page containment without restricting to a 64B cache line.
+                let align = if layout.check_alignment { elem } else { 1 };
+                self.lookup_span(
+                    FAST,
+                    align,
+                    (total > align).then_some(total - align),
+                    a.permission(),
+                    layout,
+                    &mut misses.plain,
+                );
+                self.host_address();
+                self.record_access(misses, pc, word);
+                self.deinterleave_ld2(t.rt, t.bytes, elem);
+                if t.index == Index::Post {
+                    self.put(t.rn, true, R11);
+                }
+                return Ok(());
             }
         };
         if t.rn == 31 && layout.check_sp {
@@ -239,5 +293,114 @@ impl Encoder {
             self.put(t.rn, true, R11);
         }
         Ok(())
+    }
+
+    fn deinterleave_ld2(&mut self, rt: u8, bytes: u8, elem: u8) {
+        let rt2 = (rt + 1) & 31;
+        let ld2_masks = |e: u8| {
+            if e == 2 {
+                (0x0d0c_0908_0504_0100, 0x0f0e_0b0a_0706_0302)
+            } else {
+                (0x0e0c_0a08_0604_0200, 0x0f0d_0b09_0705_0301)
+            }
+        };
+        if bytes == 16 {
+            match elem {
+                8 | 4 => {
+                    self.movdqu_load(X0, Ax, 0);
+                    self.movdqu_load(X1, Ax, 16);
+                    self.movdqa(X2, X0);
+                    if elem == 8 {
+                        // .2D: [a0,b0],[a1,b1] -> [a0,a1],[b0,b1]
+                        self.punpcklqdq(X0, X1);
+                        self.write_vector(rt);
+                        self.punpckhqdq(X2, X1);
+                    } else {
+                        // .4S: [a0,b0,a1,b1],[a2,b2,a3,b3] -> [a0..a3],[b0..b3]
+                        self.shufps(X0, X1, 0x88);
+                        self.write_vector(rt);
+                        self.shufps(X2, X1, 0xdd);
+                    }
+                    self.movdqa(X0, X2);
+                }
+                elem if self.simd.ssse3 => {
+                    let (even, odd) = ld2_masks(elem);
+                    self.mov(R9, Ax, true);
+                    self.imm(Ax, even);
+                    self.movq_to_xmm(X2, Ax);
+                    self.imm(Ax, odd);
+                    self.movq_to_xmm(X1, Ax);
+                    self.punpcklqdq(X2, X1);
+                    self.movdqu_load(X0, R9, 0);
+                    self.movdqu_load(X1, R9, 16);
+                    self.pshufb(X0, X2);
+                    self.pshufb(X1, X2);
+                    self.movdqa(X2, X0);
+                    self.punpcklqdq(X0, X1);
+                    self.write_vector(rt);
+                    self.punpckhqdq(X2, X1);
+                    self.movdqa(X0, X2);
+                }
+                elem => {
+                    // Pure SSE2 radix-2 butterfly transpose: 3 stages for .8H, 4 for .16B.
+                    self.movdqu_load(X0, Ax, 0);
+                    self.movdqu_load(X1, Ax, 16);
+                    let (mut b, mut tmp) = (X1, X2);
+                    for _ in 0..(if elem == 2 { 3 } else { 4 }) {
+                        self.movdqa(tmp, X0);
+                        if elem == 2 {
+                            self.punpcklwd(X0, b);
+                            self.punpckhwd(tmp, b);
+                        } else {
+                            self.punpcklbw(X0, b);
+                            self.punpckhbw(tmp, b);
+                        }
+                        std::mem::swap(&mut b, &mut tmp);
+                    }
+                    self.write_vector(rt);
+                    self.movdqa(X0, b);
+                }
+            }
+        } else {
+            self.movdqu_load(X0, Ax, 0);
+            match elem {
+                4 => {
+                    // .2S: [a0,b0,a1,b1] -> [a0,a1,0,0],[b0,b1,0,0]
+                    self.movdqa(X2, X0);
+                    self.pshufd(X0, X0, 0x08);
+                    self.zero_upper_xmm(X0);
+                    self.write_vector(rt);
+                    self.pshufd(X0, X2, 0x0d);
+                    self.zero_upper_xmm(X0);
+                }
+                elem => {
+                    if self.simd.ssse3 {
+                        let (even, odd) = ld2_masks(elem);
+                        self.imm(Ax, even);
+                        self.movq_to_xmm(X2, Ax);
+                        self.imm(Ax, odd);
+                        self.movq_to_xmm(X1, Ax);
+                        self.punpcklqdq(X2, X1);
+                        self.pshufb(X0, X2);
+                    } else {
+                        for _ in 0..(if elem == 2 { 2 } else { 3 }) {
+                            self.movdqa(X1, X0);
+                            self.psrldq(X1, 8);
+                            if elem == 2 {
+                                self.punpcklwd(X0, X1);
+                            } else {
+                                self.punpcklbw(X0, X1);
+                            }
+                        }
+                    }
+                    self.movdqa(X2, X0);
+                    self.zero_upper_xmm(X0);
+                    self.write_vector(rt);
+                    self.psrldq(X2, 8);
+                    self.movdqa(X0, X2);
+                }
+            }
+        }
+        self.write_vector(rt2);
     }
 }
