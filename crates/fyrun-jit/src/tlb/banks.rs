@@ -151,7 +151,8 @@ pub(crate) fn fetch_mapping(
 pub(crate) struct MmuSnapshot {
     pstate: (u8, bool, bool),
     pub ttbr0: u64,
-    regs: [u64; 7],
+    pub ttbr1: u64,
+    regs: [u64; 6],
 }
 
 impl MmuSnapshot {
@@ -160,9 +161,9 @@ impl MmuSnapshot {
         Self {
             pstate: (c.pstate.el, c.pan, c.uao),
             ttbr0: s.ttbr0_el1,
+            ttbr1: s.ttbr1_el1,
             regs: [
                 s.sctlr_el1,
-                s.ttbr1_el1,
                 s.tcr_el1,
                 s.mair_el1,
                 s.cpacr_el1,
@@ -181,10 +182,7 @@ fn is_pac_hvc_fn(id: u64) -> bool {
 }
 
 fn sysreg_flushes_all(id: u16) -> bool {
-    matches!(
-        id,
-        0xc080 | 0xc082 | 0xc101 | 0xc102 | 0xc510 | 0xc708 | 0xc214
-    )
+    matches!(id, 0xc080 | 0xc082 | 0xc102 | 0xc510 | 0xc708 | 0xc214)
 }
 
 fn invalidate_span(
@@ -419,16 +417,17 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return;
         }
         if out != StepOutcome::Exception
-            && matches!(
-                insn,
-                Some(Instruction::System {
-                    read: false,
-                    register: 0xc100,
-                    ..
-                })
-            )
+            && let Some(Instruction::System {
+                read: false,
+                register: reg @ (0xc100 | 0xc101),
+                ..
+            }) = insn
         {
-            self.fast.on_ttbr0_write(self.vm.state(), prev_mmu.ttbr0);
+            if reg == 0xc100 {
+                self.fast.on_ttbr0_write(self.vm.state(), prev_mmu.ttbr0);
+            } else if self.fast.on_ttbr1_write(self.vm.state(), prev_mmu.ttbr1) {
+                self.stats.fast_invalidations += 1;
+            }
             return;
         }
         if out != StepOutcome::Exception
