@@ -297,6 +297,9 @@ fn raw_rw_second_nvme_same_irq_and_disabled_restore() {
     let addr = base(NvmeOpenCore);
     write(&m, cfg(NvmeOpenCore) + 16, addr as u32);
     let stale = save(&mut m).0;
+    // This test writes without `resume`, which would advance the file time. Let the
+    // system clock tick so the write itself gets a later one.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     write(&m, cfg(NvmeOpenCore) + 4, 6);
     nvme_rw(&m, addr);
     // Restoring a snapshot saved before disk writes must be rejected.
