@@ -196,6 +196,8 @@ impl FdtBuilder {
 pub struct FdtChosen {
     pub cmdline: Option<String>,
     pub initrd_range: Option<(u64, u64)>,
+    /// Advertise only INTx for PCI when the interrupt controller lacks an ITS.
+    pub no_its: bool,
 }
 
 pub fn build_vmapple_fdt(
@@ -298,13 +300,15 @@ pub fn build_vmapple_fdt_with_chosen(
         ],
     );
     b.prop_cells("phandle", &[gic_phandle]);
-    b.begin_node(&format!("its@{:x}", ITS_BASE));
-    b.prop_str("compatible", "arm,gic-v3-its");
-    b.prop_empty("msi-controller");
-    b.prop_cells("#msi-cells", &[1]);
-    b.prop_reg(ITS_BASE, ITS_SIZE);
-    b.prop_cells("phandle", &[its_phandle]);
-    b.end_node();
+    if !chosen.no_its {
+        b.begin_node(&format!("its@{:x}", ITS_BASE));
+        b.prop_str("compatible", "arm,gic-v3-its");
+        b.prop_empty("msi-controller");
+        b.prop_cells("#msi-cells", &[1]);
+        b.prop_reg(ITS_BASE, ITS_SIZE);
+        b.prop_cells("phandle", &[its_phandle]);
+        b.end_node();
+    }
     b.end_node();
 
     b.begin_node("timer");
@@ -376,8 +380,10 @@ pub fn build_vmapple_fdt_with_chosen(
         }
     }
     b.prop_cells("interrupt-map", &map);
-    b.prop_cells("msi-parent", &[its_phandle]);
-    b.prop_cells("msi-map", &[0, its_phandle, 0, 0x1_0000]);
+    if !chosen.no_its {
+        b.prop_cells("msi-parent", &[its_phandle]);
+        b.prop_cells("msi-map", &[0, its_phandle, 0, 0x1_0000]);
+    }
     b.end_node();
 
     b.begin_node(&format!("vmapple-aux@{:x}", AUX_BASE));

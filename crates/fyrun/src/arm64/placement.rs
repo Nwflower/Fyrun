@@ -151,6 +151,7 @@ pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, 
     let cmdline = a.cmdline.map(str::to_owned);
     let probe = FdtChosen {
         cmdline: cmdline.clone(),
+        no_its: false,
         initrd_range: initrd_data.as_ref().map(|_| (RAM_BASE, RAM_BASE)),
     };
     let probe_fdt = build_vmapple_fdt_with_chosen(&cfg.platform, cfg.vcpu_count, &probe)?;
@@ -190,6 +191,7 @@ pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, 
         chosen: FdtChosen {
             cmdline,
             initrd_range,
+            no_its: probe.no_its,
         },
         image,
         initrd,

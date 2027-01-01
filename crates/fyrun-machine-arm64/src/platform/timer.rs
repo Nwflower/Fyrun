@@ -149,7 +149,9 @@ impl GenericTimer {
         Ok(st)
     }
 
-    pub(crate) fn set_realtime(&self, enabled: bool) -> Result<(), VmmError> {
+    /// Switch the device clock between host time and explicit guest advances.
+    /// Call at a session boundary with all vCPUs stopped.
+    pub fn set_realtime(&self, enabled: bool) -> Result<(), VmmError> {
         let mut st = self.lock()?;
         // Session begin/end also call this for consecutive deterministic runs.
         if st.realtime != enabled {

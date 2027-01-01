@@ -32,6 +32,16 @@ const FLAG_IRQ: u32 = 1 << 0;
 const FLAG_FIQ: u32 = 1 << 1;
 const FLAG_PENDING_LPI: u32 = 1 << 2;
 
+/// Input to an external distributor. The SPI index is the INTID minus 32.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpiSignal {
+    Level(bool),
+    /// A single MSI edge, independent of the current line level.
+    Pulse,
+}
+
+pub type SpiSink = Box<dyn Fn(u32, SpiSignal) + Send + Sync>;
+
 pub struct GicV3 {
     v2m: OnceLock<Arc<GicV2m>>,
     state: Mutex<GicState>,
@@ -40,6 +50,7 @@ pub struct GicV3 {
     wake: OnceLock<Arc<VcpuWake>>,
     irq_flags: Vec<Arc<AtomicU32>>,
     poll_flags: Vec<Arc<AtomicU32>>,
+    spi_sink: OnceLock<SpiSink>,
 }
 
 impl GicV3 {
@@ -63,7 +74,17 @@ impl GicV3 {
             wake: OnceLock::new(),
             irq_flags,
             poll_flags,
+            spi_sink: OnceLock::new(),
         }))
+    }
+
+    /// Transfer SPI delivery (including v2m) to another controller before starting
+    /// devices. The sink owns routing and wakeups and may be called concurrently.
+    /// Existing pending interrupts are not replayed. Use weak captures for owners.
+    pub fn set_spi_sink(&self, sink: SpiSink) -> Result<(), VmmError> {
+        self.spi_sink
+            .set(sink)
+            .map_err(|_| device_err("SPI sink already installed"))
     }
 
     pub fn vcpu_count(&self) -> u16 {
@@ -310,11 +331,16 @@ impl GicV3InterruptSink for GicV3 {
                         "SPI intid {intid} out of range"
                     )));
                 }
+                if target_vcpu.is_some_and(|target| target >= u32::from(self.vcpu_count)) {
+                    return Err(device_err("SPI target vCPU out of range"));
+                }
+                if let Some(sink) = self.spi_sink.get() {
+                    drop(st);
+                    sink(intid - SPI_FIRST, SpiSignal::Level(high));
+                    return Ok(());
+                }
                 let index = (intid - SPI_FIRST) as usize;
                 if let Some(target) = target_vcpu {
-                    if usize::try_from(target).is_err() || target >= u32::from(self.vcpu_count) {
-                        return Err(device_err("SPI target vCPU out of range"));
-                    }
                     st.dist.router[index] = u64::from(vcpu_affinity(target as usize));
                 }
                 if high {

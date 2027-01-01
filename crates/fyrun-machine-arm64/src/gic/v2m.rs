@@ -46,6 +46,10 @@ impl GicV2m {
                 .controller
                 .upgrade()
                 .ok_or_else(|| device_err("disconnected MSI frame"))?;
+            if let Some(sink) = gic.spi_sink.get() {
+                sink(intid - state::SPI_FIRST, super::SpiSignal::Pulse);
+                return Ok(());
+            }
             // Latch one edge under the distributor lock, independent of ICFGR.
             let mut st = gic.lock()?;
             state::bits_set(

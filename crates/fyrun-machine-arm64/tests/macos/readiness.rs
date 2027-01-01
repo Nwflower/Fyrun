@@ -71,6 +71,7 @@ fn image_fdt_secondary_timer_serial_and_reset_handover() {
             chosen: FdtChosen {
                 cmdline: Some("console=ttyAMA0".into()),
                 initrd_range: Some((rd, rd + 4)),
+                ..Default::default()
             },
             ..Default::default()
         },

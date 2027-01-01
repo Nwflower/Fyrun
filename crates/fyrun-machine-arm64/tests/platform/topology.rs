@@ -155,6 +155,81 @@ fn fdt_structural_topology_gic_its_and_pci_interrupt_map() {
 }
 
 #[test]
+fn external_interrupt_controller_preserves_intx_and_owns_only_spis() {
+    use fyrun_machine_arm64::gic::{GicV2m, SpiSignal};
+    use fyrun_machine_arm64::platform::{Arm64MachineBackends, FdtChosen};
+    use fyrun_machine_arm64::smp::VcpuWake;
+    use std::sync::mpsc;
+    let mut machine = Arm64Machine::new_with_backends(
+        Arm64MachineConfig::new(RAM_BASE, 16 << 20),
+        Arm64MachineBackends {
+            chosen: FdtChosen {
+                no_its: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let root = parse_fdt(machine.fdt());
+    assert!(
+        root.find("intc@8000000")
+            .unwrap()
+            .find("its@8080000")
+            .is_none()
+    );
+    let pci = root.find("pci@3f000000").unwrap();
+    assert_eq!(pci.cells("interrupt-map").unwrap().len(), 32 * 4 * 10);
+    for name in ["msi-map", "msi-parent"] {
+        assert!(!pci.props.contains_key(name));
+    }
+
+    gic_host_enable(&mut machine);
+    let gic = machine.gic();
+    let frame = GicV2m::new(gic, VcpuWake::shared(), false).unwrap();
+    let (tx, rx) = mpsc::channel();
+    gic.set_spi_sink(Box::new(move |i, s| tx.send((i, s)).unwrap()))
+        .unwrap();
+    assert!(gic.set_spi_sink(Box::new(|_, _| {})).is_err());
+    let spi = GicV3IrqKind::Spi;
+    assert!(gic.set_irq(spi, 31, None, true).is_err());
+    assert!(gic.set_irq(spi, 1020, None, true).is_err());
+    assert!(gic.set_irq(spi, 34, Some(64), true).is_err());
+    gic.set_irq(spi, 34, None, true).unwrap();
+    assert_eq!(gic.pending_irq(0).unwrap(), None);
+    gic.set_irq(spi, 34, None, false).unwrap();
+    for id in [159, 160, 160, 287, 288] {
+        frame.trigger_spi(id).unwrap();
+    }
+    gic.set_irq(GicV3IrqKind::Ppi, 27, Some(0), true).unwrap();
+    assert_eq!(gic.pending_irq(0).unwrap(), Some(27));
+    assert_eq!(
+        rx.try_iter().collect::<Vec<_>>(),
+        [
+            (2, SpiSignal::Level(true)),
+            (2, SpiSignal::Level(false)),
+            (128, SpiSignal::Pulse),
+            (128, SpiSignal::Pulse),
+            (255, SpiSignal::Pulse)
+        ]
+    );
+}
+
+#[test]
+fn external_device_clock_can_return_to_deterministic_time() {
+    let m = build_machine(TEST_RAM_MIB, 1);
+    let timer = m.timer();
+    timer.advance(42).unwrap();
+    timer.set_realtime(true).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    timer.set_realtime(false).unwrap();
+    let stopped = timer.now().unwrap();
+    assert!(stopped > 42);
+    timer.advance(7).unwrap();
+    assert_eq!(timer.now().unwrap(), stopped + 7);
+}
+
+#[test]
 fn arm64_machine_drop_releases_memory_gic_and_bus() {
     let machine = build_machine(TEST_RAM_MIB, 1);
     let memory = Arc::downgrade(machine.memory());
