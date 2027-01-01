@@ -13,6 +13,14 @@ use fyrun_types::VmmError;
 
 pub(super) use super::abi::EncoderFeatures as Simd;
 
+fn head_exclusive(word: u32) -> bool {
+    word & (1 << 23) == 0
+        && matches!(
+            fyrun_arm64::decode(word),
+            Ok(fyrun_arm64::Instruction::Exclusive(_))
+        )
+}
+
 // Only allow ordinary loads and computations with no patched successors.
 // Indirect branches use the caller's IBTC (empty in guarded SMP mode).
 pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
@@ -194,14 +202,9 @@ impl MissCompiler<'_> {
         (cpu, platform): (&CpuState, &P),
     ) -> Result<(Key, Option<EntryPoint>, bool), VmmError> {
         let private = matches!(self.cache, CodeCache::Private(_));
-        let head = fetch.tail()[0];
-        if key.context.mode.lockfree_smp_store
-            && head & (1 << 23) == 0
-            && matches!(
-                fyrun_arm64::decode(head),
-                Ok(fyrun_arm64::Instruction::Exclusive(_))
-            )
-        {
+        // A peer reservation can force guarded compilation even on the first visit.
+        let exclusive = key.context.smp && head_exclusive(fetch.tail()[0]);
+        if key.context.mode.lockfree_smp_store && exclusive {
             // Only a change of execution context invalidates dispatch's negative lookup.
             (key.context, *timer) = make_exec_ctx(
                 cpu,
@@ -228,6 +231,7 @@ impl MissCompiler<'_> {
             }
         }
         let slice = self.compile_miss(fetch, key)?;
+        self.scratch.block.head_exclusive = exclusive;
         let (pa, input) = match fetch.page() {
             Some(page) => (key.physical_page, page),
             None => (key.physical_page | (key.pc & 4095), slice),
@@ -462,6 +466,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         if let Some(start) = start {
             self.stats.compile_ns += start.elapsed().as_nanos() as u64;
         }
+        self.scratch.block.head_exclusive = smp_mode && head_exclusive(words[0]);
         let block = &self.scratch.block;
         if block.lowered_insns == 0 || block.code.bytes.is_empty() {
             return Err(bad("XMM probe block has no lowered native instructions"));

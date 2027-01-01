@@ -21,6 +21,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub use fyrun_arm64::stats::JitStats;
 
+// Bound consecutive no-progress retries even when peers continuously wake us.
+const MAX_REDISPATCH_RETRIES: u8 = 4;
+
 struct VSyncGuard<'a, P> {
     engine: &'a mut Tier1JitEngine<P>,
 }
@@ -70,6 +73,8 @@ pub struct Tier1JitEngine<P> {
     pub(super) simd: Simd,
     pub(super) profiling: bool,
     pub(super) profile: Option<Box<super::ExitProfile>>,
+    #[cfg(test)]
+    before_native: Option<Box<dyn FnMut() + Send>>,
 }
 
 impl<P: JitPlatform> Tier1JitEngine<P> {
@@ -147,6 +152,8 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             simd,
             profiling: false,
             profile: None,
+            #[cfg(test)]
+            before_native: None,
         })
     }
 
@@ -372,17 +379,28 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let g = VSyncGuard { engine: self };
         let start = g.engine.vm.stats().retired;
         let (mut remaining, mut reason) = (budget, ExitReason::Budget);
+        let mut retry_streak: u8 = 0;
         while remaining != 0 {
             g.engine.sync_remote_coherence();
             if g.engine.vm.take_irq()? {
                 g.engine.fast.select(g.engine.vm.state());
+                retry_streak = 0;
                 remaining -= 1;
                 continue;
             }
             let (word, bail, lockfree) = match g.engine.dispatch::<WATCH>(remaining)? {
+                Dispatch::Bail(Bail::TlbiEpochChanged | Bail::FastNativeLost)
+                    if retry_streak < MAX_REDISPATCH_RETRIES =>
+                {
+                    retry_streak += 1;
+                    continue;
+                }
                 Dispatch::Bail(reason) => (None, reason, false),
                 Dispatch::Native(res, mode) => {
                     remaining -= res.steps;
+                    if res.steps != 0 {
+                        retry_streak = 0;
+                    }
                     let res = g
                         .engine
                         .account_native::<MEASURE>(res, mode == StoreGuard::Smp)?;
@@ -392,27 +410,42 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                     if remaining == 0 {
                         break;
                     }
-                    if remote {
-                        if res.steps != 0 {
-                            continue;
+                    if remote && res.steps != 0 {
+                        continue;
+                    }
+                    if res.slow.is_some() {
+                        // After replay the old instruction may no longer be current.
+                        if remote {
+                            (None, Bail::RemoteEventsReplayed, false)
+                        } else {
+                            (res.slow, Bail::None, mode == StoreGuard::None)
                         }
-                        (None, Bail::RemoteEventsReplayed, false)
-                    } else if res.slow.is_some() {
-                        (res.slow, Bail::None, mode == StoreGuard::None)
                     } else if res.steps == 0 {
                         let irq_hint = g.engine.irq_unmasked_pending();
                         if g.engine.vm.take_irq()? {
                             g.engine.fast.select(g.engine.vm.state());
+                            retry_streak = 0;
                             remaining -= 1;
                             continue;
                         }
-                        let reason = g.engine.zero_step_reason(irq_hint, bumped);
+                        let reason = if remote {
+                            Bail::RemoteEventsReplayed
+                        } else {
+                            g.engine.zero_step_reason(irq_hint, bumped)
+                        };
+                        if (remote || reason == Bail::PureWakeup)
+                            && retry_streak < MAX_REDISPATCH_RETRIES
+                        {
+                            retry_streak += 1;
+                            continue;
+                        }
                         (None, reason, false)
                     } else {
                         continue;
                     }
                 }
             };
+            retry_streak = 0;
             remaining -= 1;
             if let StepOutcome::Exit(exit) = g.engine.slow::<WATCH>(word, bail, lockfree)? {
                 reason = exit;
@@ -433,6 +466,123 @@ mod tests {
     use super::*;
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
     use fyrun_types::{Gpa, GuestMemory};
+
+    #[test]
+    fn guarded_first_compile_skips_fetch_only_for_exclusive_heads() -> Result<(), VmmError> {
+        for shared in [false, true] {
+            let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
+            let mut cpu = m.initial_cpu_state();
+            let pc = cpu.pc;
+            cpu.x[1] = RAM_BASE + 0x8000;
+            cpu.x[30] = pc;
+            // LDXR, STXR, STR and STLR, each followed by RET. STLR also
+            // decodes as Exclusive but has bit 23 set.
+            let ret = 0xd65f_03c0;
+            let words = [
+                0xc85f_7c22u32,
+                ret,
+                0xc803_7c22,
+                ret,
+                0xf900_0022,
+                ret,
+                0xc89f_fc22,
+                ret,
+            ];
+            m.memory()
+                .write_gpa(Gpa(pc), words.map(u32::to_le_bytes).as_flattened())?;
+            let cfg = m.config().exec_config;
+            let platform = m.vcpu_platform(0)?;
+            let mut jit = if shared {
+                Tier1JitEngine::new_shared(
+                    cfg,
+                    platform,
+                    0,
+                    Arc::new(SharedCodeCache::new(1 << 20)?),
+                )?
+            } else {
+                Tier1JitEngine::with_arena(cfg, platform, 0, 1 << 20)?
+            };
+            jit.replace_state(cpu)?;
+            jit.enable_telemetry();
+            jit.set_exit_profiling(true);
+            for (offset, exclusive) in [(0, true), (8, true), (16, false), (24, false)] {
+                m.monitor()
+                    .record_with::<VmmError>(1, RAM_BASE + 0x9000, 8, || Ok(0))??;
+                jit.vm.native_entry().cpu.pc = pc + offset;
+                assert_eq!(jit.run(2)?.retired, 2);
+                m.monitor().clear_vcpu(0)?;
+                m.monitor().clear_vcpu(1)?;
+                let before = jit.stats();
+                jit.reset_exit_profile();
+                // Fetch::new always fills this buffer before resolve_miss.
+                jit.fetch_words.clear();
+                jit.vm.native_entry().cpu.pc = pc + offset;
+                assert_eq!(jit.run(2)?.retired, 2);
+                let after = jit.stats();
+                if exclusive {
+                    assert!(jit.fetch_words.is_empty());
+                    assert_eq!(after.compiled_blocks, before.compiled_blocks);
+                    assert_eq!(after.slow_steps, before.slow_steps);
+                    assert_eq!(after.smp_guarded_entries, before.smp_guarded_entries + 1);
+                    assert_eq!(jit.exit_profile().guarded_source_counts, [0, 1, 1]);
+                } else {
+                    assert!(!jit.fetch_words.is_empty());
+                    assert_eq!(after.compiled_blocks, before.compiled_blocks + 1);
+                    assert_eq!(after.smp_guarded_entries, before.smp_guarded_entries);
+                    assert_eq!(jit.exit_profile().guarded_source_counts, [0; 3]);
+                }
+                m.monitor().clear_vcpu(0)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_epoch_poll_retries_until_progress_or_cap() -> Result<(), VmmError> {
+        for reason in [Bail::PureWakeup, Bail::RemoteEventsReplayed] {
+            for mut bumps in [MAX_REDISPATCH_RETRIES, u8::MAX] {
+                let m =
+                    Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
+                let mut cpu = m.initial_cpu_state();
+                cpu.x[0] = 0;
+                let words = [0x9100_0400u32; 2];
+                m.memory()
+                    .write_gpa(Gpa(cpu.pc), words.map(u32::to_le_bytes).as_flattened())?;
+                let mut jit = Tier1JitEngine::new(m.config().exec_config, m.vcpu_platform(0)?, 0)?;
+                jit.replace_state(cpu)?;
+                jit.enable_telemetry();
+                jit.set_exit_profiling(true);
+                // A second forced step must get a fresh retry allowance.
+                let slow = if bumps > MAX_REDISPATCH_RETRIES { 2 } else { 0 };
+                let budget = slow.max(1);
+                let hub = m.tlbi_broadcast_hub().clone();
+                // Race the generated entry poll, after dispatch's final epoch check.
+                jit.before_native = Some(Box::new(move || {
+                    if bumps != 0 {
+                        bumps -= 1;
+                        if reason == Bail::PureWakeup {
+                            hub.bump_epoch();
+                        } else {
+                            hub.broadcast_tlbi(fyrun_arm64::Invalidate::All, 0);
+                        }
+                    }
+                }));
+                let out = jit.run(budget)?;
+                assert_eq!([out.steps, out.retired, jit.state().x[0]], [budget; 3]);
+                assert_eq!(
+                    jit.stats().native_entries,
+                    (u64::from(MAX_REDISPATCH_RETRIES) + 1) * budget
+                );
+                assert_eq!(jit.stats().native_retired, budget - slow);
+                assert_eq!(jit.stats().slow_steps, slow);
+                assert_eq!(
+                    jit.exit_profile().dispatch_bail_counts[reason as usize],
+                    slow
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn zero_step_separates_wakeup_irq_replay_and_unexplained_return() -> Result<(), VmmError> {

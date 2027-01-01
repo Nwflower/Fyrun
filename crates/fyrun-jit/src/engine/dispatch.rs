@@ -81,7 +81,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             .then(|| self.monitor.try_enter_fast_native(usize::from(borrow.vcpu)))
             .flatten();
         ctx.mode.lockfree_smp_store = fast_guard.is_some();
-        let (key, hit) = guard.lookup_budget(Key {
+        let (mut key, mut hit) = guard.lookup_budget(Key {
             pc,
             physical_page: pa & !4095,
             context: ctx,
@@ -91,6 +91,18 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             limit: budget.min(64) as u8,
         });
         let mut second_lookup_hit = false;
+        if hit.is_none() && smp_mode && key.context.mode.lockfree_smp_store {
+            // Only a leading LDXR/STXR requires guarded entry even without a
+            // reservation. Keep the cache and RAM pinned across both lookups.
+            let mut guarded_key = key;
+            guarded_key.context.mode.lockfree_smp_store = false;
+            let (guarded_key, guarded_hit) = guard.lookup_budget(guarded_key);
+            if let Some(entry) = guarded_hit.filter(|e| e.head_exclusive) {
+                fast_guard = None;
+                second_lookup_hit = true;
+                (key, hit) = (guarded_key, Some(entry));
+            }
+        }
         let (key, entry) = if let Some(hit) = hit {
             (key, hit)
         } else {
@@ -217,6 +229,10 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         if !use_empty && key.limit == 64 && !self.fast.active_ibtc_matches(pc, target) {
             let (global, is_block) = fetch_page_attrs(borrow.soft, borrow.cpu, pc, layout);
             self.fast.install_ibtc(ctx, pc, target, global, is_block);
+        }
+        #[cfg(test)]
+        if let Some(hook) = &mut self.before_native {
+            hook();
         }
         let ret = trampoline::enter(
             &guard,

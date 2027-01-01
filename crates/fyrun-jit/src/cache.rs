@@ -183,8 +183,11 @@ pub struct Key {
 pub struct EntryPoint {
     pub body: usize,
     pub count: u32,
+    pub head_exclusive: bool,
     store_mode_independent: bool,
 }
+
+const _: () = assert!(size_of::<EntryPoint>() == 16);
 
 // One unlinked prefix in the free gap. Either allocation frontier may
 // overwrite it. No entries, direct edges or IBTC slots point here.
@@ -425,7 +428,9 @@ impl Cache {
         self.arena.write_code(cold_start, cold)?;
         let entry = EntryPoint {
             body: hot_start + block.body,
-            store_mode_independent: block.store_mode_independent,
+            head_exclusive: block.head_exclusive,
+            // A watchpoint at the head can leave the analyzed IR empty.
+            store_mode_independent: block.store_mode_independent && !block.head_exclusive,
             count: if block.variable {
                 1
             } else {

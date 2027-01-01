@@ -21,6 +21,7 @@ pub struct Block {
     pub lowered_insns: u32,
     pub terminal: bool,
     pub variable: bool,
+    pub head_exclusive: bool,
     pub store_mode_independent: bool,
 }
 

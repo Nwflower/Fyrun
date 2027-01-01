@@ -117,7 +117,7 @@ impl<P: JitPlatform> JitPlatform for Bus<P> {
 }
 
 #[test]
-fn publication_bails_are_not_guarded_entries_or_stale_native_exits() -> Result<(), VmmError> {
+fn publication_retries_only_transient_bails_and_profiles_actual_entries() -> Result<(), VmmError> {
     for reason in [
         Bail::PublishOrLookupMiss,
         Bail::FastNativeLost,
@@ -135,20 +135,27 @@ fn publication_bails_are_not_guarded_entries_or_stale_native_exits() -> Result<(
         let cache = Arc::new(SharedCodeCache::new(1 << 20)?);
         let mut jit = Tier1JitEngine::new_shared(m.config().exec_config, bus, 0, cache.clone())?;
         jit.replace_state(cpu)?;
+        jit.enable_telemetry();
         jit.set_exit_profiling(true);
         jit.jit_ctx.exit_edge = crate::ExitEdge::DirectSlow as u8;
-        assert_eq!(jit.run(1)?.retired, 1);
+        let out = jit.run(1)?;
+        assert_eq!((out.steps, out.retired), (1, 1));
         let profile = jit.exit_profile();
-        assert_eq!(profile.total(), 1, "{reason:?}");
+        let slow = u64::from(reason == Bail::PublishOrLookupMiss);
+        assert_eq!(jit.stats().slow_steps, slow, "{reason:?}");
+        assert_eq!(jit.stats().native_retired, 1 - slow);
+        assert_eq!(profile.total(), slow, "{reason:?}");
         assert_eq!(
             profile.edge_counts[crate::ExitEdge::DispatchBail as usize],
-            1
+            slow
         );
         assert_eq!(
-            profile.dispatch_bail_counts[reason as usize], 1,
+            profile.dispatch_bail_counts[reason as usize], slow,
             "{reason:?}"
         );
-        assert_eq!(profile.guarded_source_counts, [0; 3]);
+        let guarded = u64::from(reason == Bail::FastNativeLost);
+        assert_eq!(profile.guarded_source_counts, [guarded, 0, 0]);
+        assert_eq!(jit.stats().smp_guarded_entries, guarded);
     }
     Ok(())
 }
