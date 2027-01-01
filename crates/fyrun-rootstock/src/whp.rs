@@ -12,6 +12,7 @@ use crate::abi::{AT_SHARED, shared};
 use fyrun_types::VmmError;
 use std::ffi::c_void;
 use std::io;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Acquire};
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::Memory::{
@@ -34,7 +35,11 @@ struct Aligned<T>(T);
 
 pub(crate) type Exit = WHV_RUN_VP_EXIT_CONTEXT;
 
-pub(crate) struct Partition(WHV_PARTITION_HANDLE);
+pub(crate) struct Partition {
+    handle: RwLock<Option<WHV_PARTITION_HANDLE>>,
+    #[cfg(test)]
+    close_hook: Option<fn(WHV_PARTITION_HANDLE) -> Result<(), VmmError>>,
+}
 
 /// Verifies that the Windows Hypervisor Platform is enabled on this host.
 pub(crate) fn check_present() -> Result<(), VmmError> {
@@ -177,43 +182,103 @@ impl Partition {
         unsafe {
             hv_ok("WHvCreatePartition", WHvCreatePartition(&mut handle))?;
         }
-        let partition = Self(handle);
-        // SAFETY: `partition.0` is a live partition handle; each pointer matches its property size.
-        unsafe {
-            let set = |code, value: *const c_void, size: usize, op: &'static str| {
-                hv_ok(
-                    op,
-                    WHvSetPartitionProperty(partition.0, code, value, size as u32),
-                )
-            };
-            set(
-                WHvPartitionPropertyCodeProcessorCount,
-                (&raw const cpus).cast(),
-                size_of_val(&cpus),
-                "WHvSetPartitionProperty(ProcessorCount)",
-            )?;
-            set(
-                WHvPartitionPropertyCodeLocalApicEmulationMode,
-                (&raw const apic).cast(),
-                size_of_val(&apic),
-                "WHvSetPartitionProperty(LocalApicEmulationMode)",
-            )?;
-            set(
-                WHvPartitionPropertyCodeCpuidResultList,
-                (&raw const leaf).cast(),
-                size_of_val(&leaf),
-                "WHvSetPartitionProperty(CpuidResultList)",
-            )?;
-            hv_ok("WHvSetupPartition", WHvSetupPartition(partition.0))?;
+        let partition = Self {
+            handle: RwLock::new(Some(handle)),
+            #[cfg(test)]
+            close_hook: None,
+        };
+        let setup = (|| {
+            // SAFETY: `handle` is a live partition handle; each pointer matches its property size.
+            unsafe {
+                let set = |code, value: *const c_void, size: usize, op: &'static str| {
+                    hv_ok(
+                        op,
+                        WHvSetPartitionProperty(handle, code, value, size as u32),
+                    )
+                };
+                set(
+                    WHvPartitionPropertyCodeProcessorCount,
+                    (&raw const cpus).cast(),
+                    size_of_val(&cpus),
+                    "WHvSetPartitionProperty(ProcessorCount)",
+                )?;
+                set(
+                    WHvPartitionPropertyCodeLocalApicEmulationMode,
+                    (&raw const apic).cast(),
+                    size_of_val(&apic),
+                    "WHvSetPartitionProperty(LocalApicEmulationMode)",
+                )?;
+                set(
+                    WHvPartitionPropertyCodeCpuidResultList,
+                    (&raw const leaf).cast(),
+                    size_of_val(&leaf),
+                    "WHvSetPartitionProperty(CpuidResultList)",
+                )?;
+                hv_ok("WHvSetupPartition", WHvSetupPartition(handle))
+            }
+        })();
+        if let Err(err) = setup {
+            if let Err(close_err) = partition.close() {
+                return Err(VmmError::HypervisorOp {
+                    op: "WHvDeletePartition",
+                    detail: format!("{err}; partition close also failed: {close_err}"),
+                });
+            }
+            return Err(err);
         }
         Ok(partition)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_close_hook(
+        &mut self,
+        hook: fn(WHV_PARTITION_HANDLE) -> Result<(), VmmError>,
+    ) {
+        self.close_hook = Some(hook);
+    }
+
+    fn with_handle<T>(
+        &self,
+        op: &'static str,
+        f: impl FnOnce(WHV_PARTITION_HANDLE) -> Result<T, VmmError>,
+    ) -> Result<T, VmmError> {
+        let guard = self.handle.read().unwrap_or_else(|p| p.into_inner());
+        let Some(raw) = *guard else {
+            return Err(VmmError::HypervisorOp {
+                op,
+                detail: "partition closed".into(),
+            });
+        };
+        f(raw)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.handle
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_none()
+    }
+
+    /// Explicitly deletes the WHP partition and checks the HRESULT.
+    /// Acquires the exclusive write lock so no concurrent vCPU or IRQ callback can race with it.
+    pub(crate) fn close(&self) -> Result<(), VmmError> {
+        let mut guard = self.handle.write().unwrap_or_else(|p| p.into_inner());
+        let Some(raw) = guard.take() else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        if let Some(hook) = self.close_hook {
+            return hook(raw);
+        }
+        // SAFETY: `raw` is exclusively owned under the write lock; all vCPU threads have joined.
+        hv_ok("WHvDeletePartition", unsafe { WHvDeletePartition(raw) })
     }
 
     /// Maps `[host, host + size)` into guest physical address `at`.
     ///
     /// # Safety
     /// `host` must point to at least `size` bytes of valid memory that remains alive until this
-    /// range is unmapped or the `Partition` is dropped.
+    /// range is unmapped or the `Partition` is closed successfully.
     pub(crate) unsafe fn map(
         &self,
         host: *mut u8,
@@ -225,45 +290,54 @@ impl Partition {
         if !readonly {
             flags |= WHvMapGpaRangeFlagWrite;
         }
-        // SAFETY: Guaranteed by caller's safety contract.
-        hv_ok("WHvMapGpaRange", unsafe {
-            WHvMapGpaRange(self.0, host.cast(), at, size, flags)
+        self.with_handle("WHvMapGpaRange", |raw| {
+            // SAFETY: Guaranteed by caller's safety contract while handle read lock is held.
+            hv_ok("WHvMapGpaRange", unsafe {
+                WHvMapGpaRange(raw, host.cast(), at, size, flags)
+            })
         })
     }
 
     pub(crate) fn unmap(&self, at: u64, size: u64) -> Result<(), VmmError> {
-        // SAFETY: `self.0` is a live partition handle and caller owns the GPA range being unmapped.
-        hv_ok("WHvUnmapGpaRange", unsafe {
-            WHvUnmapGpaRange(self.0, at, size)
+        self.with_handle("WHvUnmapGpaRange", |raw| {
+            // SAFETY: `raw` is live under the read lock and caller owns the GPA range being unmapped.
+            hv_ok("WHvUnmapGpaRange", unsafe {
+                WHvUnmapGpaRange(raw, at, size)
+            })
         })
     }
 
     pub(crate) fn create_vcpu(&self, index: u32) -> Result<(), VmmError> {
-        // SAFETY: `self.0` is a live, setup partition handle.
-        hv_ok("WHvCreateVirtualProcessor", unsafe {
-            WHvCreateVirtualProcessor(self.0, index, 0)
+        self.with_handle("WHvCreateVirtualProcessor", |raw| {
+            // SAFETY: `raw` is a live, setup partition handle under the read lock.
+            hv_ok("WHvCreateVirtualProcessor", unsafe {
+                WHvCreateVirtualProcessor(raw, index, 0)
+            })
         })
     }
 
     pub(crate) fn run(&self, index: u32) -> Result<Exit, VmmError> {
         let mut out = Aligned(Exit::default());
-        // SAFETY: `out.0` is a 16-byte aligned, writable `WHV_RUN_VP_EXIT_CONTEXT` buffer.
-        hv_ok("WHvRunVirtualProcessor", unsafe {
-            WHvRunVirtualProcessor(
-                self.0,
-                index,
-                (&raw mut out.0).cast(),
-                size_of::<Exit>() as u32,
-            )
+        self.with_handle("WHvRunVirtualProcessor", |raw| {
+            // SAFETY: `out.0` is a 16-byte aligned, writable `WHV_RUN_VP_EXIT_CONTEXT` buffer.
+            hv_ok("WHvRunVirtualProcessor", unsafe {
+                WHvRunVirtualProcessor(
+                    raw,
+                    index,
+                    (&raw mut out.0).cast(),
+                    size_of::<Exit>() as u32,
+                )
+            })
         })?;
         Ok(out.0)
     }
 
     pub(crate) fn cancel(&self, index: u32) -> Result<(), VmmError> {
-        // SAFETY: `self.0` is a live partition handle with vCPU `index` created; WHP allows
-        // cross-thread cancellation.
-        hv_ok("WHvCancelRunVirtualProcessor", unsafe {
-            WHvCancelRunVirtualProcessor(self.0, index, 0)
+        self.with_handle("WHvCancelRunVirtualProcessor", |raw| {
+            // SAFETY: `raw` is live under the read lock with vCPU `index` created.
+            hv_ok("WHvCancelRunVirtualProcessor", unsafe {
+                WHvCancelRunVirtualProcessor(raw, index, 0)
+            })
         })
     }
 
@@ -273,9 +347,11 @@ impl Partition {
             Vector: vector,
             ..Default::default()
         };
-        // SAFETY: `what` is a live `WHV_INTERRUPT_CONTROL` matching `size_of_val(&what)`.
-        hv_ok("WHvRequestInterrupt", unsafe {
-            WHvRequestInterrupt(self.0, &what, size_of_val(&what) as u32)
+        self.with_handle("WHvRequestInterrupt", |raw| {
+            // SAFETY: `what` is a live `WHV_INTERRUPT_CONTROL` matching `size_of_val(&what)`.
+            hv_ok("WHvRequestInterrupt", unsafe {
+                WHvRequestInterrupt(raw, &what, size_of_val(&what) as u32)
+            })
         })
     }
 
@@ -285,20 +361,20 @@ impl Partition {
         names: [i32; N],
     ) -> Result<[u64; N], VmmError> {
         let mut values = Aligned([WHV_REGISTER_VALUE::default(); N]);
-        // SAFETY: `names` and `values.0` both have `N` elements; callers only query 64-bit GPRs.
-        unsafe {
-            hv_ok(
-                "WHvGetVirtualProcessorRegisters",
+        self.with_handle("WHvGetVirtualProcessorRegisters", |raw| {
+            // SAFETY: `names` and `values.0` both have `N` elements; callers query 64-bit GPRs.
+            hv_ok("WHvGetVirtualProcessorRegisters", unsafe {
                 WHvGetVirtualProcessorRegisters(
-                    self.0,
+                    raw,
                     index,
                     names.as_ptr(),
                     N as u32,
                     values.0.as_mut_ptr(),
-                ),
-            )?;
-            Ok(values.0.map(|v| v.Reg64))
-        }
+                )
+            })
+        })?;
+        // SAFETY: Callers only query 64-bit integer registers whose active union member is `Reg64`.
+        Ok(values.0.map(|v| unsafe { v.Reg64 }))
     }
 
     pub(crate) fn set<const N: usize>(
@@ -308,25 +384,25 @@ impl Partition {
     ) -> Result<(), VmmError> {
         let names = all.map(|x| x.0);
         let values = Aligned(all.map(|x| x.1));
-        // SAFETY: `names` and `values.0` both have `N` elements of matching register types.
-        hv_ok("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(
-                self.0,
-                index,
-                names.as_ptr(),
-                N as u32,
-                values.0.as_ptr(),
-            )
+        self.with_handle("WHvSetVirtualProcessorRegisters", |raw| {
+            // SAFETY: `names` and `values.0` both have `N` elements of matching register types.
+            hv_ok("WHvSetVirtualProcessorRegisters", unsafe {
+                WHvSetVirtualProcessorRegisters(
+                    raw,
+                    index,
+                    names.as_ptr(),
+                    N as u32,
+                    values.0.as_ptr(),
+                )
+            })
         })
     }
 }
 
 impl Drop for Partition {
     fn drop(&mut self) {
-        // SAFETY: `self.0` is exclusively owned by `self`; all vCPU threads have joined before drop.
-        let hr = unsafe { WHvDeletePartition(self.0) };
-        if hr < 0 {
-            eprintln!("[fyrun] monitor WHvDeletePartition failed: 0x{hr:08x}");
+        if let Err(e) = self.close() {
+            eprintln!("[fyrun] monitor WHvDeletePartition failed on drop: {e}");
         }
     }
 }

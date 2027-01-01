@@ -3,7 +3,7 @@
 use crate::{CpuState, platform::Arm64Machine};
 use fyrun_types::VmmError;
 use std::sync::{
-    Condvar, Mutex, MutexGuard,
+    Arc, Condvar, Mutex, MutexGuard,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -23,43 +23,90 @@ pub(crate) struct PauseGate {
 
 pub(super) struct Session<'a>(&'a Arm64Machine);
 
-/// Neutral pause and exit-counter lifecycle for an external vCPU runner.
-pub struct ExternalRunSession<'a>(Session<'a>);
+/// Owned pause and exit-counter lifecycle for an external vCPU runner.
+pub struct ExternalRunSession {
+    machine: Arc<Arm64Machine>,
+}
 
-impl ExternalRunSession<'_> {
+/// Cloneable worker handle derived from [`ExternalRunSession`] for owned vCPU threads.
+#[derive(Clone)]
+pub struct ExternalRunHandle {
+    machine: Arc<Arm64Machine>,
+}
+
+impl ExternalRunSession {
+    pub fn handle(&self) -> ExternalRunHandle {
+        ExternalRunHandle {
+            machine: Arc::clone(&self.machine),
+        }
+    }
+
     pub fn is_pause_requested(&self) -> bool {
-        self.0.0.gate.paused()
+        self.machine.gate.paused()
     }
 
     pub fn is_frozen(&self) -> bool {
-        self.0.0.gate.frozen()
+        self.machine.gate.frozen()
     }
 
     pub fn add_exits(&self, delta: u64) {
-        self.0.0.gate.exits.fetch_add(delta, Ordering::Relaxed);
+        self.machine.gate.exits.fetch_add(delta, Ordering::Relaxed);
     }
 
     pub fn checkpoint(&self, vcpu: u16) -> Result<()> {
-        self.0.0.gate.checkpoint(self.0.0, vcpu, CpuState::default)
+        self.machine
+            .gate
+            .checkpoint(&self.machine, vcpu, CpuState::default)
     }
 
     pub fn mark_finished(&self, vcpu: u16) -> Result<()> {
-        self.0.0.gate.finished(vcpu, &CpuState::default())
+        self.machine.gate.finished(vcpu, &CpuState::default())
     }
+}
+
+impl ExternalRunHandle {
+    pub fn is_pause_requested(&self) -> bool {
+        self.machine.gate.paused()
+    }
+
+    pub fn add_exits(&self, delta: u64) {
+        self.machine.gate.exits.fetch_add(delta, Ordering::Relaxed);
+    }
+
+    pub fn checkpoint(&self, vcpu: u16) -> Result<()> {
+        self.machine
+            .gate
+            .checkpoint(&self.machine, vcpu, CpuState::default)
+    }
+
+    pub fn mark_finished(&self, vcpu: u16) -> Result<()> {
+        self.machine.gate.finished(vcpu, &CpuState::default())
+    }
+}
+
+fn end_session(machine: &Arm64Machine) {
+    let gate = &machine.gate;
+    machine.wake().request_stop();
+    machine.freeze_usb_clock();
+    gate.requested.store(false, Ordering::Release);
+    gate.frozen.store(false, Ordering::Release);
+    gate.changed.notify_all();
+    if let Err(e) = machine.timer().set_realtime(false) {
+        eprintln!("ARM64 clock stop failed: {e}");
+    }
+    gate.completed.store(true, Ordering::Release);
+    gate.running.store(false, Ordering::Release);
 }
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
-        let gate = &self.0.gate;
-        self.0.wake().request_stop();
-        gate.requested.store(false, Ordering::Release);
-        gate.frozen.store(false, Ordering::Release);
-        gate.changed.notify_all();
-        if let Err(e) = self.0.timer().set_realtime(false) {
-            eprintln!("ARM64 clock stop failed: {e}");
-        }
-        gate.completed.store(true, Ordering::Release);
-        gate.running.store(false, Ordering::Release);
+        end_session(self.0);
+    }
+}
+
+impl Drop for ExternalRunSession {
+    fn drop(&mut self) {
+        end_session(&self.machine);
     }
 }
 
@@ -83,24 +130,32 @@ impl PauseGate {
             .map_err(|_| VmmError::Device("pause gate poisoned".into()))
     }
 
-    pub(super) fn begin<'a>(
-        &self,
-        machine: &'a Arm64Machine,
-        realtime: bool,
-    ) -> Result<Session<'a>> {
+    fn start_session(&self, machine: &Arm64Machine, realtime: bool) -> Result<()> {
         let mut slots = self.lock()?;
         if self.running.swap(true, Ordering::AcqRel) {
             return Err(VmmError::Device("ARM64 runner already active".into()));
         }
-        let session = Session(machine);
         // Preserve an early shutdown arriving immediately after control ready.
         if self.completed.swap(false, Ordering::AcqRel) {
             machine.wake().clear_stop();
         }
         slots.fill(None);
         self.exits.store(0, Ordering::Relaxed);
-        machine.timer().set_realtime(realtime)?;
-        Ok(session)
+        machine.freeze_usb_clock();
+        if let Err(e) = machine.timer().set_realtime(realtime) {
+            self.running.store(false, Ordering::Release);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin<'a>(
+        &self,
+        machine: &'a Arm64Machine,
+        realtime: bool,
+    ) -> Result<Session<'a>> {
+        self.start_session(machine, realtime)?;
+        Ok(Session(machine))
     }
 
     pub(super) fn checkpoint(
@@ -141,12 +196,13 @@ impl PauseGate {
         Ok(())
     }
 
-    pub(crate) fn begin_external<'a>(
+    pub(crate) fn begin_external(
         &self,
-        machine: &'a Arm64Machine,
+        machine: Arc<Arm64Machine>,
         realtime: bool,
-    ) -> Result<ExternalRunSession<'a>> {
-        self.begin(machine, realtime).map(ExternalRunSession)
+    ) -> Result<ExternalRunSession> {
+        self.start_session(&machine, realtime)?;
+        Ok(ExternalRunSession { machine })
     }
 
     pub(crate) fn frozen(&self) -> bool {
@@ -171,6 +227,7 @@ impl PauseGate {
                 }
                 if self.running.load(Ordering::Acquire) && slots.iter().all(Option::is_some) {
                     machine.timer().freeze()?;
+                    machine.freeze_usb_clock();
                     self.frozen.store(true, Ordering::Release);
                     return Ok(());
                 }
@@ -206,6 +263,7 @@ impl PauseGate {
             return Err(VmmError::Device("already running".into()));
         }
         machine.timer().thaw()?;
+        machine.freeze_usb_clock();
         self.frozen.store(false, Ordering::Release);
         self.requested.store(false, Ordering::Release);
         machine.wake().notify_all();

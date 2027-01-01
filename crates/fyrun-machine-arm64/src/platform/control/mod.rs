@@ -152,24 +152,10 @@ impl ControlHandler for Arm64ControlHandler {
     }
     fn input_key(&self, code: u16, pressed: bool) -> Rpc<()> {
         let _guard = self.active()?;
-        if !(1..=248).contains(&code) {
-            return Err(ControlError::new("E_INVALID_PARAMS", "unsupported key"));
-        }
-        self.machine
-            .keyboard()
-            .send_key(code, pressed)
-            .map_err(failure)?;
-        if self.machine.vmapple().is_some()
-            && let Some(usage) = super::gpu::hid_keymap::evdev_to_hid_usage(code)
-        {
-            let _ = self
-                .machine
-                .devices()
-                .xhci
-                .key(super::UsbPorts::KEYBOARD, usage, pressed);
-        }
-        self.machine.wake().notify_all();
-        Ok(())
+        self.machine.inject_key(code, pressed).map_err(|e| match e {
+            VmmError::InvalidConfig(msg) => ControlError::new("E_INVALID_PARAMS", msg),
+            other => failure(other),
+        })
     }
     fn input_pointer(&self, x: u32, y: u32, buttons: u8, scroll: i32) -> Rpc<()> {
         let _guard = self.active()?;

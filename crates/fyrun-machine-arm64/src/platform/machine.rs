@@ -20,13 +20,15 @@ use crate::{CpuState, HvcOutcome, Invalidate, Platform, Pstate};
 use fyrun_core::bus::DeviceBus;
 use fyrun_memory::GuestMemoryManager;
 use fyrun_types::{BusAccessResult, Gpa, GuestMemory, MmioHandler, VmmError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub struct Arm64Machine {
     config: Arm64MachineConfig,
     context: PlatformContext,
     pub(super) profile: Option<super::profile::RuntimeProfile>,
     pub(crate) gate: crate::smp::PauseGate,
+    usb_clock: Mutex<Option<Instant>>,
     uart: Arc<Pl011>,
     aux: Arc<VmappleAux>,
     vmapple: Option<Arc<VmappleDevices>>,
@@ -148,6 +150,7 @@ impl Arm64Machine {
         let ram_lease = memory.acquire_lease(Gpa(config.platform.ram_base.0), ram_len)?;
         Ok(Self {
             gate: crate::smp::PauseGate::new(config.vcpu_count),
+            usb_clock: Mutex::new(None),
             profile,
             context: PlatformContext {
                 standalone: true,
@@ -220,8 +223,33 @@ impl Arm64Machine {
     pub fn devices(&self) -> &AttachedDevices {
         &self.devices
     }
-    /// Retry deferred host transfers from the BSP or a standalone event loop.
+    /// Resets the shared xHCI microframe pacing baseline (used on pause, resume, and reset).
+    pub(crate) fn freeze_usb_clock(&self) {
+        *self.usb_clock.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Advances xHCI 125 us microframes from host time while running and unfrozen.
+    /// Shared by both the SMP/JIT runner and external runners (Monitor).
+    pub fn service_usb_clock(&self) -> Result<(), VmmError> {
+        let mut last = self.usb_clock.lock().unwrap_or_else(|p| p.into_inner());
+        if self.gate.paused() || self.gate.frozen() || !self.devices.xhci.running()? {
+            *last = None;
+            return Ok(());
+        }
+        let now = Instant::now();
+        let prev = *last.get_or_insert(now);
+        let step = (now.saturating_duration_since(prev).as_micros() / 125).min(u128::from(u32::MAX))
+            as u32;
+        if step > 0 {
+            self.devices.xhci.advance_microframes(step)?;
+            *last = Some(prev + Duration::from_micros(u64::from(step) * 125));
+        }
+        Ok(())
+    }
+
+    /// Retry deferred host transfers and shared xHCI pacing from BSP or an external event loop.
     pub fn service_peripherals(&self) -> Result<(), VmmError> {
+        self.service_usb_clock()?;
         if let Some(port) = &self.devices.host_port {
             port.poll(&self.devices.xhci)?;
         }
@@ -234,7 +262,53 @@ impl Arm64Machine {
         Ok(())
     }
     pub(crate) fn polls_peripherals(&self) -> bool {
-        self.devices.host_port.is_some() || self.devices.virtio_console.is_some()
+        self.devices.host_port.is_some()
+            || self.devices.virtio_console.is_some()
+            || self.devices.xhci.running().unwrap_or(false)
+    }
+    fn inject_key_inner(
+        &self,
+        evdev: Option<u16>,
+        hid: Option<u8>,
+        pressed: bool,
+    ) -> Result<(), VmmError> {
+        if self.vmapple.is_some() && self.devices.xhci.has_keyboard(super::UsbPorts::KEYBOARD)? {
+            let usage = hid
+                .or_else(|| evdev.and_then(super::gpu::hid_keymap::evdev_to_hid_usage))
+                .filter(|&u| matches!(u, 4..=231))
+                .ok_or_else(|| VmmError::InvalidConfig("unsupported key".into()))?;
+            self.devices
+                .xhci
+                .key(super::UsbPorts::KEYBOARD, usage, pressed)?;
+        } else {
+            let code = evdev
+                .or_else(|| {
+                    hid.and_then(|u| super::gpu::hid_keymap::hid_usage_to_evdev(u16::from(u)))
+                })
+                .filter(|&c| (1..=248).contains(&c))
+                .ok_or_else(|| VmmError::InvalidConfig("unsupported key".into()))?;
+            self.devices
+                .virtio_input_keyboard
+                .injector()
+                .send_key(code, pressed)?;
+        }
+        self.context.wake.notify_all();
+        Ok(())
+    }
+    /// Injects a Linux evdev key event through the machine's single active keyboard path.
+    pub fn inject_key(&self, code: u16, pressed: bool) -> Result<(), VmmError> {
+        if !(1..=248).contains(&code) {
+            return Err(VmmError::InvalidConfig("unsupported key".into()));
+        }
+        self.inject_key_inner(Some(code), None, pressed)
+    }
+    /// Injects a USB HID Usage Page 0x07 key event through the machine's single active keyboard path.
+    pub fn inject_hid_key(&self, usage: u16, pressed: bool) -> Result<(), VmmError> {
+        let hid = u8::try_from(usage)
+            .ok()
+            .filter(|&u| matches!(u, 4..=231))
+            .ok_or_else(|| VmmError::InvalidConfig("unsupported key".into()))?;
+        self.inject_key_inner(None, Some(hid), pressed)
     }
     pub fn keyboard(&self) -> fyrun_devices::virtio::VirtioInputInjector {
         self.devices.virtio_input_keyboard.injector()
@@ -271,10 +345,10 @@ impl Arm64Machine {
         &self.context.wake
     }
     pub fn begin_external_run(
-        &self,
+        self: &Arc<Self>,
         realtime: bool,
-    ) -> Result<crate::smp::ExternalRunSession<'_>, VmmError> {
-        self.gate.begin_external(self, realtime)
+    ) -> Result<crate::smp::ExternalRunSession, VmmError> {
+        self.gate.begin_external(Arc::clone(self), realtime)
     }
     pub fn fdt(&self) -> &[u8] {
         &self.fdt
@@ -358,6 +432,7 @@ impl Arm64Machine {
                 .write_gpa(Gpa(self.fdt_pa()), self.fdt())?;
         }
         self.context.monitor.clear_all()?;
+        self.freeze_usb_clock();
         self.context.wake.clear_stop();
         Ok(())
     }

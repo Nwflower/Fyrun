@@ -5,7 +5,7 @@ use super::{
 use fyrun_types::{BusAccessResult as Bus, GuestMemory, IrqSink, MmioHandler};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU16, Ordering},
 };
 
 use std::{
@@ -30,6 +30,7 @@ pub struct XhciController {
     state: Mutex<Shared>,
     pub(super) idle: Condvar,
     reset_pending: AtomicBool,
+    pub(super) keyboard_ports: AtomicU16,
     pub(super) conditional_intr_mapping: bool,
     pub(super) mem: Arc<dyn GuestMemory>,
     pub(super) irq: Arc<dyn IrqSink>,
@@ -131,6 +132,7 @@ impl XhciController {
                 ..Shared::default()
             }),
             reset_pending: AtomicBool::new(false),
+            keyboard_ports: AtomicU16::new(0),
             conditional_intr_mapping: false,
             idle: Condvar::new(),
             mem,
@@ -247,6 +249,7 @@ impl XhciController {
     }
     fn attach(&self, port: u8, mut device: Device) -> Result<()> {
         let p = port_index(port)?;
+        let is_keyboard = matches!(device, Device::Keyboard(_));
         self.run(false, move |hc, s| {
             let speed = device.backend().speed() as u32;
             if (speed == 4) != (p < 7)
@@ -260,9 +263,16 @@ impl XhciController {
                 .hotplug()
                 .map_err(|_| fault("hotplug failed"))?;
             s.devices[p] = Some(device);
+            if is_keyboard {
+                hc.keyboard_ports.fetch_or(1u16 << p, Ordering::Release);
+            }
             s.regs.attached(p, speed);
             s.change(hc, p, CSC)
         })
+    }
+    pub fn has_keyboard(&self, port: u8) -> Result<bool> {
+        let p = port_index(port)?;
+        Ok(self.keyboard_ports.load(Ordering::Acquire) & (1u16 << p) != 0)
     }
     pub fn attach_keyboard(&self, port: u8) -> Result<()> {
         self.attach(port, Device::Keyboard(UsbKeyboard::default()))
@@ -312,6 +322,7 @@ impl XhciController {
                 .and_then(|()| backend.unplug())
                 .map_err(|_| fault("unplug failed"))?;
             s.devices[p] = None;
+            hc.keyboard_ports.fetch_and(!(1u16 << p), Ordering::Release);
             s.regs.ports[p] = [EMPTY, 0];
             for slot in s
                 .slots

@@ -12,7 +12,7 @@ use crate::whp::{Low, Partition};
 use fyrun_memory::{MappingObserver, MappingTransaction, RegionId, RegionLease};
 use fyrun_types::{AddressRangeKind, VmmError};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const FOUR_GIB: u64 = 4 << 30;
 const PLAIN_ALIGN: u64 = 64 * 1024;
@@ -45,6 +45,7 @@ pub(crate) struct Mapper {
     firmware: Span,
     ready: AtomicBool,
     stopped: AtomicBool,
+    close_err: OnceLock<String>,
     gate: InhibitGate,
     slots: Mutex<Vec<Slot>>,
     pub(crate) map_ops: AtomicU64,
@@ -68,12 +69,25 @@ impl Mapper {
             firmware,
             ready: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            close_err: OnceLock::new(),
             gate: InhibitGate::new(cpus),
             slots: Mutex::new(Vec::new()),
             map_ops: AtomicU64::new(0),
             unmap_ops: AtomicU64::new(0),
             plain_updates: AtomicU64::new(0),
         }
+    }
+
+    pub(crate) fn map_low(&self, low_size: u64) -> Result<(), VmmError> {
+        if usize::try_from(low_size).ok() != Some(self.low.len()) {
+            return Err(VmmError::MemoryMap(format!(
+                "monitor low size {low_size:#x} does not match allocation {:#x}",
+                self.low.len()
+            )));
+        }
+        // SAFETY: `self.low` is owned by `Mapper` and pinned until `close()` succeeds; if
+        // `WHvDeletePartition` fails, `close()` leaks `self.low` so it is never freed.
+        unsafe { self.partition.map(self.low.ptr(), 0, low_size, false) }
     }
 
     pub(crate) fn low_base(&self) -> u64 {
@@ -84,6 +98,10 @@ impl Mapper {
         self.ready.load(Acquire)
     }
 
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Acquire)
+    }
+
     pub(crate) fn mark_ready(&self) {
         self.ready.store(true, Release);
     }
@@ -91,6 +109,38 @@ impl Mapper {
     pub(crate) fn mark_stopped(&self) {
         self.stopped.store(true, Release);
         self.gate.wake_all();
+    }
+
+    /// Explicitly deletes the WHP partition and checks the return code.
+    /// If deletion fails, leaks the entire mapping ownership set (`low` and every pinned
+    /// `RegionLease`) so host memory cannot be freed while WHP may still reference it.
+    pub(crate) fn close(&self) -> Result<(), VmmError> {
+        self.stopped.store(true, Release);
+        self.gate.fail("partition closed");
+        let mut slots = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(prev) = self.close_err.get() {
+            return Err(VmmError::HypervisorOp {
+                op: "WHvDeletePartition",
+                detail: prev.clone(),
+            });
+        }
+        if self.partition.is_closed() {
+            slots.clear();
+            return Ok(());
+        }
+        match self.partition.close() {
+            Ok(()) => {
+                slots.clear();
+                Ok(())
+            }
+            Err(e) => {
+                let leaked_slots = std::mem::take(&mut *slots);
+                std::mem::forget(leaked_slots);
+                std::mem::forget(Arc::clone(&self.low));
+                let _ = self.close_err.set(e.to_string());
+                Err(e)
+            }
+        }
     }
 
     pub(crate) fn fail(&self, reason: impl Into<String>) {
@@ -266,6 +316,16 @@ impl Mapper {
             self.unmap_ops.fetch_add(1, Relaxed);
         }
         Ok(())
+    }
+}
+
+impl Drop for Mapper {
+    fn drop(&mut self) {
+        if !self.partition.is_closed()
+            && let Err(e) = self.close()
+        {
+            eprintln!("[fyrun] monitor partition close failed during mapper drop: {e}");
+        }
     }
 }
 
@@ -474,5 +534,135 @@ mod tests {
         assert!(!mapper.enter_whp(0, &AtomicBool::new(false)));
         assert!(mapper.is_memory(base, false).is_err());
         assert!(mapper.begin().is_err());
+        mapper.close().unwrap();
+    }
+
+    #[test]
+    fn failed_partition_close_leaks_all_mappings_and_low_memory() {
+        if !require_whp() {
+            return;
+        }
+        fn fail_delete(
+            raw: windows_sys::Win32::System::Hypervisor::WHV_PARTITION_HANDLE,
+        ) -> Result<(), VmmError> {
+            // Release the OS partition handle in the test process while exercising the
+            // exact failure path where `WHvDeletePartition` returns an error.
+            // SAFETY: `raw` is exclusively owned by the test partition being closed.
+            let _ = unsafe { windows_sys::Win32::System::Hypervisor::WHvDeletePartition(raw) };
+            Err(VmmError::HypervisorOp {
+                op: "WHvDeletePartition",
+                detail: "injected delete failure".into(),
+            })
+        }
+
+        let base = 1 << 36;
+        let low_size = AT_SHARED + shared::SIZE;
+        let low = Arc::new(whp::allocate_low(low_size).unwrap());
+        let weak_low = Arc::downgrade(&low);
+        let mut partition = Partition::new(1).unwrap();
+        partition.set_close_hook(fail_delete);
+        let mapper = Arc::new(Mapper::new(partition, low, base, 1, Span::default()));
+        mapper.map_low(low_size).unwrap();
+
+        let mem = GuestMemoryManager::empty(MemoryLayout::vmapple_arm64()).unwrap();
+        mem.set_mapping_observer(mapper.clone()).unwrap();
+        let backing = Arc::new(AlignedBacking::allocate(65536).unwrap());
+        let weak_backing = Arc::downgrade(&backing);
+        mem.map_region_slice(
+            Gpa(0x8000_0000),
+            backing,
+            0,
+            65536,
+            AddressRangeKind::PciMmio32,
+            MemoryProt::RW,
+            false,
+        )
+        .unwrap();
+
+        let err = mapper.close().unwrap_err();
+        assert!(err.to_string().contains("injected delete failure"), "{err}");
+        // Repeated close reports the same fatal failure instead of Ok(()).
+        assert!(mapper.close().is_err());
+
+        drop(mem);
+        drop(mapper);
+        // Both the low memory allocation and pinned guest backing must stay leaked.
+        assert!(weak_low.upgrade().is_some());
+        assert!(weak_backing.upgrade().is_some());
+    }
+
+    #[test]
+    fn successful_partition_close_releases_leases_and_low_memory() {
+        if !require_whp() {
+            return;
+        }
+        let base = 1 << 36;
+        let low_size = AT_SHARED + shared::SIZE;
+        let low = Arc::new(whp::allocate_low(low_size).unwrap());
+        let weak_low = Arc::downgrade(&low);
+        let mapper = Arc::new(Mapper::new(
+            Partition::new(1).unwrap(),
+            low,
+            base,
+            1,
+            Span::default(),
+        ));
+        mapper.map_low(low_size).unwrap();
+        let mem = GuestMemoryManager::empty(MemoryLayout::vmapple_arm64()).unwrap();
+        mem.set_mapping_observer(mapper.clone()).unwrap();
+        let backing = Arc::new(AlignedBacking::allocate(65536).unwrap());
+        let weak_backing = Arc::downgrade(&backing);
+        mem.map_region_slice(
+            Gpa(0x8000_0000),
+            backing,
+            0,
+            65536,
+            AddressRangeKind::PciMmio32,
+            MemoryProt::RW,
+            false,
+        )
+        .unwrap();
+
+        mapper.close().unwrap();
+        drop(mem);
+        drop(mapper);
+        assert!(weak_low.upgrade().is_none());
+        assert!(weak_backing.upgrade().is_none());
+    }
+
+    #[test]
+    fn early_return_closes_partition_and_leaks_on_delete_failure() {
+        if !require_whp() {
+            return;
+        }
+        fn fail_delete(
+            raw: windows_sys::Win32::System::Hypervisor::WHV_PARTITION_HANDLE,
+        ) -> Result<(), VmmError> {
+            // SAFETY: `raw` is exclusively owned by the test partition being closed.
+            let _ = unsafe { windows_sys::Win32::System::Hypervisor::WHvDeletePartition(raw) };
+            Err(VmmError::HypervisorOp {
+                op: "WHvDeletePartition",
+                detail: "early-return delete failure".into(),
+            })
+        }
+
+        let base = 1 << 36;
+        let low_size = AT_SHARED + shared::SIZE;
+        let low = Arc::new(whp::allocate_low(low_size).unwrap());
+        let weak_low = Arc::downgrade(&low);
+        let mut partition = Partition::new(1).unwrap();
+        partition.set_close_hook(fail_delete);
+        let mapper = Arc::new(Mapper::new(partition, low, base, 1, Span::default()));
+
+        let err = crate::run_with_mapper(&mapper, || -> Result<(), VmmError> {
+            mapper.map_low(low_size)?;
+            Err(VmmError::Device("injected init_vcpus early failure".into()))
+        })
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("injected init_vcpus early failure"), "{msg}");
+        assert!(msg.contains("early-return delete failure"), "{msg}");
+        drop(mapper);
+        assert!(weak_low.upgrade().is_some());
     }
 }

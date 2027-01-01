@@ -88,21 +88,22 @@ impl InhibitGate {
         }
     }
 
-    /// Cancels all vCPUs currently marked active; any cancellation error permanently halts entry.
+    /// Cancels all vCPUs currently marked active; records the first failure and keeps canceling others.
     pub(crate) fn cancel_active(
         &self,
         mut cancel: impl FnMut(u32) -> Result<(), VmmError>,
     ) -> Result<(), VmmError> {
         let mask = self.state.lock().unwrap_or_else(|p| p.into_inner()).in_whp;
+        let mut first_err = None;
         for cpu in 0..self.cpus {
             if mask & (1u64 << cpu) != 0
                 && let Err(e) = cancel(cpu)
             {
                 self.fail(format!("cancel vCPU {cpu} failed: {e}"));
-                return Err(e);
+                first_err.get_or_insert(e);
             }
         }
-        Ok(())
+        first_err.map_or(Ok(()), Err)
     }
 
     pub(crate) fn inhibit(
@@ -142,14 +143,18 @@ impl InhibitGate {
             }
             let mask = st.in_whp;
             drop(st);
+            let mut cancel_err = None;
             for cpu in 0..self.cpus {
                 if mask & (1u64 << cpu) != 0
                     && let Err(e) = cancel(cpu)
                 {
                     let msg = format!("cancel vCPU {cpu} failed during inhibit: {e}");
                     self.fail(msg.clone());
-                    return Err(VmmError::MemoryMap(msg));
+                    cancel_err.get_or_insert(msg);
                 }
+            }
+            if let Some(msg) = cancel_err {
+                return Err(VmmError::MemoryMap(msg));
             }
             st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if st.in_whp != 0 {
@@ -242,21 +247,30 @@ mod tests {
     }
 
     #[test]
-    fn cancel_active_halts_on_error_and_wake_all_unblocks_stopped_waiters() {
-        let gate = InhibitGate::new(2);
+    fn cancel_active_halts_on_error_and_continues_canceling_other_vcpus() {
+        let gate = InhibitGate::new(3);
         let stop = AtomicBool::new(false);
         assert!(gate.enter(0, &stop));
+        assert!(gate.enter(2, &stop));
+        let mut attempted = Vec::new();
         let err = gate
-            .cancel_active(|_| {
-                Err(VmmError::HypervisorOp {
-                    op: "WHvCancelRunVirtualProcessor",
-                    detail: "injected".into(),
-                })
+            .cancel_active(|cpu| {
+                attempted.push(cpu);
+                if cpu == 0 {
+                    Err(VmmError::HypervisorOp {
+                        op: "WHvCancelRunVirtualProcessor",
+                        detail: "injected".into(),
+                    })
+                } else {
+                    Ok(())
+                }
             })
             .unwrap_err();
+        assert_eq!(attempted, vec![0, 2]);
         assert!(err.to_string().contains("injected"), "{err}");
         assert!(gate.failure().is_some());
         gate.leave(0);
+        gate.leave(2);
         gate.wake_all();
         assert!(!gate.enter(0, &stop));
     }

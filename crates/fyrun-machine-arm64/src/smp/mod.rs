@@ -1,8 +1,8 @@
 //! Multi-vCPU ARM64 SMP runner, cross-vCPU `TLBI *IS` broadcast, and WFI/SGI wake hub.
 mod idle;
 mod pause;
-pub use pause::ExternalRunSession;
 pub(crate) use pause::PauseGate;
+pub use pause::{ExternalRunHandle, ExternalRunSession};
 mod runner;
 mod startup;
 mod telemetry;

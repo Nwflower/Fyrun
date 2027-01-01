@@ -180,13 +180,6 @@ impl Monitor {
 
             let cpus = u32::from(cfg.vcpu_count);
             let partition = whp::Partition::new(cpus)?;
-            // SAFETY: `low` is retained by `Mapper` (declared after `partition`) and `Host`,
-            // guaranteeing `low` outlives `Partition::drop`.
-            unsafe {
-                partition.map(low.ptr(), 0, low_size, false)?;
-            }
-            boot::init_vcpus(&partition, cpus)?;
-
             let mapper = Arc::new(mapping::Mapper::new(
                 partition,
                 Arc::clone(&low),
@@ -194,19 +187,41 @@ impl Monitor {
                 cpus,
                 boot::firmware_span(&machine),
             ));
-            machine.memory().set_mapping_observer(
-                Arc::clone(&mapper) as Arc<dyn fyrun_memory::MappingObserver>
-            )?;
+            run_with_mapper(&mapper, || {
+                mapper.map_low(low_size)?;
+                boot::init_vcpus(&mapper.partition, cpus)?;
+                machine.memory().set_mapping_observer(
+                    Arc::clone(&mapper) as Arc<dyn fyrun_memory::MappingObserver>
+                )?;
 
-            let host = Arc::new(vcpu::Host::new(
-                Arc::clone(&machine),
-                mapper,
-                low,
-                low_size,
-                options.wide,
-            ));
-            irq::install_spi_sink(&machine, Arc::downgrade(&host))?;
-            vcpu::run_host(host, &options)
+                let host = Arc::new(vcpu::Host::new(
+                    Arc::clone(&machine),
+                    Arc::clone(&mapper),
+                    low,
+                    low_size,
+                    options.wide,
+                ));
+                irq::install_spi_sink(&machine, Arc::downgrade(&host))?;
+                vcpu::run_host(host, &options)
+            })
         }
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn run_with_mapper<T>(
+    mapper: &mapping::Mapper,
+    body: impl FnOnce() -> Result<T, VmmError>,
+) -> Result<T, VmmError> {
+    let run_res = body();
+    let close_res = mapper.close();
+    match (run_res, close_res) {
+        (Ok(val), Ok(())) => Ok(val),
+        (Err(run_err), Ok(())) => Err(run_err),
+        (Ok(_), Err(close_err)) => Err(close_err),
+        (Err(run_err), Err(close_err)) => Err(VmmError::HypervisorOp {
+            op: "WHvDeletePartition",
+            detail: format!("{run_err}; partition close also failed: {close_err}"),
+        }),
     }
 }

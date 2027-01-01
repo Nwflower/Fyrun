@@ -41,6 +41,9 @@ pub(crate) fn install_spi_sink(machine: &Arm64Machine, weak: Weak<Host>) -> Resu
             return;
         }
         host.counts.lines.fetch_add(1, Relaxed);
+        if host.mapper.is_stopped() {
+            return;
+        }
         // Before `call::READY` the monitor's local APIC is disabled; it scans all lines once ready.
         let ready = host.mapper.is_ready();
         if let Err(e) = host
@@ -48,6 +51,7 @@ pub(crate) fn install_spi_sink(machine: &Arm64Machine, weak: Weak<Host>) -> Resu
             .partition
             .interrupt(host.low.irq_cpu(), abi::VECTOR)
             && ready
+            && !host.mapper.is_stopped()
         {
             host.finish_err(e);
         }

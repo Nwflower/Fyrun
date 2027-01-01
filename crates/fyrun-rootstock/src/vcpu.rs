@@ -15,17 +15,19 @@ use crate::stats::Counts;
 use crate::whp::{self, Low, reg};
 use crate::{Outcome, RunOptions};
 use fyrun_machine_arm64::platform::Arm64Machine;
-use fyrun_machine_arm64::smp::ExternalRunSession;
+use fyrun_machine_arm64::smp::ExternalRunHandle;
 use fyrun_types::{BusAccessResult, Gpa, VmmError};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, RwLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Hypervisor::*;
 
 const MAX_AGAINS: u32 = 1000;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const TEARDOWN_RETRY: Duration = Duration::from_millis(1);
+const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 enum EndState {
@@ -38,6 +40,131 @@ fn record_end(slot: &mut Option<EndState>, next: EndState) {
     match (&*slot, &next) {
         (None, _) | (Some(EndState::Ok(_)), EndState::Err(_)) => *slot = Some(next),
         (Some(EndState::Ok(_)), EndState::Ok(_)) | (Some(EndState::Err(_)), _) => {}
+    }
+}
+
+/// Validates a monitor I/O-port hypercall exit (`out dx, eax` to `abi::PORT` with nonzero length).
+fn validate_io_port_call(
+    port: u16,
+    access_info: u32,
+    insn_len: u8,
+    rip: u64,
+) -> Result<u64, VmmError> {
+    let is_write = (access_info & 1) != 0;
+    let access_size = (access_info >> 1) & 0x7;
+    let string_op = (access_info & (1 << 4)) != 0;
+    let rep_prefix = (access_info & (1 << 5)) != 0;
+    if port != abi::PORT || !is_write || access_size != 4 || string_op || rep_prefix {
+        return Err(VmmError::Device(format!(
+            "monitor unexpected I/O port access: port={port:#x} info={access_info:#x}"
+        )));
+    }
+    if insn_len == 0 || insn_len > 15 {
+        return Err(VmmError::Device(format!(
+            "monitor invalid I/O instruction length {insn_len} at rip {rip:#x}"
+        )));
+    }
+    rip.checked_add(u64::from(insn_len)).ok_or_else(|| {
+        VmmError::Device(format!(
+            "monitor I/O next RIP overflow: rip={rip:#x} len={insn_len}"
+        ))
+    })
+}
+
+enum ReclaimOutcome {
+    Joined(Vec<VmmError>),
+    TimedOut {
+        stuck: Vec<u32>,
+        errors: Vec<VmmError>,
+        remaining: Vec<(u32, JoinHandle<()>)>,
+    },
+}
+
+fn reclaim_workers(
+    threads: Vec<(u32, JoinHandle<()>)>,
+    timeout: Duration,
+    mut cancel: impl FnMut(u32) -> Result<(), VmmError>,
+    mut on_cancel_err: impl FnMut(u32, &VmmError),
+) -> ReclaimOutcome {
+    let mut cancel_failed_mask = 0u64;
+    let mut errors = Vec::new();
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut any_running = false;
+        for &(index, ref thread) in &threads {
+            if thread.is_finished() {
+                continue;
+            }
+            any_running = true;
+            if (cancel_failed_mask & (1u64 << index)) == 0
+                && let Err(e) = cancel(index)
+            {
+                cancel_failed_mask |= 1u64 << index;
+                on_cancel_err(index, &e);
+                errors.push(e);
+            }
+        }
+        if !any_running || !threads.iter().any(|(_, t)| !t.is_finished()) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let stuck: Vec<u32> = threads
+                .iter()
+                .filter(|(_, t)| !t.is_finished())
+                .map(|(i, _)| *i)
+                .collect();
+            if !stuck.is_empty() {
+                return ReclaimOutcome::TimedOut {
+                    stuck,
+                    errors,
+                    remaining: threads,
+                };
+            }
+            break;
+        }
+        std::thread::sleep(TEARDOWN_RETRY);
+    }
+
+    for (index, thread) in threads {
+        if let Err(payload) = thread.join() {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_owned()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic payload".to_owned()
+            };
+            errors.push(VmmError::Device(format!(
+                "monitor vCPU {index} panicked: {msg}"
+            )));
+        }
+    }
+    ReclaimOutcome::Joined(errors)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkerExitKind {
+    InternalStop,
+    ExternalStop,
+    MapperFailure,
+    Unexpected,
+}
+
+fn classify_worker_exit(
+    internal_stop: bool,
+    external_stop: bool,
+    wake_stopped: bool,
+    deadline_expired: bool,
+    mapper_failed: bool,
+) -> WorkerExitKind {
+    if internal_stop {
+        WorkerExitKind::InternalStop
+    } else if mapper_failed {
+        WorkerExitKind::MapperFailure
+    } else if external_stop || wake_stopped || deadline_expired {
+        WorkerExitKind::ExternalStop
+    } else {
+        WorkerExitKind::Unexpected
     }
 }
 
@@ -206,17 +333,13 @@ impl Host {
     fn call(&self, index: u32, exit: &whp::Exit) -> Result<(), VmmError> {
         // SAFETY: Caller only invokes `call` for `WHvRunVpExitReasonX64IoPortAccess`.
         let io = unsafe { exit.Anonymous.IoPortAccess };
-        if io.PortNumber != abi::PORT {
-            return Err(VmmError::Device(format!(
-                "monitor accessed unexpected I/O port {:#x}",
-                io.PortNumber
-            )));
-        }
-        let length = u64::from(exit.VpContext._bitfield & 0xf);
-        self.mapper.partition.set(
-            index,
-            [(WHvX64RegisterRip, reg(exit.VpContext.Rip + length))],
-        )?;
+        // SAFETY: `AccessInfo` is a POD bitfield union.
+        let info = unsafe { io.AccessInfo.AsUINT32 };
+        let length = exit.VpContext._bitfield & 0xf;
+        let next_rip = validate_io_port_call(io.PortNumber, info, length, exit.VpContext.Rip)?;
+        self.mapper
+            .partition
+            .set(index, [(WHvX64RegisterRip, reg(next_rip))])?;
         self.counts.calls.fetch_add(1, Relaxed);
         match io.Rax as u32 {
             call::LOG => self.print_log(),
@@ -251,7 +374,7 @@ impl Host {
     fn run_vcpu(
         &self,
         index: u32,
-        external: &ExternalRunSession<'_>,
+        external: &ExternalRunHandle,
         external_stop: &AtomicBool,
     ) -> Result<(), VmmError> {
         let mut again = 0;
@@ -308,25 +431,13 @@ impl Host {
         Ok(())
     }
 
-    fn poll_devices(&self, last_usb: &mut Option<Instant>) -> Result<(), VmmError> {
+    fn poll_devices(&self) -> Result<(), VmmError> {
         self.check_panic()?;
         self.machine.rtc().sync()?;
         self.machine.service_peripherals()?;
         let devices = self.machine.devices();
         if let Some(e) = devices.gpu.transport().fault() {
             return Err(e);
-        }
-        if devices.xhci.running()? {
-            let now = Instant::now();
-            let prev = *last_usb.get_or_insert(now);
-            let step = (now.saturating_duration_since(prev).as_micros() / 125)
-                .min(u128::from(u32::MAX)) as u32;
-            if step > 0 {
-                devices.xhci.advance_microframes(step)?;
-                *last_usb = Some(prev + Duration::from_micros(u64::from(step) * 125));
-            }
-        } else {
-            *last_usb = None;
         }
         if let Some(vsock) = &devices.virtio_vsock {
             vsock.poll()?;
@@ -342,106 +453,142 @@ pub(crate) fn run_host(host: Arc<Host>, options: &RunOptions) -> Result<Outcome,
     let external = host.machine.begin_external_run(true)?;
     let begin = Instant::now();
 
-    std::thread::scope(|scope| {
-        let mut threads = Vec::with_capacity(cpus as usize);
-        for index in 0..cpus {
-            let host_ref = &host;
-            let ext_ref = &external;
-            let stop_ref = &options.stop;
-            let worker = move || {
-                struct FinishGuard<'a>(&'a ExternalRunSession<'a>, u16);
-                impl Drop for FinishGuard<'_> {
-                    fn drop(&mut self) {
-                        let _ = self.0.mark_finished(self.1);
-                    }
+    let mut threads = Vec::with_capacity(cpus as usize);
+    for index in 0..cpus {
+        let host_bg = Arc::clone(&host);
+        let ext_bg = external.handle();
+        let stop_bg = Arc::clone(&options.stop);
+        let worker = move || {
+            struct FinishGuard(ExternalRunHandle, u16);
+            impl Drop for FinishGuard {
+                fn drop(&mut self) {
+                    let _ = self.0.mark_finished(self.1);
                 }
-                let _guard = FinishGuard(ext_ref, index as u16);
-                if let Err(e) = host_ref.run_vcpu(index, ext_ref, stop_ref) {
-                    host_ref.finish_err(e);
-                }
-            };
-            match std::thread::Builder::new()
-                .name(format!("arm64-monitor-{index}"))
-                .spawn_scoped(scope, worker)
-            {
-                Ok(thread) => threads.push(thread),
-                Err(e) => {
-                    host.finish_err(VmmError::Device(format!(
-                        "failed to spawn monitor vCPU {index}: {e}"
-                    )));
-                    break;
-                }
+            }
+            let _guard = FinishGuard(ext_bg.clone(), index as u16);
+            if let Err(e) = host_bg.run_vcpu(index, &ext_bg, &stop_bg) {
+                host_bg.finish_err(e);
+            }
+        };
+        match std::thread::Builder::new()
+            .name(format!("arm64-monitor-{index}"))
+            .spawn(worker)
+        {
+            Ok(thread) => threads.push((index, thread)),
+            Err(e) => {
+                host.finish_err(VmmError::Device(format!(
+                    "failed to spawn monitor vCPU {index}: {e}"
+                )));
+                break;
             }
         }
+    }
 
-        let mut last_usb = None;
-        while !host.internal_stop.load(Acquire) {
-            std::thread::sleep(POLL_INTERVAL);
-            if host.internal_stop.load(Acquire) {
-                break;
-            }
-            if options.stop.load(Acquire) || host.machine.wake().is_stopped() {
-                host.finish_ok(Outcome::Stopped);
-                break;
-            }
-            if options.deadline.is_some_and(|dl| Instant::now() >= dl) {
-                host.finish_ok(Outcome::Stopped);
-                break;
-            }
-            if external.is_pause_requested() {
-                last_usb = None;
-                if !external.is_frozen()
-                    && let Err(e) = host.mapper.cancel_running()
-                {
-                    host.finish_err(e);
-                    break;
-                }
-                if let Err(e) = host.check_panic() {
-                    host.finish_err(e);
-                    break;
-                }
-                if let Some(e) = host.machine.devices().gpu.transport().fault() {
-                    host.finish_err(e);
-                    break;
-                }
-            } else if let Err(e) = host.poll_devices(&mut last_usb) {
+    while !host.internal_stop.load(Acquire) {
+        std::thread::sleep(POLL_INTERVAL);
+        if host.internal_stop.load(Acquire) {
+            break;
+        }
+        if options.stop.load(Acquire) || host.machine.wake().is_stopped() {
+            host.finish_ok(Outcome::Stopped);
+            break;
+        }
+        if options.deadline.is_some_and(|dl| Instant::now() >= dl) {
+            host.finish_ok(Outcome::Stopped);
+            break;
+        }
+        if external.is_pause_requested() {
+            if !external.is_frozen()
+                && let Err(e) = host.mapper.cancel_running()
+            {
                 host.finish_err(e);
                 break;
             }
-            if let Some(e) = host.mapper.failure() {
-                host.finish_err(VmmError::MemoryMap(e.to_owned()));
+            if let Err(e) = host.check_panic() {
+                host.finish_err(e);
                 break;
             }
-            if threads.iter().any(|t| t.is_finished()) && !host.internal_stop.load(Acquire) {
-                host.finish_err(VmmError::Device("unexpected monitor vCPU exit".into()));
+            if let Some(e) = host.machine.devices().gpu.transport().fault() {
+                host.finish_err(e);
                 break;
             }
-            host.print_log();
+        } else if let Err(e) = host.poll_devices() {
+            host.finish_err(e);
+            break;
         }
-
-        host.internal_stop.store(true, Release);
-        host.mapper.mark_stopped();
-        host.machine.wake().request_stop();
-
-        // Keep cancelling unfinished vCPUs to cover the entry race window.
-        // Any cancellation failure permanently halts and records an error.
-        let mut cancel_failed = false;
-        while threads.iter().any(|t| !t.is_finished()) {
-            if !cancel_failed {
-                for (index, thread) in threads.iter().enumerate() {
-                    if !thread.is_finished()
-                        && let Err(e) = host.mapper.partition.cancel(index as u32)
-                    {
-                        host.mapper.fail(format!("teardown cancel failed: {e}"));
-                        host.finish_err(e);
-                        cancel_failed = true;
-                        break;
+        if let Some(e) = host.mapper.failure() {
+            host.finish_err(VmmError::MemoryMap(e.to_owned()));
+            break;
+        }
+        if threads.iter().any(|(_, t)| t.is_finished()) {
+            match classify_worker_exit(
+                host.internal_stop.load(Acquire),
+                options.stop.load(Acquire),
+                host.machine.wake().is_stopped(),
+                options.deadline.is_some_and(|dl| Instant::now() >= dl),
+                host.mapper.failure().is_some(),
+            ) {
+                WorkerExitKind::InternalStop => break,
+                WorkerExitKind::ExternalStop => {
+                    host.finish_ok(Outcome::Stopped);
+                    break;
+                }
+                WorkerExitKind::MapperFailure => {
+                    if let Some(e) = host.mapper.failure() {
+                        host.finish_err(VmmError::MemoryMap(e.to_owned()));
                     }
+                    break;
+                }
+                WorkerExitKind::Unexpected => {
+                    host.finish_err(VmmError::Device("unexpected monitor vCPU exit".into()));
+                    break;
                 }
             }
-            std::thread::sleep(TEARDOWN_RETRY);
         }
-    });
+        host.print_log();
+    }
+
+    host.internal_stop.store(true, Release);
+    host.mapper.mark_stopped();
+    host.machine.wake().request_stop();
+
+    match reclaim_workers(
+        threads,
+        TEARDOWN_TIMEOUT,
+        |cpu| host.mapper.partition.cancel(cpu),
+        |cpu, e| {
+            host.mapper
+                .fail(format!("teardown cancel vCPU {cpu} failed: {e}"));
+        },
+    ) {
+        ReclaimOutcome::Joined(errs) => {
+            for e in errs {
+                host.finish_err(e);
+            }
+        }
+        ReclaimOutcome::TimedOut {
+            stuck,
+            errors,
+            remaining,
+        } => {
+            for e in errors {
+                host.finish_err(e);
+            }
+            eprintln!(
+                "FATAL [fyrun] monitor: vCPU worker(s) {stuck:?} did not stop within {}s; terminating without freeing guest memory",
+                TEARDOWN_TIMEOUT.as_secs()
+            );
+            if let Some(state) = host.end.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+                eprintln!("FATAL [fyrun] monitor: terminal state: {state:?}");
+            }
+            let _ = std::io::stderr().flush();
+            // Never release guest memory or WHP handles while worker threads may still run.
+            std::mem::forget(remaining);
+            std::mem::forget(external);
+            std::mem::forget(host);
+            std::process::exit(1);
+        }
+    }
 
     drop(external);
     host.print_log();
@@ -492,18 +639,5 @@ pub(crate) fn run_host(host: Arc<Host>, options: &RunOptions) -> Result<Outcome,
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn errors_override_success_and_preserve_first_failure() {
-        let mut slot = None;
-        record_end(&mut slot, EndState::Ok(Outcome::PowerOff));
-        record_end(&mut slot, EndState::Ok(Outcome::Stopped));
-        assert!(matches!(slot, Some(EndState::Ok(Outcome::PowerOff))));
-        record_end(&mut slot, EndState::Err(VmmError::Device("first".into())));
-        record_end(&mut slot, EndState::Err(VmmError::Device("second".into())));
-        record_end(&mut slot, EndState::Ok(Outcome::Reset));
-        assert!(matches!(slot, Some(EndState::Err(VmmError::Device(ref s))) if s == "first"));
-    }
-}
+#[path = "vcpu_tests.rs"]
+mod tests;

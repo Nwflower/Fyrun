@@ -273,6 +273,14 @@ impl VmStateCodec for XhciController {
             for (bt, backend) in staged {
                 bt.load_state(&backend)
             }
+            let mut kbd_mask = 0u16;
+            for (p, dev) in engine.devices.iter().enumerate() {
+                if matches!(dev, Some(Device::Keyboard(_))) {
+                    kbd_mask |= 1u16 << p;
+                }
+            }
+            self.keyboard_ports
+                .store(kbd_mask, std::sync::atomic::Ordering::Release);
             *current = engine;
             *restore_irq = true;
             Ok(())

@@ -2,7 +2,6 @@ use super::dispatch;
 use crate::{
     platform::{
         Arm64Machine,
-        gpu::hid_keymap::hid_usage_to_evdev,
         gpu_abi::{Handle, RvgWindowScroll},
     },
     smp::VcpuWake,
@@ -12,7 +11,6 @@ use fyrun_types::VmmError;
 use std::sync::{Arc, Weak};
 
 pub(super) struct WindowInput {
-    keyboard: VirtioInputInjector,
     tablet: VirtioInputInjector,
     pub(super) wake: Arc<VcpuWake>,
     // The machine owns the GPU registration, which in turn owns this window.
@@ -22,7 +20,6 @@ pub(super) struct WindowInput {
 impl WindowInput {
     pub(super) fn new(machine: &Arc<Arm64Machine>) -> Self {
         Self {
-            keyboard: machine.keyboard(),
             tablet: machine.tablet(),
             wake: machine.wake().clone(),
             machine: Arc::downgrade(machine),
@@ -75,22 +72,12 @@ pub(super) extern "C" fn pointer(
 }
 
 pub(super) extern "C" fn key(ctx: Handle, usage: u16, down: bool) {
-    if let Some(code) = hid_usage_to_evdev(usage) {
-        inject(ctx, |input| {
-            input.keyboard.send_key(code, down)?;
-            if let Some(machine) = input.machine.upgrade()
-                && machine.vmapple().is_some()
-                && let Ok(hid) = u8::try_from(usage)
-                && matches!(hid, 4..=231)
-            {
-                let _ = machine
-                    .devices()
-                    .xhci
-                    .key(crate::platform::UsbPorts::KEYBOARD, hid, down);
-            }
-            Ok(())
-        });
-    }
+    with_input(ctx, |input| {
+        if let Some(machine) = input.machine.upgrade() {
+            // The device can be suspended or detached during teardown; wake is notified on success.
+            let _ = machine.inject_hid_key(usage, down);
+        }
+    });
 }
 
 pub(super) unsafe extern "C" fn scroll(ctx: Handle, event: *const RvgWindowScroll) {

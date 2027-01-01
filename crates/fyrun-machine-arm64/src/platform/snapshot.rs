@@ -350,8 +350,20 @@ pub(super) fn restore_with_rollback(
         }
         let cpus = restore_once(machine, bytes, cpu_count, Phase::Restore)?;
         machine.clear_exclusive()?;
+        machine.freeze_usb_clock();
         resume_started = true;
         pause.resume()?;
+        if machine.vmapple().is_some()
+            && !machine
+                .devices()
+                .xhci
+                .has_keyboard(super::UsbPorts::KEYBOARD)?
+        {
+            machine
+                .devices()
+                .xhci
+                .attach_keyboard(super::UsbPorts::KEYBOARD)?;
+        }
         fence.release()?;
         if let Some(tx) = staged.take() {
             tx.publish()?;
