@@ -37,7 +37,8 @@ impl NativeArm64GpuLibrary {
         let api = unsafe { RvgVtable::load(&library) }?;
         // SAFETY: The same pinned module owns all optional exports.
         let native = unsafe { RvgNativeExtensions::load(&library) };
-        Ok(Self::bind(api, Some(library), options, native))
+        let ext = unsafe { RvgExtensions::load(&library) };
+        Ok(Self::bind(api, Some(library), options, native, ext))
     }
 
     fn bind(
@@ -45,6 +46,7 @@ impl NativeArm64GpuLibrary {
         library: Option<Arc<HostLibrary>>,
         options: NativeArm64GpuOptions,
         native: RvgNativeExtensions,
+        ext: RvgExtensions,
     ) -> Self {
         Self {
             exports: Arm64Exports {
@@ -52,6 +54,7 @@ impl NativeArm64GpuLibrary {
                 library,
                 opts: options,
                 native,
+                ext,
             },
             display: None,
             window: None,
@@ -64,7 +67,7 @@ impl NativeArm64GpuLibrary {
     /// # Safety
     /// All exports must satisfy the pinned ABI and remain executable for the entire process.
     pub unsafe fn from_static_vtable(api: RvgVtable, options: NativeArm64GpuOptions) -> Self {
-        Self::bind(api, None, options, Default::default())
+        Self::bind(api, None, options, Default::default(), Default::default())
     }
 
     /// # Safety
@@ -74,10 +77,18 @@ impl NativeArm64GpuLibrary {
         self
     }
 
+    /// # Safety
+    /// The display extensions must share this binding's ABI, device and module lifetime.
+    pub unsafe fn with_extensions(mut self, ext: RvgExtensions) -> Self {
+        self.exports.ext = ext;
+        self
+    }
+
     pub(in crate::platform) fn factory(
         self,
         cfg: ReimsGpuConfig,
         ram: Option<RegionLease>,
+        captured: Option<Arc<std::sync::OnceLock<Arc<NativeArm64ReimsGpuBackend>>>>,
     ) -> BackendFactory {
         Box::new(move |host| {
             // SAFETY: Only the trusted constructors above can bind these exports.
@@ -92,6 +103,9 @@ impl NativeArm64GpuLibrary {
                         .transpose()
                 })
             }?;
+            if let Some(slot) = captured {
+                let _ = slot.set(gpu.clone());
+            }
             Ok(gpu)
         })
     }
@@ -108,6 +122,6 @@ pub unsafe fn arm64_native_gpu_factory(
     Box::new(move |host| {
         // SAFETY: Caller guarantees the pinned ABI. No process-lifetime RAM import.
         let binding = unsafe { NativeArm64GpuLibrary::new(library, opts) }?;
-        binding.factory(cfg, None)(host)
+        binding.factory(cfg, None, None)(host)
     })
 }

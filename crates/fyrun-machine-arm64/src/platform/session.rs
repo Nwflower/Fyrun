@@ -7,7 +7,7 @@ use super::{
     vsock::StreamBridge,
 };
 use crate::{Arm64SmpRunner, CpuState, El0Trace, SmpEngineKind, SmpRunOutcome, smp::LiveTelemetry};
-use fyrun_control::protocol::{ControlEndpointSpec, ControlHandler};
+use fyrun_control::protocol::{ControlEndpointSpec, ControlHandler, PortForwardInfo};
 use fyrun_host::{IpcAddress, output::combine, window::ExitHotkeySpec};
 use fyrun_types::{BlockBackend, VmmError};
 use std::{path::Path, sync::Arc};
@@ -16,6 +16,7 @@ type Result<T> = std::result::Result<T, VmmError>;
 
 #[derive(Default)]
 pub struct WindowOptions {
+    pub title: Option<String>,
     pub fullscreen: bool,
     pub hotkey: Option<ExitHotkeySpec>,
 }
@@ -23,6 +24,7 @@ pub struct WindowOptions {
 #[derive(Default)]
 pub struct LaunchOptions {
     pub control: Option<ControlEndpointSpec>,
+    pub forwards: Vec<PortForwardInfo>,
     pub window: Option<WindowOptions>,
     pub native_display: Option<(u32, u32)>,
     pub vsock: Option<(u64, Option<IpcAddress>)>,
@@ -51,8 +53,9 @@ pub struct PreparedSession {
     cpu_start: CpuStart,
     machine: Arc<Arm64Machine>,
     window: Option<Arc<NativeWindow>>,
-    boot_window: bool,
+    boot_window_title: Option<String>,
     control: Option<ControlEndpointSpec>,
+    forwards: Vec<PortForwardInfo>,
 }
 
 impl LaunchOptions {
@@ -63,10 +66,18 @@ impl LaunchOptions {
         mut backends: Arm64MachineBackends,
         install: impl FnOnce(&mut Arm64Machine) -> Result<()>,
     ) -> Result<PreparedSession> {
-        let window = self
-            .window
-            .map(|opts| NativeWindow::new(opts.fullscreen, opts.hotkey, self.control.is_some()));
-        let boot_window = backends.native_gpu.is_none();
+        let mut boot_window_title = None;
+        let window = self.window.map(|opts| {
+            if backends.native_gpu.is_none() {
+                boot_window_title = Some(
+                    opts.title
+                        .unwrap_or_else(|| BootWindow::DEFAULT_TITLE.into()),
+                );
+            } else if opts.title.is_some() {
+                eprintln!("[fyrun] --window-title: native Reims GPU controls its own title");
+            }
+            NativeWindow::new(opts.fullscreen, opts.hotkey, self.control.is_some())
+        });
         if let Some(gpu) = &mut backends.native_gpu {
             gpu.display = self.native_display;
             gpu.window = window.clone();
@@ -80,9 +91,6 @@ impl LaunchOptions {
             backends.vsock = Some(Arc::new(StreamBridge::new(cid, endpoint)?));
         }
         let mut machine = Arm64Machine::new_with_backends(config, backends)?;
-        if let Some(w) = &window {
-            w.attach(machine.wake().clone());
-        }
         if let Some(name) = self.console_port {
             machine
                 .devices()
@@ -92,12 +100,17 @@ impl LaunchOptions {
                 .console_add_port(1, &name)?;
         }
         install(&mut machine)?;
+        let machine = Arc::new(machine);
+        if let Some(w) = &window {
+            w.attach_machine(&machine);
+        }
         Ok(PreparedSession {
             cpu_start: CpuStart::Cold,
-            machine: Arc::new(machine),
+            machine,
             window,
-            boot_window,
+            boot_window_title,
             control: self.control,
+            forwards: self.forwards,
         })
     }
 }
@@ -121,7 +134,9 @@ impl PreparedSession {
     pub fn start(self, disks: &[Arc<dyn BlockBackend>]) -> Result<RunningSession> {
         let control = if let Some(spec) = self.control {
             let handler = Arc::new(
-                Arm64ControlHandler::new(self.machine.clone()).with_writable_disks(disks.to_vec()),
+                Arm64ControlHandler::new(self.machine.clone())
+                    .with_forwards(self.forwards)
+                    .with_writable_disks(disks.to_vec()),
             );
             let events: Arc<dyn ControlHandler> = match &self.window {
                 Some(w) => w.control(handler.clone()),
@@ -147,10 +162,10 @@ impl PreparedSession {
             presenter: None,
             window: self.window,
         };
-        if self.boot_window
+        if let Some(title) = self.boot_window_title
             && let Some(window) = &services.window
         {
-            match BootWindow::open(services.machine.clone(), window.clone()) {
+            match BootWindow::open_with_title(services.machine.clone(), window.clone(), title) {
                 Ok(presenter) => services.presenter = Some(presenter),
                 Err(e) => return combine(Err(e), services.finish().map(|_| ())),
             }
@@ -295,6 +310,38 @@ mod tests {
             Err(VmmError::InvalidConfig(_))
         ));
         session.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn boot_window_title_and_forwarding_survive_window_control() -> Result<()> {
+        for title in [None, Some("Managed VM")] {
+            let prepared = LaunchOptions {
+                window: Some(WindowOptions {
+                    title: title.map(str::to_owned),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .prepare(
+                Arm64MachineConfig::new(RAM_BASE, 16 << 20),
+                Default::default(),
+                |_| Ok(()),
+            )?;
+            assert_eq!(
+                prepared.boot_window_title.as_deref(),
+                Some(title.unwrap_or("FyRun ARM64 · BootArgs.Video"))
+            );
+            let forwards = vec![PortForwardInfo::tcp(2233, 22)];
+            let inner = Arc::new(
+                Arm64ControlHandler::new(prepared.machine.clone()).with_forwards(forwards.clone()),
+            );
+            assert_eq!(inner.forwards(), forwards);
+            assert_eq!(inner.status().forwards, forwards);
+            let control = prepared.window.unwrap().control(inner);
+            assert_eq!(control.forwards(), forwards);
+            assert_eq!(control.status().forwards, forwards);
+        }
         Ok(())
     }
 

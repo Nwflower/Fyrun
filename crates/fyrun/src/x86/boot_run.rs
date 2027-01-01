@@ -13,12 +13,12 @@ use fyrun_machine_x86::boot_media::cloud_init;
 use fyrun_machine_x86::{BootDisk, BootMedia, Machine, PlatformOptions, Topology, X86GuestProfile};
 use fyrun_types::VmmError;
 
-use super::boot_control::to_forward_infos;
 use super::boot_session::{BootExitReason, BootSessionConfig, ScriptedInput, run_session};
 use super::boot_window::BootWindowHandles;
 use crate::shared::cli_args::{
     AppError, BootArgs, EXIT_OK, EXIT_REBOOT, EXIT_TIMEOUT, MAX_VIRTIO_BLK_DISKS, unescape_input,
 };
+use crate::shared::device_resources::to_forward_infos;
 
 fn read_rt(what: &str, path: &Path, e: io::Error) -> AppError {
     AppError::Runtime(format!("failed to read {what} {}: {e}", path.display()))

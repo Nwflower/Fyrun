@@ -346,11 +346,16 @@ impl VirtioPci {
             Backend::Rng(_) => Vec::new(),
             Backend::Vsock(_, cid) => cid.to_le_bytes().to_vec(),
             Backend::Net(..) => {
-                let mut b = Vec::with_capacity(12);
+                // AppleVirtIONet checks that DEVICE_CFG covers the entire
+                // packed prefix through duplex before reading even the MAC.
+                let mut b = Vec::with_capacity(17);
                 b.extend(m.net.mac);
                 b.extend(u16::from(m.net.link).to_le_bytes());
                 b.extend(1u16.to_le_bytes());
                 b.extend(1500u16.to_le_bytes());
+                // Unknown speed and duplex. Do not offer SPEED_DUPLEX.
+                b.extend(u32::MAX.to_le_bytes());
+                b.push(u8::MAX);
                 b
             }
             Backend::Sound(..) => {

@@ -207,8 +207,11 @@ impl VirtioPci {
             return Ok(());
         }
         s.busy = true;
-        let media = if matches!(self.backend, Backend::Console(..)) {
-            Media::default()
+        let media = if matches!(self.backend, Backend::Console(..) | Backend::Net(..)) {
+            // Keep published network configuration readable until finish_reset commits.
+            let mut media = Media::default();
+            media.net.link = s.media.net.link;
+            media
         } else {
             std::mem::take(&mut s.media)
         };

@@ -13,22 +13,9 @@ use fyrun_control::protocol::{
     VmInfoSnapshot,
 };
 use fyrun_host::IpcAddress;
-use fyrun_host::net::BoundPortForward;
 use fyrun_host::window::{AgentCursorState, WindowThread};
 use fyrun_machine_x86::{ControlServer, MachineControlHandle};
 use fyrun_types::VmmError;
-
-/// Converts bound host port forwards into Control Plane wire payloads.
-pub(crate) fn to_forward_infos(forwards: &[BoundPortForward]) -> Vec<PortForwardInfo> {
-    forwards
-        .iter()
-        .map(|pf| PortForwardInfo {
-            proto: pf.proto.to_owned(),
-            host: pf.host.clone(),
-            guest: pf.guest,
-        })
-        .collect()
-}
 
 /// Decorates [`MachineControlHandle`] so RPC pointer actions drive the host window overlay.
 pub(crate) struct BootControlHandler {

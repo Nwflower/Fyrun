@@ -1,11 +1,16 @@
 //! Open host resources only after syntax and endpoint conflict checks.
 use super::device_options::Options;
+use fyrun_control::protocol::PortForwardInfo;
 use fyrun_devices::{
     usb::{AudioClass, UsbAudioDevice},
     virtio::{ConsoleBackend, SendOutcome},
 };
 use fyrun_host::adapters::HostAudioBackend;
-use fyrun_host::{net::HostNet, usb::VirtualUsbCableHost, wireless::WirelessBusPeer};
+use fyrun_host::{
+    net::{BoundPortForward, HostNet},
+    usb::VirtualUsbCableHost,
+    wireless::WirelessBusPeer,
+};
 use fyrun_types::{AudioDirection, VmmError};
 use std::{
     io::{self, Write},
@@ -47,7 +52,26 @@ pub struct Devices {
     pub(crate) audio: Option<UsbAudioDevice>,
 }
 
+/// Convert the actual listener addresses, including OS-assigned ephemeral ports.
+pub(crate) fn to_forward_infos(forwards: &[BoundPortForward]) -> Vec<PortForwardInfo> {
+    forwards
+        .iter()
+        .map(|pf| PortForwardInfo {
+            proto: pf.proto.to_owned(),
+            host: pf.host.clone(),
+            guest: pf.guest,
+        })
+        .collect()
+}
+
 impl Devices {
+    pub fn forwards(&self) -> Vec<PortForwardInfo> {
+        self.net
+            .as_ref()
+            .map(|(net, _)| to_forward_infos(net.bound_forwards()))
+            .unwrap_or_default()
+    }
+
     pub fn open(opts: &Options<'_>, guest_mac: Option<[u8; 6]>) -> Result<Self> {
         if let Some((_, root, _)) = opts.export {
             let meta = root

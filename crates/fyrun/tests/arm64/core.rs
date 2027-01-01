@@ -77,6 +77,11 @@ fn arm64_usage_and_validation() {
             "--engine",
             "--pauth",
             "--dtb-out",
+            "--port-forward <[127.0.0.1:]h:g>",
+            "--window-title <title>",
+            "--screenshot-out <path>",
+            "--pool-mib <N>",
+            "--gpu-pool-mib",
             "--save-state-on-exit",
         ] {
             assert!(help.contains(needle), "{help}");

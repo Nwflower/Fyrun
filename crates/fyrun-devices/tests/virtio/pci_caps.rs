@@ -137,7 +137,7 @@ fn rng_skips_device_cfg_and_keeps_pci_cfg() -> Res<()> {
 #[test]
 fn configured_devices_keep_their_mapped_regions() -> Res<()> {
     check_caps(&Guest::block(Disk::new(false)).d, 48)?;
-    check_caps(&Guest::net(Arc::new(Nic::default())).d, 12)?;
+    check_caps(&Guest::net(Arc::new(Nic::default())).d, 17)?;
     for direction in [AudioDirection::Input, AudioDirection::Output] {
         check_caps(&Guest::sound(Audio::new(direction)).d, 12)?;
     }

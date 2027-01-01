@@ -1,7 +1,8 @@
 //! Exercise the ARM64 PCI creation path with a synchronous native-window producer.
 use super::fixture;
+mod input;
 
-use fyrun_control::protocol::{CAP_INPUT_HOTKEY, ControlEvent};
+use fyrun_control::protocol::{CAP_INPUT_HOTKEY, CAP_VM_LOAD_STATE, ControlEvent};
 use fyrun_host::window::ExitHotkeySpec;
 use fyrun_machine_arm64::platform::{
     Arm64ControlHandler, Arm64Machine, Arm64MachineBackends, Arm64MachineConfig,
@@ -219,9 +220,10 @@ fn events_replay_hotkey_and_close_reach_control_and_wake() {
     let m = machine(trace.clone(), Some(window.clone()), ext, 0).unwrap();
     assert_eq!(OBSERVED.get(), Some((1600, 900)));
     assert_eq!(CALLS.get(), 3);
-    window.attach(m.wake().clone());
+    window.attach_machine(&m);
     let ctrl = window.control(Arc::new(Arm64ControlHandler::new(m.clone())));
     assert!(ctrl.capabilities().iter().any(|c| c == CAP_INPUT_HOTKEY));
+    assert!(ctrl.capabilities().iter().any(|c| c == CAP_VM_LOAD_STATE));
     let (state, generation) = ctrl.display_window_snapshot().unwrap();
     assert_eq!(generation, Some(1));
     assert_eq!(ctrl.display_window_state(), Some(state.clone()));
@@ -311,7 +313,7 @@ fn unmanaged_hotkey_before_wake_attachment_is_latched() {
     unsafe { h.exit_hotkey.unwrap()(h.ctx, 0) };
     assert!(window.shutdown_requested());
     assert!(!m.wake().is_stopped());
-    window.attach(m.wake().clone());
+    window.attach_machine(&m);
     assert!(m.wake().is_stopped());
 }
 

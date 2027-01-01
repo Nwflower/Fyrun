@@ -8,6 +8,125 @@ use std::time::{Duration, Instant};
 use super::fixture::*;
 
 #[test]
+fn screenshot_requires_a_new_distinct_target_and_active_scanout() {
+    let rig = Rig::new();
+    rig.write_bin("nop", &0xd503201fu32.to_le_bytes());
+    let args = "arm64 --image nop --memory-mib 16 --budget 1 --screenshot-out frame.png";
+    for flag in [
+        "--dtb-out",
+        "--serial-log",
+        "--telemetry-log",
+        "--save-state-on-exit",
+        "--load-state",
+        "--xnu-boot --boot-fb-ppm",
+    ] {
+        let (_, err) = rig.run_line(&format!("{args} {flag} frame.png"), 2);
+        assert!(
+            err.contains("--screenshot-out") && err.contains("distinct"),
+            "{err}"
+        );
+    }
+    let (_, err) = rig.run_line(&format!("{args} --save-state-on-exit vm.snap"), 1);
+    assert!(rig.0.join("vm.snap").is_file());
+    assert!(
+        err.contains("--screenshot-out: inactive scanout 0"),
+        "{err}"
+    );
+    assert!(!rig.0.join("frame.png").exists() && rig.has_no_partials());
+    rig.write_bin("frame.png", b"original");
+    assert!(rig.run_line(args, 2).1.contains("new screenshot"));
+    assert_eq!(fs::read(rig.0.join("frame.png")).unwrap(), b"original");
+}
+
+#[test]
+fn screenshot_publishes_the_restored_scanout_as_png() {
+    use fyrun_devices::virtio::{NOTIFY, gpu_proto::*};
+    use fyrun_machine_arm64::platform::{
+        Arm64Machine, Arm64MachineConfig, snapshot::save_snapshot,
+    };
+    use fyrun_types::{BusAccessResult::Handled, Gpa, GuestMemory, MmioHandler};
+    let rig = Rig::new();
+    let machine = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 16 << 20)).unwrap();
+    let gpu = &machine.devices().virtio_gpu;
+    let write = |offset, width, value: u64| {
+        assert_eq!(
+            gpu.mmio_write(offset, &value.to_le_bytes()[..width]),
+            Handled
+        );
+    };
+    let put = |addr, data: &[u8]| machine.memory().write_gpa(Gpa(addr), data).unwrap();
+    let nop = 0xd503201fu32.to_le_bytes();
+    rig.write_bin("nop", &nop);
+    put(ENTRY_PA, &nop);
+    // Negotiate VERSION_1 and set up the GPU control queue in guest RAM.
+    let desc = RAM_BASE + 0x10000;
+    let avail = desc + 0x400;
+    let used = desc + 0x800;
+    gpu.config_write(4, 2, 6).unwrap();
+    for (offset, width, value) in [
+        (20, 1, 1),
+        (20, 1, 3),
+        (8, 4, 1),
+        (12, 4, 1),
+        (20, 1, 11),
+        (22, 2, 0),
+        (24, 2, 8),
+        (32, 8, desc),
+        (40, 8, avail),
+        (48, 8, used),
+        (28, 2, 1),
+        (20, 1, 15),
+    ] {
+        write(offset, width, value);
+    }
+    // Publish a 2x1 surface using a request and response descriptor per command.
+    let commands = [
+        (RESOURCE_CREATE_2D, &[1, 2, 2, 1][..]),
+        (SET_SCANOUT, &[0, 0, 2, 1, 0, 1]),
+        (RESOURCE_FLUSH, &[0, 0, 2, 1, 1, 0]),
+    ];
+    for (i, (op, body)) in commands.into_iter().enumerate() {
+        let request = desc + 0x1000 + i as u64 * 256;
+        let data = [op, 0, 0, 0, 0, 0]
+            .into_iter()
+            .chain(body.iter().copied())
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        put(request, &data);
+        let head = 2 * i as u16;
+        let mut chain = request.to_le_bytes().to_vec();
+        chain.extend((data.len() as u32).to_le_bytes());
+        chain.extend(1u16.to_le_bytes());
+        chain.extend((head + 1).to_le_bytes());
+        chain.extend((request + 128).to_le_bytes());
+        chain.extend(128u32.to_le_bytes());
+        chain.extend(2u32.to_le_bytes());
+        put(desc + u64::from(head) * 16, &chain);
+        put(avail + 4 + u64::from(head), &head.to_le_bytes());
+    }
+    put(avail + 2, &3u16.to_le_bytes());
+    write(NOTIFY, 2, 0);
+    let start = Instant::now();
+    while machine.memory().load_u16_atomic(Gpa(used + 2)).unwrap() != 3 {
+        assert!(start.elapsed() < Duration::from_secs(5), "GPU timeout");
+        std::thread::yield_now();
+    }
+    let frame = machine.gpu_display(0).unwrap();
+    assert!(frame.active);
+    save_snapshot(
+        &machine,
+        &[machine.initial_cpu_state()],
+        &rig.0.join("active.snap"),
+    )
+    .unwrap();
+    rig.run_line("arm64 --image nop --memory-mib 16 --pauth null --load-state active.snap --budget 1 --screenshot-out frame.png", 0);
+    let png = fs::read(rig.0.join("frame.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(png, frame.encode_png().unwrap());
+    assert!(rig.has_no_partials());
+}
+
+#[test]
 fn u51_b01_pl011_over_64k_cross_batch_and_post_restore() {
     let r = Rig::new();
     // Emit 4 * 16384 = 65536 'A' bytes with pacing so the host drains before TX_CAP, then 'Z'.

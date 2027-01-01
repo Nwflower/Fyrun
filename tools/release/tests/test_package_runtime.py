@@ -53,6 +53,7 @@ class PackageRuntimeTests(unittest.TestCase):
                 self.assertEqual(manifest["runtime_api"], "1.0.0")
                 self.assertEqual(manifest["license"], "AGPL-3.0-only")
                 self.assertEqual(manifest["dll_count"], 0)
+                self.assertIn("arm64-macos-vmapple", manifest["capabilities"])
                 self.assertTrue(manifest["source_package"].endswith(".tar.gz"))
                 self.assertEqual(
                     manifest["sha256"]["bin/reims-vmm.exe"],
