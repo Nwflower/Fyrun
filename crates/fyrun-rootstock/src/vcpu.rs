@@ -29,10 +29,7 @@ const TEARDOWN_RETRY: Duration = Duration::from_millis(1);
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const FATAL_STDERR_TIMEOUT: Duration = Duration::from_millis(250);
 
-fn write_bounded_with(
-    timeout: Duration,
-    write: impl FnOnce() + Send + 'static,
-) -> bool {
+fn write_bounded_with(timeout: Duration, write: impl FnOnce() + Send + 'static) -> bool {
     let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let signal = Arc::clone(&done);
     if std::thread::Builder::new()
@@ -612,7 +609,9 @@ pub(crate) fn run_host(host: Arc<Host>, options: &RunOptions) -> Result<Outcome,
                 TEARDOWN_TIMEOUT.as_secs()
             );
             if let Some(state) = host.end.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-                msg.push_str(&format!("FATAL [fyrun] monitor: terminal state: {state:?}\n"));
+                msg.push_str(&format!(
+                    "FATAL [fyrun] monitor: terminal state: {state:?}\n"
+                ));
             }
             // Bound stderr write so a full unread stderr pipe can never block process exit.
             write_stderr_bounded(msg, FATAL_STDERR_TIMEOUT);

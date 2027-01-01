@@ -365,10 +365,10 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
-        use super::*;
         use super::super::super::select::{
             EngineRequest, SelectedEngine, SelectionInput, select_arm64_engine,
         };
+        use super::*;
         use std::fs;
         use std::sync::atomic::{AtomicU64, Ordering as AtomicOrd};
 
