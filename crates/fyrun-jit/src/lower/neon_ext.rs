@@ -105,10 +105,12 @@ impl Encoder {
                         self.padd(bits, X0, X1);
                     }
                 }
+                0x2e20_4400 if bits < 64 || q => self.ushl(rm, bits, q),
                 _ => match w & 0xbf3f_fc00 {
                     0x0e20_1800 => self.rev_lanes(bits, 16),
                     0x2e20_0800 => self.rev_lanes(bits, 32),
                     0x0e20_0800 => self.rev_lanes(bits, 64),
+                    0x2e20_2800 if bits < 64 => self.uaddlp(bits),
                     0x2e20_4800 if bits < 64 => self.clz_lanes(bits, q),
                     0x0e30_a800 | 0x2e30_a800 | 0x0e31_a800 | 0x2e31_a800 => {
                         self.extrema_across(bits, q, w & (1 << 29) == 0, w & (1 << 16) != 0);
