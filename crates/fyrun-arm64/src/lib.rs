@@ -5,7 +5,7 @@
 pub mod native;
 
 mod exit_profile;
-pub use exit_profile::{ExitProfile, ExitReasonBucket};
+pub use exit_profile::{DispatchBailReason, ExitEdge, ExitProfile, ExitReasonBucket};
 
 pub mod arch;
 pub mod atomic;

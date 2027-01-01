@@ -1,5 +1,6 @@
 //! Keep ordered, authenticated and structure accesses out of ordinary run fusion.
 use super::mem::{Access, AddrPolicy, StoreGuard};
+use crate::ExitEdge;
 use crate::abi::FAST;
 use crate::emit::sse::Xmm::{X0, X1, X2};
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
@@ -184,7 +185,9 @@ impl Encoder {
                 self.get(Ax, t.rn, true);
                 if t.rn == 31 && layout.check_sp {
                     self.test_al(15);
-                    misses.plain.push(self.jump(Some(Cc::NotEqual)));
+                    misses
+                        .plain
+                        .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
                 }
                 let total = t.bytes * 2;
                 if t.index == Index::Post {
@@ -211,7 +214,9 @@ impl Encoder {
         };
         if t.rn == 31 && layout.check_sp {
             self.test_al(15);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+            misses
+                .plain
+                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
         }
         let Operand::Immediate(offset) = t.offset else {
             return Err(VmmError::Unsupported("extended memory register offset"));
@@ -250,7 +255,9 @@ impl Encoder {
         self.get(Ax, t.rn, true);
         if t.rn == 31 && layout.check_sp {
             self.test_al(15);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+            misses
+                .plain
+                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
         }
         let total = count * t.bytes;
         if t.index == Index::Post {
@@ -275,7 +282,9 @@ impl Encoder {
                 self.mov(Cx, Ax, false);
                 self.immediate(Alu::And, Cx, 63);
                 self.immediate(Alu::Cmp, Cx, 64 - i32::from(total));
-                misses.plain.push(self.jump(Some(Cc::Above)));
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::Above)), ExitEdge::DirectSlow);
             }
             self.store_guard(Ax, 0, None, guard, &mut misses)?;
         }

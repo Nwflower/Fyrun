@@ -1,11 +1,16 @@
+mod dispatch;
+
 pub(super) use super::abi::IbtcContext;
 use super::abi::{JitContext, slow_touches_v};
-use super::cache::{Cache, CacheCursor, CacheRef, CodeCache, Key, SharedCodeCache};
-use super::probe::{Invalidation, MissCompiler, Simd};
-use super::ram::{CodeWindows, JitPlatform, RamExt, Window};
+use super::cache::{Cache, CacheCursor, CodeCache, SharedCodeCache};
+use super::lower::mem::StoreGuard;
+use super::probe::{Invalidation, Simd};
+use super::ram::{JitPlatform, Window};
 use super::tlb::Layout;
-use super::tlb::banks::{FastTlbBanks, fetch_page_attrs};
-use super::trampoline::{self, TrampolineArgs};
+use super::tlb::banks::FastTlbBanks;
+use super::trampoline;
+use crate::DispatchBailReason as Bail;
+use dispatch::Dispatch;
 use fyrun_arm64::{
     Arm64ExecConfig, CpuState, ExitReason, Interpreter, RunOutcome, StepOutcome, TranslationMode,
 };
@@ -248,248 +253,14 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         }
     }
 
-    fn dispatch<const WATCH: bool>(
+    fn slow<const WATCH: bool>(
         &mut self,
-        budget: u64,
-    ) -> Result<Option<(trampoline::Return, bool)>, VmmError> {
-        self.sync_remote_coherence();
-        let observed_epoch = self.remote_tlbi_epoch;
-        let pc = self.vm.state().pc;
-        if pc & 3 != 0 {
-            return Ok(None);
-        }
-        let layout = self.layout();
-        let refills = self.vm.stats().tlb_refills;
-        let Some(pa) = self.vm.translate_fetch(pc)? else {
-            return Ok(None);
-        };
-        if self
-            .tlbi_sync
-            .as_ref()
-            .is_some_and(|(h, _)| h.epoch() != observed_epoch)
-        {
-            self.sync_remote_coherence();
-            return Ok(None);
-        }
-        self.fast.select(self.vm.state());
-        if self.vm.stats().tlb_refills != refills {
-            self.fast.invalidate_if_pa_conflict(layout, pc, pa);
-            self.fast.invalidate_ibtc_pc(pc);
-        }
-        let smp_mode = self.vm.platform().is_smp();
-        let has_tlbi = self.tlbi_sync.is_some();
-        let policy = self.vm.pauth_policy();
-        self.refresh_pauth_layouts();
-        let (mut ctx, mut timer) = self.exec_ctx(layout, smp_mode, false, WATCH);
-        let mut borrow = self.vm.native_entry();
-        let Some(mut ram) = borrow.platform.ram() else {
-            return Ok(None);
-        };
-        let mut fw = borrow.platform.firmware_ram();
-        if borrow.platform.is_smp() != smp_mode {
-            self.reset_changed_context();
-            return Ok(None);
-        }
-        let windows = CodeWindows::new(&ram, fw.as_ref());
-        let fw_ptr = ram.extra_code_pointer(fw.as_mut());
-        if !windows.contains_fetch(pa) {
-            return Ok(None);
-        }
-        if self.window != Some(windows.primary)
-            || self.fw_window != windows.secondary
-            || self.fw_ptr != fw_ptr
-        {
-            if !self.cache.has_peers() {
-                self.cache.write()?.reset(&mut self.stats);
-            }
-            self.fast.clear_all();
-            self.fast.select(borrow.cpu);
-            (self.window, self.fw_window, self.fw_ptr) =
-                (Some(windows.primary), windows.secondary, fw_ptr);
-        }
-        self.fast
-            .bind(borrow.cpu, smp_mode, &mut ram, &mut self.stats);
-        // Acquire the cache before announcing fast-native residency. A guarded
-        // reader performing an exclusive load may wait for all residents to exit.
-        let mut guard = self.cache.read()?;
-        let mut fast_guard = (smp_mode && has_tlbi)
-            .then(|| self.monitor.try_enter_fast_native(usize::from(borrow.vcpu)))
-            .flatten();
-        ctx.mode.lockfree_smp_store = fast_guard.is_some();
-        let (key, hit) = guard.lookup_budget(Key {
-            pc,
-            physical_page: pa & !4095,
-            context: ctx,
-            epoch: guard.epoch,
-            baseline: self.simd == Simd::default(),
-            probe: false,
-            limit: budget.min(64) as u8,
-        });
-        let (key, entry) = if let Some(hit) = hit {
-            (key, hit)
-        } else {
-            // A transient prefix can disappear without an eviction sequence
-            // change. Only persistent pages allow skipping RAM revalidation.
-            let protected = match &guard {
-                CacheRef::Shared(cache) if cache.persistent_page(key.physical_page) => {
-                    Some(cache.evict_seq)
-                }
-                _ => None,
-            };
-            drop(fast_guard);
-            drop(guard);
-            let fetch = super::inline_block::Fetch::new(
-                &ram,
-                fw.as_ref(),
-                pa,
-                !WATCH && key.limit == 64,
-                std::mem::take(&mut self.fetch_words),
-            )?;
-            if fetch.tail().is_empty() {
-                self.fetch_words = fetch.words;
-                return Ok(None);
-            }
-            let pinned = matches!(self.cache, CodeCache::Private(_)).then_some((ram, fw));
-            let result = MissCompiler {
-                cache: &mut self.cache,
-                fast: &mut self.fast,
-                stats: &mut self.stats,
-                scratch: &mut self.scratch,
-                validation_words: &mut self.validation_words,
-                capacity: self.capacity,
-                simd: self.simd,
-                policy,
-                trace: WATCH.then_some(self.trace.as_deref()).flatten(),
-            }
-            .resolve_miss(
-                &fetch,
-                key,
-                protected,
-                &mut timer,
-                (borrow.cpu, borrow.platform),
-            );
-            self.fetch_words = fetch.words;
-            let (key, published) = result?;
-            let (key, entry) = if let Some(pinned) = pinned {
-                let Some(entry) = published else {
-                    return Ok(None);
-                };
-                if borrow.platform.is_smp() != smp_mode {
-                    self.reset_changed_context();
-                    return Ok(None);
-                }
-                // RAM stays pinned through native return. Publishing evicts writable
-                // translations; recycling the arena clears jump targets only.
-                let CodeCache::Private(cache) = &self.cache else {
-                    unreachable!()
-                };
-                guard = CacheRef::Private(cache);
-                (ram, fw) = pinned;
-                (key, entry)
-            } else {
-                borrow = self.vm.native_entry();
-                let (Some(mut r2), mut fw2) =
-                    (borrow.platform.ram(), borrow.platform.firmware_ram())
-                else {
-                    return Ok(None);
-                };
-                let (w2, f2, s2) = (
-                    CodeWindows::new(&r2, fw2.as_ref()),
-                    r2.extra_code_pointer(fw2.as_mut()),
-                    borrow.platform.is_smp(),
-                );
-                if s2 != smp_mode
-                    || self.window != Some(w2.primary)
-                    || self.fw_window != w2.secondary
-                    || self.fw_ptr != f2
-                    || !w2.contains_fetch(pa)
-                {
-                    self.reset_changed_context();
-                    (self.window, self.fw_window, self.fw_ptr) =
-                        (Some(w2.primary), w2.secondary, f2);
-                    return Ok(None);
-                }
-                self.fast
-                    .bind(borrow.cpu, smp_mode, &mut r2, &mut self.stats);
-                (ram, fw) = (r2, fw2);
-                // Publication released the writer. Re-resolve under the execution
-                // guard: a peer may already have recycled the entire arena.
-                guard = self.cache.read()?;
-                let (key, Some(entry)) = guard.lookup_budget(key) else {
-                    return Ok(None);
-                };
-                (key, entry)
-            };
-            fast_guard = key
-                .context
-                .mode
-                .lockfree_smp_store
-                .then(|| self.monitor.try_enter_fast_native(usize::from(borrow.vcpu)))
-                .flatten();
-            if key.context.mode.lockfree_smp_store && fast_guard.is_none() {
-                return Ok(None);
-            }
-            (key, entry)
-        };
-        if self
-            .tlbi_sync
-            .as_ref()
-            .is_some_and(|(h, _)| h.epoch() != observed_epoch)
-        {
-            return Ok(None);
-        }
-        if let CacheRef::Shared(cache) = &guard {
-            self.cursor.sync(cache, &mut self.fast);
-        }
-        let ctx = key.context;
-        self.fast.sync_active_ibtc_ctx(ctx);
-        let excl_active = Self::sample_up_excl_active(smp_mode, &self.up_active, &self.monitor);
-        let target = guard.arena.rx_ptr().wrapping_add(entry.body) as u64;
-        let use_empty = smp_mode && !ctx.mode.lockfree_smp_store;
-        if !use_empty && key.limit == 64 && !self.fast.active_ibtc_matches(pc, target) {
-            let (global, is_block) = fetch_page_attrs(borrow.soft, borrow.cpu, pc, layout);
-            self.fast.install_ibtc(ctx, pc, target, global, is_block);
-        }
-        let ret = trampoline::enter(
-            &guard,
-            entry,
-            &mut self.jit_ctx,
-            &mut self.v_in_jit,
-            borrow.cpu,
-            &mut self.qarma,
-            TrampolineArgs {
-                timer,
-                stats: borrow.stats,
-                soft: borrow.soft,
-                traced: borrow.traced,
-                core_regs: ctx.mode.core_regs,
-                vcpu: borrow.vcpu,
-                budget,
-                fast: &mut self.fast,
-                smp: smp_mode,
-                excl_active,
-                ram,
-                irq_pending: &self.irq_flag,
-                isr_pending: &self.isr_flag,
-                monitor: &self.monitor,
-                tlbi_epoch: self
-                    .tlbi_sync
-                    .as_ref()
-                    .map(|(_, flag)| (flag.as_ref(), observed_epoch)),
-                policy,
-                context: ctx,
-                pauth_layouts: &self.pauth_layouts,
-            },
-        );
-        drop(guard);
-        drop(fast_guard);
-        let _ = &fw;
-        Ok(Some((ret, use_empty)))
-    }
-
-    fn slow<const WATCH: bool>(&mut self, word: Option<u32>) -> Result<StepOutcome, VmmError> {
+        word: Option<u32>,
+        bail: Bail,
+        lockfree: bool,
+    ) -> Result<StepOutcome, VmmError> {
         self.stats.slow_steps += 1;
-        self.profile_slow_exit(word);
+        self.profile_slow_exit(word, bail, lockfree);
         let prev_mmu = super::tlb::banks::MmuSnapshot::capture(&self.vm);
         let (policy, jit_ctx, v_in_jit) =
             (self.vm.pauth_policy(), &self.jit_ctx, &mut self.v_in_jit);
@@ -527,6 +298,24 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         self.cache.check_health()?;
         Ok(out)
     }
+    fn zero_step_reason(&mut self, irq_hint: bool, bumped: bool) -> Bail {
+        if irq_hint {
+            return Bail::IrqPending;
+        }
+        if bumped {
+            return Bail::PureWakeup;
+        }
+        let epoch = self.remote_tlbi_epoch;
+        if self.sync_remote_coherence() != Invalidation::None {
+            Bail::RemoteEventsReplayed
+        } else if self.remote_tlbi_epoch != epoch {
+            Bail::PureWakeup
+        } else {
+            self.clear_context();
+            Bail::ZeroStepOther
+        }
+    }
+
     fn irq_unmasked_pending(&self) -> bool {
         let mask = super::abi::irq_mask(self.vm.state().pstate.daif);
         mask != 0
@@ -590,43 +379,42 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 remaining -= 1;
                 continue;
             }
-            let word = if let Some((res, guarded)) = g.engine.dispatch::<WATCH>(remaining)? {
-                remaining -= res.steps;
-                let res = g.engine.account_native::<MEASURE>(res, guarded)?;
-                let epoch0 = g.engine.remote_tlbi_epoch;
-                let remote = g.engine.sync_remote_coherence() != Invalidation::None;
-                let bumped = g.engine.remote_tlbi_epoch != epoch0;
-                if remaining == 0 {
-                    break;
-                }
-                if remote {
-                    if res.steps == 0 { None } else { continue }
-                } else if res.steps == 0 && res.slow.is_none() {
-                    let irq_hint = g.engine.irq_unmasked_pending();
-                    if g.engine.vm.take_irq()? {
-                        g.engine.fast.select(g.engine.vm.state());
-                        remaining -= 1;
+            let (word, bail, lockfree) = match g.engine.dispatch::<WATCH>(remaining)? {
+                Dispatch::Bail(reason) => (None, reason, false),
+                Dispatch::Native(res, mode) => {
+                    remaining -= res.steps;
+                    let res = g
+                        .engine
+                        .account_native::<MEASURE>(res, mode == StoreGuard::Smp)?;
+                    let epoch0 = g.engine.remote_tlbi_epoch;
+                    let remote = g.engine.sync_remote_coherence() != Invalidation::None;
+                    let bumped = g.engine.remote_tlbi_epoch != epoch0;
+                    if remaining == 0 {
+                        break;
+                    }
+                    if remote {
+                        if res.steps != 0 {
+                            continue;
+                        }
+                        (None, Bail::RemoteEventsReplayed, false)
+                    } else if res.slow.is_some() {
+                        (res.slow, Bail::None, mode == StoreGuard::None)
+                    } else if res.steps == 0 {
+                        let irq_hint = g.engine.irq_unmasked_pending();
+                        if g.engine.vm.take_irq()? {
+                            g.engine.fast.select(g.engine.vm.state());
+                            remaining -= 1;
+                            continue;
+                        }
+                        let reason = g.engine.zero_step_reason(irq_hint, bumped);
+                        (None, reason, false)
+                    } else {
                         continue;
                     }
-                    if !irq_hint && !bumped {
-                        let e2 = g.engine.remote_tlbi_epoch;
-                        if g.engine.sync_remote_coherence() == Invalidation::None
-                            && g.engine.remote_tlbi_epoch == e2
-                        {
-                            g.engine.clear_context();
-                        }
-                    }
-                    None
-                } else if res.slow.is_none() {
-                    continue;
-                } else {
-                    res.slow
                 }
-            } else {
-                None
             };
             remaining -= 1;
-            if let StepOutcome::Exit(exit) = g.engine.slow::<WATCH>(word)? {
+            if let StepOutcome::Exit(exit) = g.engine.slow::<WATCH>(word, bail, lockfree)? {
                 reason = exit;
                 break;
             }
@@ -645,6 +433,24 @@ mod tests {
     use super::*;
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
     use fyrun_types::{Gpa, GuestMemory};
+
+    #[test]
+    fn zero_step_separates_wakeup_irq_replay_and_unexplained_return() -> Result<(), VmmError> {
+        let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
+        let mut jit = Tier1JitEngine::new(m.config().exec_config, m.vcpu_platform(0)?, 0)?;
+        assert_eq!(jit.zero_step_reason(true, true), Bail::IrqPending);
+        assert_eq!(jit.zero_step_reason(false, true), Bail::PureWakeup);
+        m.tlbi_broadcast_hub().bump_epoch();
+        assert_eq!(jit.zero_step_reason(false, false), Bail::PureWakeup);
+        m.tlbi_broadcast_hub()
+            .broadcast_tlbi(fyrun_arm64::Invalidate::All, 0);
+        assert_eq!(
+            jit.zero_step_reason(false, false),
+            Bail::RemoteEventsReplayed
+        );
+        assert_eq!(jit.zero_step_reason(false, false), Bail::ZeroStepOther);
+        Ok(())
+    }
 
     #[test]
     fn arena_churn_short_budgets() -> Result<(), VmmError> {

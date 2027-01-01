@@ -77,6 +77,19 @@ fn profiled(words: &[u32], cpu: CpuState) -> Tier1JitEngine<LeaseBus> {
 fn check(jit: &Tier1JitEngine<impl JitPlatform>, expected: &[(ExitReasonBucket, u64)]) {
     let p = jit.exit_profile();
     assert_eq!(jit.stats().slow_steps, p.total());
+    assert_eq!(p.edge_counts.iter().sum::<u64>(), p.total());
+    assert_eq!(
+        p.atomic_edge_counts.iter().sum::<u64>(),
+        p.count(AtomicOrExclusiveFallback)
+    );
+    assert_eq!(
+        p.atomic_mode_counts.iter().sum::<u64>(),
+        p.count(AtomicOrExclusiveFallback)
+    );
+    assert_eq!(
+        p.dispatch_bail_counts.iter().sum::<u64>(),
+        p.count(DispatchNoWordOrFault)
+    );
     for b in ExitReasonBucket::ALL {
         let want = expected.iter().find(|x| x.0 == b).map_or(0, |x| x.1);
         assert_eq!(p.count(b), want, "{}", b.name());
@@ -131,6 +144,14 @@ fn every_bucket_and_fault_precedence() {
         let mut jit = profiled(&[UDIV], CpuState { pc, ..state() });
         assert_eq!(jit.run(1).unwrap().retired, 0);
         check(&jit, &[(DispatchNoWordOrFault, 1)]);
+        assert_eq!(
+            jit.exit_profile().edge_counts[ExitEdge::DispatchBail as usize],
+            1
+        );
+        assert_eq!(
+            jit.exit_profile().dispatch_bail_counts[DispatchBailReason::FetchOrWindow as usize],
+            1
+        );
         assert_eq!(
             jit.exit_profile().per_million(DispatchNoWordOrFault, 0),
             None
@@ -221,6 +242,10 @@ fn smp_pair_checks_translation_before_line_boundary() {
                 ],
             );
         }
+        assert_eq!(
+            jit.exit_profile().edge_counts[ExitEdge::TlbSpanEnd as usize],
+            pair + 1
+        );
     }
 }
 

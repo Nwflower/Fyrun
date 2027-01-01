@@ -1,6 +1,7 @@
 //! Snapshot native state at each guard. Emit cleanup and writeback only
 //! after all hot instructions, when the register map may have changed.
-use super::abi::{BLOCKS, CTX, NZCV, SLOW};
+use super::ExitEdge;
+use super::abi::{BLOCKS, CTX, EXIT_EDGE, NZCV, SLOW};
 use super::emit::x64::{
     Alu::{Add, Sub},
     Cc, Encoder, Reg,
@@ -50,13 +51,13 @@ pub(super) struct DeferredExit {
 // store guards and a retry. Release edges are tracked separately.
 #[derive(Default)]
 pub(super) struct Sites {
-    slots: [Rel32; 8],
+    slots: [(Rel32, ExitEdge); 8],
     len: usize,
 }
 
 impl Sites {
-    pub fn push(&mut self, site: Rel32) {
-        self.slots[self.len] = site;
+    pub fn push(&mut self, site: Rel32, edge: ExitEdge) {
+        self.slots[self.len] = (site, edge);
         self.len += 1;
     }
     pub fn is_empty(&self) -> bool {
@@ -65,9 +66,9 @@ impl Sites {
 }
 
 impl Misses {
-    fn single(site: Rel32) -> Self {
+    fn single(site: Rel32, edge: ExitEdge) -> Self {
         let mut result = Self::default();
-        result.plain.push(site);
+        result.plain.push(site, edge);
         result
     }
 
@@ -140,11 +141,21 @@ impl Encoder {
 
     pub(super) fn slow_exit(&mut self, cc: Option<Cc>, pc: u64, word: u32) {
         let site = self.jump(cc);
-        self.defer(Misses::single(site), pc, ExitAction::Retry(word), 0);
+        self.defer(
+            Misses::single(site, ExitEdge::DirectSlow),
+            pc,
+            ExitAction::Retry(word),
+            0,
+        );
     }
 
     pub(super) fn redispatch(&mut self, site: Rel32, pc: u64, extra: i8) {
-        self.defer(Misses::single(site), pc, ExitAction::Redispatch, extra);
+        self.defer(
+            Misses::single(site, ExitEdge::Unknown),
+            pc,
+            ExitAction::Redispatch,
+            extra,
+        );
     }
 
     pub(super) fn defer(&mut self, misses: Misses, pc: u64, action: ExitAction, extra: i8) {
@@ -159,27 +170,78 @@ impl Encoder {
         });
     }
 
+    // MOV r/m8, imm8 preserves every live register (including DX) and NZCV.
+    fn stamp(&mut self, edge: ExitEdge) {
+        self.mem(false, &[0xc6], 0, CTX, EXIT_EDGE, false);
+        self.bytes.push(edge as u8);
+    }
+
+    fn skip_stamp(&mut self) -> usize {
+        self.bytes.extend([0xeb, 0]);
+        self.label() - 1
+    }
+
+    fn land_skip(&mut self, site: usize) {
+        // At most eight 8-byte stamps with short jumps, plus one cleanup.
+        let distance = self.label() - site - 1;
+        debug_assert!(i8::try_from(distance).is_ok());
+        self.bytes[site] = distance as u8;
+    }
+
+    fn emit_misses(&mut self, misses: Misses) {
+        let sites = &misses.plain.slots[..misses.plain.len];
+        let mut skips = [0; 8];
+        let mut n = 0;
+        for (i, &(_, edge)) in sites.iter().enumerate() {
+            if sites[..i].iter().any(|&(_, e)| e == edge) {
+                continue;
+            }
+            if i != 0 {
+                skips[n] = self.skip_stamp();
+                n += 1;
+            }
+            for &(site, e) in &sites[i..] {
+                if e == edge {
+                    self.cold_target(site);
+                }
+            }
+            if edge != ExitEdge::Unknown {
+                self.stamp(edge);
+            }
+        }
+        // Plain misses own nothing. Only acquired edges run their cleanup.
+        if !sites.is_empty() && misses.release.is_some() {
+            skips[n] = self.skip_stamp();
+            n += 1;
+        }
+        match misses.release {
+            Some(Release::Line(site)) => {
+                self.cold_target(site);
+                self.stamp(ExitEdge::StoreLineReserved);
+                self.unlock_line();
+            }
+            Some(Release::Resident { busy, exhausted }) => {
+                self.cold_target(busy);
+                self.stamp(ExitEdge::GateOrReserved);
+                if let Some(site) = exhausted {
+                    let release = self.skip_stamp();
+                    self.cold_target(site);
+                    self.stamp(ExitEdge::CasExhausted);
+                    self.land_skip(release);
+                }
+                self.release_resident();
+            }
+            None => {}
+        }
+        for &skip in &skips[..n] {
+            self.land_skip(skip);
+        }
+    }
+
     pub(super) fn emit_exits(&mut self) {
         let mut exits = std::mem::take(&mut self.exits);
         for mut exit in exits.drain(..) {
-            match exit.misses.release {
-                Some(Release::Line(site)) => {
-                    self.cold_target(site);
-                    self.unlock_line();
-                }
-                Some(Release::Resident { busy, exhausted }) => {
-                    self.cold_target(busy);
-                    if let Some(site) = exhausted {
-                        self.cold_target(site);
-                    }
-                    self.release_resident();
-                }
-                None => {}
-            }
-            let sites = exit.misses.plain;
-            for &miss in &sites.slots[..sites.len] {
-                self.cold_target(miss);
-            }
+            self.emit_misses(exit.misses);
             if let Some(flags) = exit.countdown {
                 // Undo then replay the subtraction at its original width to
                 // recover carry and signed overflow, even across wraparound.
@@ -216,6 +278,9 @@ impl Encoder {
         self.exits = exits;
     }
 }
+
+#[cfg(test)]
+mod edge_tests;
 
 #[cfg(test)]
 mod tests {

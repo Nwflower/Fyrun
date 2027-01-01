@@ -1,5 +1,6 @@
 //! Naturally aligned RAM only. Locked x86 operations also order acquire/release forms.
 use super::mem::StoreGuard;
+use crate::ExitEdge;
 use crate::abi::{CTX, EXCL_LINES, RESIDENTS};
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
 use crate::exits::{Misses, Release};
@@ -69,7 +70,9 @@ impl Encoder {
         self.get(Ax, rn, true);
         if rn == 31 && layout.check_sp {
             self.test_al(15);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+            misses
+                .plain
+                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
         }
         if guard == StoreGuard::Smp {
             self.lookup(bytes, false, ATOMIC | WRITE, layout, &mut misses.plain);
@@ -84,7 +87,9 @@ impl Encoder {
             self.imm(Cx, 1);
             self.mem(false, &[0x87], Cx as u8, Dx, 0, false);
             self.test(Cx, Cx);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+            misses
+                .plain
+                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::ResidentBusy);
             self.load(Cx, R9, 8, 4, false);
             self.alu_mem(Alu::Or, Cx, R9, 0, true);
             misses.release = Some(Release::Resident {
@@ -227,7 +232,7 @@ impl Encoder {
         if let Some(Release::Resident { exhausted, .. }) = &mut misses.release {
             *exhausted = Some(failed);
         } else {
-            misses.plain.push(failed);
+            misses.plain.push(failed, ExitEdge::CasExhausted);
         }
         self.patch(committed, self.label())?;
         if guard == StoreGuard::Smp {

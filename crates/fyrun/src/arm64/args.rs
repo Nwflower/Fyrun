@@ -67,7 +67,7 @@ fn usage() -> String {
   --load-state <path>    Restore ARM64 snapshot (RAM + SMP VMState) before running
   --save-state-on-exit <path>  Atomically publish ARM64 snapshot to a new file on exit
   --serial-log <path>    Write PL011 TX output to a new file
-  --emit-jit-stats       Print aggregate JIT counters to stderr at shutdown
+  --emit-jit-stats       Print aggregate JIT counters to stderr at shutdown (alias --jit-stats)
   --telemetry-log <path> Write 1 Hz per-VM JSONL samples to a new file
   --quiet-serial         Suppress PL011 TX output on stdout
   --expect <text>        Stop cleanly once PL011 TX contains <text>; fail if absent
@@ -201,6 +201,11 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         if options.boot.rx.parse(flag, &mut it)? {
             continue;
         }
+        let flag = if flag == "--jit-stats" {
+            "--emit-jit-stats"
+        } else {
+            flag
+        };
         if !repeatable.contains(&flag) && !seen.insert(flag) {
             return Err(format!("duplicate arm64 option: {flag}"));
         }
@@ -343,6 +348,16 @@ pub fn run(args: &[String]) -> Result<ExitCode, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn jit_stats_alias_preserves_opt_in_and_duplicate_checks() {
+        let mut args = vec!["--image".to_owned(), "kernel".to_owned()];
+        assert!(!parse(&args).unwrap().unwrap().emit_jit_stats);
+        args.push("--jit-stats".to_owned());
+        assert!(parse(&args).unwrap().unwrap().emit_jit_stats);
+        args.push("--emit-jit-stats".to_owned());
+        assert!(parse(&args).is_err());
+    }
+
     #[test]
     fn schedule_defaults_distinguish_vsock_control_and_timeout() {
         let defaults = (DEFAULT_STEP_BUDGET, DEFAULT_SLICE_BUDGET);
