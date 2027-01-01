@@ -87,6 +87,8 @@ pub enum Invalidate {
     Va,
     Asid,
     AllAsidsVa,
+    VaRange,
+    AllAsidsVaRange,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

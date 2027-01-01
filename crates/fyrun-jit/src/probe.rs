@@ -22,7 +22,7 @@ fn head_exclusive(word: u32) -> bool {
 }
 
 // Only allow ordinary loads and computations with no patched successors.
-// Indirect branches use the caller's IBTC (empty in guarded SMP mode).
+// Indirect branches use the caller's store-mode-specific IBTC.
 pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
     use fyrun_arm64::Instruction::{Branch, IntExt, Integer, Nop};
     ir.nodes.iter().all(|node| {
@@ -435,8 +435,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return Err(bad("empty fetch for XMM probe"));
         }
         let (ctx, timer) = self.exec_ctx(layout, smp_mode, false, false);
-        self.fast.select(self.vm.state());
-        self.fast.sync_active_ibtc_ctx(ctx);
         let start = self.collecting_stats().then(std::time::Instant::now);
         let mut compile = |input: &[u32]| {
             compile_until(
@@ -538,7 +536,12 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         if let CacheRef::Shared(cache) = &guard {
             self.cursor.sync(cache, &mut self.fast);
         }
-        self.fast.sync_active_ibtc_ctx(ctx);
+        if smp_mode {
+            // The register probe always compiles without a fast-native guard.
+            self.fast.sync_guarded_ibtc(ctx);
+        } else {
+            self.fast.sync_active_ibtc_ctx(ctx);
+        }
         let (ret, ok) = trampoline::enter_and_verify_xmm(
             &guard,
             entry,

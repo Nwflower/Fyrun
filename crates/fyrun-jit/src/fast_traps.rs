@@ -66,6 +66,7 @@ impl<'a> FastTrapState<'a> {
             return None;
         }
         cpu.pstate.daif = (ctx.daif_bits >> 6) as u8 & 15;
+        cpu.pstate.spsel = ctx.spsel != 0;
         let (mut p, mut ttbr, mut pan, mut uao) = (cpu.pstate, sys.ttbr0_el1, cpu.pan, cpu.uao);
         let (saved, mut svc, mut eret, mut target) = (ctx.spsr_el1, None, false, 1);
         match fyrun_arm64::decode(word).ok()? {
@@ -175,10 +176,11 @@ impl<'a> FastTrapState<'a> {
             (cpu.dit, cpu.ssbs) = (saved & (1 << 24) != 0, saved & (1 << 12) != 0);
             ctx.nzcv = std::array::from_fn(|i| (p.nzcv >> i) & 1);
         }
-        cpu.sp_el0 = ctx.sp_el0;
-        cpu.put(31, true, ctx.sp);
+        ctx.commit_sp(cpu);
         (cpu.pstate, cpu.sys.ttbr0_el1, cpu.pan, cpu.uao) = (p, ttbr, pan, uao);
-        (ctx.sp, ctx.sp_el0, ctx.ttbr0_el1) = (cpu.sp(), cpu.sp_el0, ttbr);
+        (ctx.sp, ctx.sp_el0, ctx.sp_el1) = (cpu.sp(), cpu.sp_el0, cpu.sp_el1);
+        ctx.spsel = u32::from(p.spsel);
+        ctx.ttbr0_el1 = ttbr;
         (ctx.daif_bits, ctx.pan_bit) = (u64::from(p.daif & 15) << 6, u64::from(pan) << 22);
         (ctx.irq_enabled, ctx.fp_enabled) = (enabled, u32::from(fp_enabled(cpu)));
         self.context = next;
@@ -246,6 +248,9 @@ pub(super) mod tests {
     const SVC: u32 = 0xd400_0001;
     const PAN0: u32 = 0xd500_409f;
     const PAN1: u32 = 0xd500_419f;
+    const EL1T: u32 = 0xd500_40bf;
+    const EL1H: u32 = 0xd500_41bf;
+    const ADD_SP: u32 = 0x9100_43ff;
     const T1: u64 = (1 << 48) | (RAM_BASE + 0x4000);
     const T2: u64 = (2 << 48) | (RAM_BASE + 0x8000);
     type Jit = Tier1JitEngine<Arm64VcpuPlatform>;
@@ -326,6 +331,61 @@ pub(super) mod tests {
             (0x9000 + 52 * 32, 0xa000 + 52 * 16)
         );
         assert_eq!(j.state().x[0], j.state().sp_el0);
+        Ok(())
+    }
+
+    #[test]
+    fn spsel_before_eret_between_el1_stacks() -> Result<(), VmmError> {
+        for (select, saved) in [(EL1T, 0x3c5), (EL1H, 0x3c4)] {
+            let (m, mut s) = setup(&[], &[ADD_SP, select, ADD_SP, ERET])?;
+            s.pc = K + 0x400;
+            s.pstate = Pstate::restore(saved).unwrap();
+            (s.sys.elr_el1, s.sys.spsr_el1) = (s.pc, saved);
+            let (mut j, mut v) = pair(&m, s, PauthPolicy::FullQarma5)?;
+            check(&mut j, &mut v, 8)?;
+            assert_eq!(check(&mut j, &mut v, 120)?, 0);
+            let s = j.state();
+            assert_eq!((s.sp_el0, s.sp_el1), (0x9200, 0xa200));
+            assert_eq!(s.pstate.spsel, saved & 1 != 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn svc_spsel_eret_preserves_el0_and_el1_stacks() -> Result<(), VmmError> {
+        let (m, s) = setup(&[SVC, 0x17ff_ffff], &[ADD_SP, EL1T, ADD_SP, ERET])?;
+        let (mut j, mut v) = pair(&m, s, PauthPolicy::FullQarma5)?;
+        check(&mut j, &mut v, 12)?;
+        assert_eq!(check(&mut j, &mut v, 180)?, 0);
+        let s = j.state();
+        assert_eq!((s.sp_el0, s.sp_el1), (0x9200, 0xa200));
+        assert_eq!((s.pstate.el, s.pstate.spsel), (0, false));
+        Ok(())
+    }
+
+    #[test]
+    fn spsel_survives_pan_and_ttbr0_transitions() -> Result<(), VmmError> {
+        let code = [
+            EL1T,
+            ADD_SP,
+            0xd518_2001,
+            ADD_SP,
+            PAN1,
+            ADD_SP,
+            EL1H,
+            ADD_SP,
+            0xd518_2002,
+            ADD_SP,
+            PAN0,
+            ADD_SP,
+            0x17ff_fff4,
+        ];
+        let (m, mut s) = setup(&[], &code)?;
+        (s.pc, s.pstate, s.x[1], s.x[2]) = (K + 0x400, Pstate::default(), T2, T1);
+        let (mut j, mut v) = pair(&m, s, PauthPolicy::FullQarma5)?;
+        assert!(check(&mut j, &mut v, 26)? > 0);
+        assert_eq!(check(&mut j, &mut v, 130)?, 0);
+        assert_eq!((j.state().sp_el0, j.state().sp_el1), (0x9240, 0xa240));
         Ok(())
     }
 

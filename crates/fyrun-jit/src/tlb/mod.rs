@@ -1,11 +1,11 @@
 pub(crate) mod asid_banks;
 pub(crate) mod banks;
-use crate::ExitEdge;
-use crate::abi::{CTX, ELIGIBILITY, FAST};
-use crate::emit::x64::{Alu::*, Cc, Encoder, Reg::*, Shift::*};
+mod ibtc;
+mod lookup;
 use crate::ram::{Ram, RamExt, Window};
-use fyrun_arm64::CpuState;
-use std::mem::offset_of;
+use fyrun_arm64::{CpuState, TlbiRange};
+
+pub(crate) const FAST_WAYS: usize = 2;
 
 pub const READ: u32 = 1;
 pub const WRITE: u32 = 2;
@@ -26,6 +26,19 @@ pub struct Entry {
     pub pa_delta: u64,
 }
 const _: () = assert!(size_of::<Entry>() == 32);
+
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Default)]
+pub struct TlbSet {
+    pub ways: [Entry; FAST_WAYS],
+}
+const _: () = assert!(size_of::<TlbSet>() == 64 && align_of::<TlbSet>() == 64);
+
+impl Entry {
+    fn tag(self) -> u64 {
+        self.rd_tag.min(self.wr_tag)
+    }
+}
 
 impl Default for Entry {
     fn default() -> Self {
@@ -99,13 +112,14 @@ pub(crate) fn asid(cpu: &CpuState) -> u16 {
 
 #[derive(Default)]
 pub(crate) struct FastTlb {
-    pub entries: Vec<Entry>,
+    sets: Vec<TlbSet>,
     pub eligibility: Vec<u8>,
     populated: Vec<u64>,
     nonglobal_or_lower: Vec<u64>,
-    has_populated: bool,
-    has_nonglobal_or_lower: bool,
-    has_block: [bool; 2],
+    // Exact counts fit in the previous summary flags and their padding.
+    occupied: u16,
+    ng_or_lower: u16,
+    pub(super) blocks: [u16; 2],
     // Only allocated when the slow-exit profiler inspects a memory access.
     profile: Vec<Slot>,
     context: Option<Context>,
@@ -130,14 +144,30 @@ pub(crate) fn scan_bits(mut bits: u64, base: usize, mut f: impl FnMut(usize, u64
 
 impl FastTlb {
     pub fn new(count: usize) -> Self {
+        assert!(count.is_power_of_two() && (FAST_WAYS..=1024).contains(&count));
         let words = count.div_ceil(64);
         Self {
-            entries: vec![Entry::default(); count],
+            sets: vec![TlbSet::default(); count / FAST_WAYS],
             eligibility: vec![0; count],
             populated: vec![0; words],
             nonglobal_or_lower: vec![0; words],
             ..Self::default()
         }
+    }
+
+    #[inline]
+    pub fn entries_ptr(&self) -> *const Entry {
+        self.sets.as_ptr().cast()
+    }
+
+    #[inline]
+    pub fn entry(&self, i: usize) -> &Entry {
+        &self.sets[i / FAST_WAYS].ways[i % FAST_WAYS]
+    }
+
+    #[inline]
+    fn entry_mut(&mut self, i: usize) -> &mut Entry {
+        &mut self.sets[i / FAST_WAYS].ways[i % FAST_WAYS]
     }
 
     // Match the aligned lookup. Reservations, busy stripes and CAS retries
@@ -147,45 +177,61 @@ impl FastTlb {
         layout: Layout,
         (bytes, va, load, exclusive): (u8, u64, bool, bool),
     ) -> bool {
-        let slot = layout.index(va);
-        let entry = &self.entries[slot];
-        let tag = if load { entry.rd_tag } else { entry.wr_tag };
         let lookup_tag = va & ((u64::MAX << layout.shift(va)) | u64::from(bytes - 1));
         let required = if exclusive { EXCLUSIVE } else { ATOMIC };
-        tag != lookup_tag || u32::from(self.eligibility[slot]) & required == 0
+        !layout.slots(va).any(|i| {
+            let entry = self.entry(i);
+            let tag = if load { entry.rd_tag } else { entry.wr_tag };
+            tag == lookup_tag && u32::from(self.eligibility[i]) & required != 0
+        })
     }
 
-    pub fn invalidate(&mut self, i: usize) {
-        self.entries[i] = Entry::default();
-        self.eligibility[i] = 0;
-        let (word, bit) = (i >> 6, 1u64 << (i & 63));
-        self.populated[word] &= !bit;
-        self.nonglobal_or_lower[word] &= !bit;
+    fn invalidate(&mut self, i: usize) {
+        self.set_slot_in_place(i, Entry::default(), 0);
     }
-    pub fn install_entry(&mut self, i: usize, entry: Entry, flags: u8) {
+
+    fn set_slot_in_place(&mut self, i: usize, entry: Entry, flags: u8) {
+        let (word, bit) = (i >> 6, 1u64 << (i & 63));
+        let old = self.eligibility[i];
+        if old & BLOCK as u8 != 0 {
+            self.blocks[(self.entry(i).tag() >> 55 & 1) as usize] -= 1;
+        }
+        *self.entry_mut(i) = entry;
+        self.eligibility[i] = flags;
+        let half = (entry.tag() >> 55 & 1) as usize;
+        self.blocks[half] += u16::from(flags & BLOCK as u8 != 0);
+        let ng = flags != 0 && (half == 0 || flags & GLOBAL as u8 == 0);
+        let update = |bits: &mut u64, count: &mut u16, present: bool| {
+            *count -= u16::from(*bits & bit != 0);
+            *count += u16::from(present);
+            *bits = (*bits & !bit) | (u64::from(present) * bit);
+        };
+        update(&mut self.populated[word], &mut self.occupied, flags != 0);
+        update(
+            &mut self.nonglobal_or_lower[word],
+            &mut self.ng_or_lower,
+            ng,
+        );
+    }
+
+    pub(super) fn install_set_entry(&mut self, set: usize, entry: Entry, flags: u8) {
         if flags == 0 {
-            self.invalidate(i);
             return;
         }
-        self.entries[i] = entry;
-        self.eligibility[i] = flags;
-        let (word, bit) = (i >> 6, 1u64 << (i & 63));
-        self.populated[word] |= bit;
-        self.has_populated = true;
-        let upper = entry.rd_tag.min(entry.wr_tag) & (1 << 55) != 0;
-        if flags & (BLOCK as u8) != 0 {
-            self.has_block[usize::from(upper)] = true;
+        let first = set * FAST_WAYS;
+        let old = *self.entry(first);
+        // Only refills promote. If Way 0 is empty, preserve an unrelated
+        // Way 1 but clear a promoted copy, including its bitmap bits.
+        if old.tag() != entry.tag()
+            && (self.eligibility[first] != 0 || self.entry(first + 1).tag() == entry.tag())
+        {
+            self.set_slot_in_place(first + 1, old, self.eligibility[first]);
         }
-        if !upper || flags & (GLOBAL as u8) == 0 {
-            self.nonglobal_or_lower[word] |= bit;
-            self.has_nonglobal_or_lower = true;
-        } else {
-            self.nonglobal_or_lower[word] &= !bit;
-        }
+        self.set_slot_in_place(first, entry, flags);
     }
+
     pub fn clear_fast(&mut self) {
-        if !self.has_populated {
-            self.has_block = [false; 2];
+        if self.occupied == 0 {
             return;
         }
         for w in 0..self.populated.len() {
@@ -195,13 +241,13 @@ impl FastTlb {
             }
             self.nonglobal_or_lower[w] = 0;
             scan_bits(bits, w << 6, |i, _| {
-                self.entries[i] = Entry::default();
+                *self.entry_mut(i) = Entry::default();
                 self.eligibility[i] = 0;
             });
         }
-        self.has_populated = false;
-        self.has_nonglobal_or_lower = false;
-        self.has_block = [false; 2];
+        self.occupied = 0;
+        self.ng_or_lower = 0;
+        self.blocks = [0; 2];
     }
     pub fn clear_all_and_reset_ctx(&mut self) {
         self.clear_fast();
@@ -214,10 +260,9 @@ impl FastTlb {
         }
     }
     fn prune(&mut self, ng_or_lower: bool, mut drop_slot: impl FnMut(&Entry, u8) -> bool) {
-        if ng_or_lower && !self.has_nonglobal_or_lower {
+        if ng_or_lower && self.ng_or_lower == 0 {
             return;
         }
-        let (mut any_pop, mut any_ng) = (false, false);
         for w in 0..self.populated.len() {
             let bits = if ng_or_lower {
                 self.nonglobal_or_lower[w]
@@ -225,25 +270,15 @@ impl FastTlb {
                 self.populated[w]
             };
             scan_bits(bits, w << 6, |i, _| {
-                if drop_slot(&self.entries[i], self.eligibility[i]) {
+                if drop_slot(self.entry(i), self.eligibility[i]) {
                     self.invalidate(i);
                 }
             });
-            any_pop |= self.populated[w] != 0;
-            any_ng |= self.nonglobal_or_lower[w] != 0;
-        }
-        self.has_populated = any_pop;
-        self.has_nonglobal_or_lower = any_ng;
-        if !any_pop {
-            self.has_block = [false; 2];
         }
     }
     /// Invalidates lower-half (`TTBR0`) and (on ASID change) non-global upper entries.
     pub fn invalidate_lower_and_nonglobal(&mut self, new_asid: u16, asid_changed: bool) {
-        self.prune(true, |e, _| {
-            asid_changed || e.rd_tag.min(e.wr_tag) & (1 << 55) == 0
-        });
-        self.has_block[0] = false;
+        self.prune(true, |e, _| asid_changed || e.tag() & (1 << 55) == 0);
         if let Some(ctx) = &mut self.context {
             ctx.asid = new_asid;
         }
@@ -254,27 +289,73 @@ impl FastTlb {
     }
     /// Targeted `TLBI VAE1` / `VAAE1`. Uses O(1) granule eviction unless that half holds a block.
     pub fn invalidate_va(&mut self, va: u64, only_global: bool) {
-        let (Some(ctx), true) = (self.context, self.has_populated) else {
+        let (Some(ctx), true) = (self.context, self.occupied != 0) else {
             return;
         };
         let upper = va & (1 << 55) != 0;
-        if self.has_block[usize::from(upper)] {
+        if self.blocks[usize::from(upper)] != 0 {
             self.prune(false, |e, f| {
-                let same_half = (e.rd_tag.min(e.wr_tag) & (1 << 55) != 0) == upper;
+                let same_half = (e.tag() & (1 << 55) != 0) == upper;
                 same_half && (!only_global || f & GLOBAL as u8 != 0)
             });
-            if !only_global {
-                self.has_block[usize::from(upper)] = false;
-            }
             return;
         }
         let shift = if upper { ctx.upper } else { ctx.lower };
-        let idx = (va >> shift) as usize & (self.entries.len() - 1);
-        let f = self.eligibility[idx];
-        if f != 0 && (!only_global || f & (GLOBAL as u8) != 0) {
-            self.invalidate(idx);
+        self.invalidate_matching_va(va, shift, only_global);
+    }
+
+    // A rejected refill must remove stale translations for the access, but
+    // must not evict unrelated pages that happen to share either set.
+    fn reject_span(&mut self, layout: Layout, va: u64, len: u64, reject: bool) -> bool {
+        let end = va.wrapping_add(len.saturating_sub(1));
+        let shift = layout.shift(va);
+        let crosses = (va ^ end) >> shift != 0;
+        if reject || crosses {
+            self.invalidate_matching_va(va, shift, false);
+            if crosses {
+                self.invalidate_matching_va(end, layout.shift(end), false);
+            }
+        }
+        reject || crosses
+    }
+
+    fn invalidate_matching_va(&mut self, va: u64, shift: u8, only_global: bool) {
+        let key = asid_banks::page_key(va, shift);
+        let set = key as usize & (self.sets.len() - 1);
+        for i in set_slots(set) {
+            let f = self.eligibility[i];
+            if f != 0
+                && (!only_global || f & GLOBAL as u8 != 0)
+                && asid_banks::page_key(self.entry(i).tag(), shift) == key
+            {
+                self.invalidate(i);
+            }
         }
     }
+    pub fn invalidate_va_range(&mut self, range: TlbiRange, only_global: bool) {
+        let (Some(ctx), true) = (self.context, self.occupied != 0) else {
+            return;
+        };
+        let half = usize::from(range.upper);
+        let shift = if range.upper { ctx.upper } else { ctx.lower };
+        if self.blocks[half] == 0 && range.tg_shift == shift && range.pages <= 16 {
+            for p in 0..range.pages {
+                self.invalidate_matching_va(range.start + (p << shift), shift, only_global);
+            }
+            return;
+        }
+        let size = 1u64 << shift;
+        self.prune(false, |e, flags| {
+            if only_global && flags & GLOBAL as u8 == 0 {
+                return false;
+            }
+            let page = e.tag() & 0x00ff_ffff_ffff_ffff;
+            // BLOCK does not distinguish L1 from L2. Keep ordinary pages precise.
+            (page & (1 << 55) != 0) == range.upper
+                && (flags & BLOCK as u8 != 0 || range.overlaps(page & !(size - 1), size))
+        });
+    }
+
     pub fn matches(&self, active: &Self, asid: u16, el: u8, pan: bool) -> bool {
         let Some(mut expected) = active.context else {
             return false;
@@ -286,20 +367,18 @@ impl FastTlb {
         self.context.map(|c| c.asid)
     }
     pub fn conflicts_pa(&self, layout: Layout, va: u64, pa: u64) -> bool {
-        let i = layout.index(va);
-        if self.eligibility[i] == 0 {
-            return false;
-        }
-        let slot = self.slot(layout, i);
-        slot.tag == (va & slot.mask) && slot.pa != (pa & slot.mask)
+        layout.slots(va).any(|i| {
+            let slot = self.slot(layout, i);
+            self.eligibility[i] != 0 && slot.tag == (va & slot.mask) && slot.pa != (pa & slot.mask)
+        })
     }
     // Code is tracked in 4 KiB slices; multiple tags (including TBI aliases) can name it.
     pub fn evict_physical_page(&mut self, page: u64, flags: u32) {
-        let (Some(ctx), true) = (self.context, self.has_populated) else {
+        let (Some(ctx), true) = (self.context, self.occupied != 0) else {
             return;
         };
         self.prune(false, |e, eligibility| {
-            let tag = e.rd_tag.min(e.wr_tag);
+            let tag = e.tag();
             let shift = if tag & (1 << 55) != 0 {
                 ctx.upper
             } else {
@@ -313,14 +392,18 @@ impl FastTlb {
     // Project the active tags into the profiler's physical record format.
     // The profiler reads only this access's index, synchronously in record_exit.
     pub fn prepare_profile(&mut self, layout: Layout, va: u64) {
-        let i = layout.index(va);
-        self.profile.resize(self.entries.len(), Slot::default());
-        self.profile[i] = self.slot(layout, i);
+        let set = layout.set_index(va);
+        let tag = va & (u64::MAX << layout.shift(va));
+        let i = set_slots(set)
+            .find(|&i| self.entry(i).tag() == tag)
+            .unwrap_or(set * FAST_WAYS);
+        self.profile.resize(self.sets.len(), Slot::default());
+        self.profile[set] = self.slot(layout, i);
     }
 
     fn slot(&self, layout: Layout, i: usize) -> Slot {
-        let e = self.entries[i];
-        let tag = e.rd_tag.min(e.wr_tag);
+        let e = self.entry(i);
+        let tag = e.tag();
         Slot {
             tag,
             mask: u64::MAX << layout.shift(tag),
@@ -353,7 +436,7 @@ impl FastTlb {
         el: u8,
         pan: bool,
     ) {
-        let layout = Layout::new(cpu, self.entries.len());
+        let layout = Layout::new(cpu, self.eligibility.len());
         let ctx = Context {
             asid: asid(cpu),
             el,
@@ -378,12 +461,12 @@ impl FastTlb {
             }
             Some(_) if self.ptr != ptr => {
                 // Same GPA window, new backing. Rebuild only populated translations.
-                if self.has_populated {
+                if self.occupied != 0 {
                     for w in 0..self.populated.len() {
                         scan_bits(self.populated[w], w << 6, |i, _| {
                             let slot = self.slot(layout, i);
                             if let Some(entry) = slot.bind(ctx.ram, ptr) {
-                                self.install_entry(i, entry, slot.flags as u8);
+                                self.set_slot_in_place(i, entry, slot.flags as u8);
                             } else {
                                 self.invalidate(i);
                             }
@@ -397,13 +480,21 @@ impl FastTlb {
         stats.fast_invalidations += 1;
     }
 
-    pub fn install(&mut self, i: usize, slot: Slot) -> bool {
-        let Some(entry) = self.context.and_then(|ctx| slot.bind(ctx.ram, self.ptr)) else {
-            return false;
-        };
-        self.install_entry(i, entry, slot.flags as u8);
-        true
+    pub fn install(&mut self, layout: Layout, slot: Slot) -> bool {
+        if slot.flags & (READ | WRITE) != 0
+            && let Some(entry) = self.context.and_then(|ctx| slot.bind(ctx.ram, self.ptr))
+        {
+            self.install_set_entry(layout.set_index(slot.tag), entry, slot.flags as u8);
+            return true;
+        }
+        self.invalidate_matching_va(slot.tag, layout.shift(slot.tag), false);
+        false
     }
+}
+
+fn set_slots(set: usize) -> std::ops::Range<usize> {
+    let base = set * FAST_WAYS;
+    base..base + FAST_WAYS
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -417,11 +508,12 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(cpu: &CpuState, len: usize) -> Self {
+        assert!(len.is_power_of_two() && len >= FAST_WAYS);
         let (tcr, sctlr) = (cpu.sys.tcr_el1, cpu.sys.sctlr_el1);
         let enabled = sctlr & 1 != 0;
         let pick = |cond| if cond { 14 } else { 12 };
         Self {
-            mask: len - 1,
+            mask: len / FAST_WAYS - 1,
             lower: pick(enabled && tcr >> 14 & 3 == 2),
             upper: pick(enabled && tcr >> 30 & 3 == 1),
             check_alignment: !enabled || sctlr & 2 != 0,
@@ -435,90 +527,20 @@ impl Layout {
             self.lower
         }
     }
-    pub fn index(self, va: u64) -> usize {
+    #[cfg(test)]
+    pub(crate) fn slot_base(self, va: u64) -> usize {
+        self.set_index(va) * FAST_WAYS
+    }
+    fn slots(self, va: u64) -> std::ops::Range<usize> {
+        set_slots(self.set_index(va))
+    }
+    pub fn set_index(self, va: u64) -> usize {
         (va >> self.shift(va)) as usize & self.mask
     }
 }
 
-impl Encoder {
-    // AX is the VA. Leave the matched tag in CX and the entry in R8.
-    pub(crate) fn lookup(
-        &mut self,
-        bytes: u8,
-        pair: bool,
-        permission: u32,
-        layout: Layout,
-        misses: &mut crate::exits::Sites,
-    ) {
-        let last = pair.then_some(bytes);
-        self.lookup_span(FAST, bytes, last, permission, layout, misses);
-    }
-
-    pub(crate) fn lookup_span(
-        &mut self,
-        table: i32,
-        bytes: u8,
-        last: Option<u8>,
-        permission: u32,
-        layout: Layout,
-        misses: &mut crate::exits::Sites,
-    ) {
-        let scale = size_of::<Entry>().trailing_zeros() as u8;
-        let mask = |shift: u8| (u64::MAX << shift) | u64::from(bytes - 1);
-        self.mov(R8, Ax, true);
-        let mixed = layout.lower != layout.upper;
-        if mixed {
-            // VA[55] selects both TG and mask, even for top-byte tags.
-            self.mov(Dx, Ax, true);
-            self.shift(Shl, Dx, 8, true);
-            self.imm(Cx, (layout.lower - scale).into());
-            self.imm(Dx, (layout.upper - scale).into());
-            self.cmov(Cc::Sign, Cx, Dx, false);
-            self.imm(R9, mask(layout.lower));
-            self.imm(Dx, mask(layout.upper));
-            self.cmov(Cc::Sign, R9, Dx, true);
-            self.shift_cl(Shr, R8, true);
-        } else {
-            self.shift(Shr, R8, layout.lower - scale, true);
-        }
-        self.immediate(And, R8, (layout.mask << scale) as i32);
-        let extra = permission & (ATOMIC | EXCLUSIVE | IC_CLEAN);
-        if extra != 0 {
-            self.mov(Dx, R8, true);
-            self.shift(Shr, Dx, scale, true);
-            self.alu_mem(Add, Dx, CTX, ELIGIBILITY, true);
-            self.mem(false, &[0xf6], 0, Dx, 0, false);
-            self.bytes.push(extra as u8);
-            misses.push(self.jump(Some(Cc::Equal)), ExitEdge::TlbEligibility);
-        }
-        self.alu_mem(Add, R8, CTX, table, true);
-        let tag = if permission & WRITE != 0 {
-            offset_of!(Entry, wr_tag)
-        } else {
-            offset_of!(Entry, rd_tag)
-        };
-        // Probe #1 checks VA against entry.{rd_tag|wr_tag} and leaves the matched tag in CX.
-        self.mov(Cx, Ax, true);
-        if mixed {
-            self.alu(And, Cx, R9, true);
-        } else {
-            self.immediate(And, Cx, mask(layout.lower) as i32);
-        }
-        self.alu_mem(Cmp, Cx, R8, tag as i32, true);
-        misses.push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
-        // Probe #2 checks the end of a pair or unaligned span against CX (including VA wrap).
-        if let Some(offset) = last {
-            self.lea(Dx, Ax, i32::from(offset));
-            if mixed {
-                self.alu(And, Dx, R9, true);
-            } else {
-                self.immediate(And, Dx, mask(layout.lower) as i32);
-            }
-            self.alu(Cmp, Dx, Cx, true);
-            misses.push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbSpanEnd);
-        }
-    }
-}
+#[cfg(test)]
+mod ways_tests;
 
 #[cfg(test)]
 mod tests {
@@ -528,10 +550,20 @@ mod tests {
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig};
     use fyrun_types::{Gpa, GuestMemory, VmmError};
 
-    /// Regression 2b: 2 MiB block mapping (`level == 2`, `has_block[0] == true`) invalidates
+    /// Regression 2b: 2 MiB block mapping (`level == 2`, `blocks[0] != 0`) invalidates
     /// ALL cached 4 KiB slots in that 2 MiB block on `TLBI VAE1`!
     #[test]
     fn tlbi_vae1_on_2mib_block_mapping_invalidates_all_slots_in_block() -> Result<(), VmmError> {
+        check_block_remap(0xd508_872c, 0x200)
+    }
+
+    #[test]
+    fn tlbi_range_inside_block_evicts_slots_outside_the_range() -> Result<(), VmmError> {
+        // RVALE1 X12 targets two different 4K subpages in the same 2 MiB block.
+        check_block_remap(0xd508_86ac, (1 << 46) | 0x280)
+    }
+
+    fn check_block_remap(tlbi: u32, operand: u64) -> Result<(), VmmError> {
         const STEP: u64 = 0x1000;
         let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 8 << 20))?;
         let (blk_a, blk_b, tbl) = (
@@ -553,17 +585,11 @@ mod tests {
         ] {
             put(p, v)?;
         }
-        // Code: LDR X5,[X10]; LDR X6,[X11]; TLBI VAE1, X12; LDR X7,[X10]; LDR X8,[X11]
-        let code: Vec<u8> = [
-            0xf940_0145u32,
-            0xf940_0166,
-            0xd508_872c,
-            0xf940_0147,
-            0xf940_0168,
-        ]
-        .iter()
-        .flat_map(|w| w.to_le_bytes())
-        .collect();
+        // Code: LDR X5,[X10]; LDR X6,[X11]; TLBI with X12; LDR X7,[X10]; LDR X8,[X11]
+        let code: Vec<u8> = [0xf940_0145u32, 0xf940_0166, tlbi, 0xf940_0147, 0xf940_0168]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
         m.memory().write_gpa(Gpa(tbl + 3 * STEP), &code)?;
         let mut s = CpuState {
             pc: 0,
@@ -572,8 +598,7 @@ mod tests {
         (s.sys.sctlr_el1, s.sys.mair_el1) = (1, 0xff);
         s.sys.tcr_el1 = (2 << 32) | (2 << 30) | (25 << 16) | 25;
         s.sys.ttbr0_el1 = (1 << 48) | tbl;
-        // X10 = blk+0, X11 = blk+0x1000, X12 = TLBI VAE1 operand for blk+0 (different 4K slot than X11!)
-        (s.x[10], s.x[11], s.x[12]) = (0x20_0000, 0x20_1000, (1 << 48) | (0x20_0000 >> 12));
+        (s.x[10], s.x[11], s.x[12]) = (0x20_0000, 0x20_1000, (1 << 48) | operand);
         let cfg = m.config().exec_config;
         let mut jit = Tier1JitEngine::new(cfg, m.vcpu_platform(0)?, 0)?;
         let mut vm = Interpreter::new(cfg, TranslationMode::SoftTlb, m.vcpu_platform(0)?, 0)?;
@@ -585,7 +610,7 @@ mod tests {
             (jit.state().x[5], jit.state().x[6]),
             (0xaaaa_1111, 0xaaaa_2222)
         );
-        // Remap L2[1] to 2 MiB block blk_b, then run TLBI VAE1 on blk+0 and reload BOTH blk+0 & blk+0x1000!
+        // Remap L2[1] to 2 MiB block blk_b, then invalidate and reload both subpages.
         put(tbl + STEP + 8, blk_b | 0xf01)?;
         assert_eq!(jit.run(3)?.retired, 3);
         assert_eq!(vm.run(3)?.retired, 3);

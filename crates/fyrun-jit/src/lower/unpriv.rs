@@ -8,6 +8,8 @@ mod tests {
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig};
     use fyrun_types::{Gpa, GuestMemory, VmmError};
 
+    mod uao;
+
     type Result<T = ()> = std::result::Result<T, VmmError>;
     type Jit = Tier1JitEngine<Arm64VcpuPlatform>;
     type Vm = Interpreter<Arm64VcpuPlatform>;
@@ -330,7 +332,7 @@ mod tests {
         let mut p = Pair::simple(&[ST, LD, 0xd518_2001, LD, 0x17ff_fffe])?;
         assert_eq!(p.run(2)?, (1, 1));
         let fast = &mut p.j.fast;
-        let el0_ptr = fast.el0_tlb().entries.as_ptr();
+        let el0_ptr = fast.el0_tlb().entries_ptr();
         assert_eq!(fast.el0_entries_ptr(), el0_ptr);
         // The active bank switched its backing before EL0 caught up.
         let cpu = p.j.vm.state().clone();
@@ -404,13 +406,206 @@ mod tests {
         (c.x[1], c.x[2]) = (K + U + 8192, 0x9100_1ca5);
         p.start(c)?;
         p.run(2)?;
-        let i = p.j.layout().index(U);
-        assert_eq!(p.j.fast.el0_tlb().entries[i].wr_tag, U);
+        let i = p.j.layout().slot_base(U);
+        assert_eq!(p.j.fast.el0_tlb().entry(i).wr_tag, U);
         p.run(1)?;
-        assert_eq!(p.j.fast.el0_tlb().entries[i].wr_tag, u64::MAX);
+        assert_eq!(p.j.fast.el0_tlb().entry(i).wr_tag, u64::MAX);
         assert_eq!(p.run(1)?, (1, 0));
         p.run(3)?;
         assert_eq!(p.j.state().x[5], 8);
+        Ok(())
+    }
+
+    // Reuse the independent JIT/interpreter memories and both translation
+    // regimes. X10, X11 and X12 name different pages in the same FastTLB set.
+    fn colliding_pages(lo: u8, hi: u8, upper: bool, words: &[u32]) -> Result<Pair> {
+        let mut p = Pair::new(lo, hi, 1, words)?;
+        let mut cpu = p.j.state().clone();
+        let (root, base, shift) = if upper {
+            (RAM_BASE, cpu.pc, hi)
+        } else {
+            (ROOT, 0, lo)
+        };
+        cpu.pan = false;
+        cpu.sys.cpacr_el1 = 3 << 20;
+        cpu.x[2] = 1;
+        cpu.x[5] = 11; // First CAS succeeds after LDADD.
+        for (i, pa) in [DATA, OTHER, OTHER + 0x4000].into_iter().enumerate() {
+            let offset = U + ((i as u64 * 512) << shift);
+            cpu.x[10 + i] = base + offset;
+            for m in &p.machines {
+                let leaf = if shift == 12 {
+                    let leaf = root + 0x8000 + i as u64 * 4096;
+                    put(m, root + 4096 + 8 * i as u64, leaf | 3)?;
+                    leaf + (U >> shift) * 8
+                } else {
+                    root + 0x8000 + (offset >> shift) * 8
+                };
+                put(m, leaf, pa | USER)?;
+                put(m, pa, 10 + i as u64)?;
+            }
+        }
+        p.start(cpu)?;
+        let l = p.j.layout();
+        assert_eq!(l.mask, 511);
+        assert_eq!(
+            l.set_index(p.j.state().x[10]),
+            l.set_index(p.j.state().x[11])
+        );
+        Ok(p)
+    }
+
+    #[test]
+    fn alternating_collisions_stay_native_in_both_banks() -> Result {
+        for (lo, hi, upper) in [
+            (12, 12, false),
+            (14, 14, false),
+            (12, 14, false),
+            (14, 12, false),
+            (12, 14, true),
+            (14, 12, true),
+        ] {
+            for el0 in [false, true] {
+                // Warm each bank independently. One loop iteration visits
+                // both ways for every operation, including the pair tail.
+                let mut words = if el0 {
+                    // LDTR X3,[X10] / X4,[X11], then STTR swaps them.
+                    vec![0xf840_0943, 0xf840_0964, 0xf800_0944, 0xf800_0963]
+                } else {
+                    let mut words = Vec::new();
+                    for op in [
+                        0xf940_0003, // LDR X3
+                        0xf900_0403, // STR X3, [Xn,#8]
+                        0xad40_0400, // LDP Q0,Q1
+                        0xad01_0400, // STP Q0,Q1, [Xn,#32]
+                        0xf822_0004, // LDADD X2,X4
+                        0xc8a5_7c02, // CAS X5,X2
+                    ] {
+                        words.extend([op | 10 << 5, op | 11 << 5]);
+                    }
+                    words.extend([0xd50b_752a, 0xd50b_752b]); // IC IVAU X10 / X11
+                    for r in [10, 11] {
+                        words.push(0xc85f_fc06 | r << 5); // LDAXR X6
+                        words.push(0xc807_fc06 | r << 5); // STLXR W7,X6
+                    }
+                    words
+                };
+                words.push(0x1400_0000 | (0u32.wrapping_sub(words.len() as u32) & 0x03ff_ffff));
+                let mut p = colliding_pages(lo, hi, upper, &words)?;
+                assert_eq!(p.run(2)?.0, 2);
+                let warm = p.j.stats();
+                assert_eq!(warm.fast_misses, 2);
+                assert_eq!(
+                    p.run(500 * words.len() as u64)?.0,
+                    0,
+                    "{lo}/{hi} upper={upper} el0={el0}"
+                );
+                assert_eq!(p.j.stats().fast_misses, warm.fast_misses);
+                assert_eq!(p.j.state().x[7], 0);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn store_upgrade_promotes_once_then_third_page_evicts_the_other_way() -> Result {
+        use crate::tlb::{READ, Slot};
+        let mut p = colliding_pages(
+            12,
+            12,
+            false,
+            &[
+                0xf940_0143,
+                0xf940_0164, // load A and B
+                0xf900_0142,
+                0xf940_0185, // upgrade A, load C
+                0xf940_0146,
+                0xf940_0167, // A hits, B misses
+            ],
+        )?;
+        let l = p.j.layout();
+        let [a, b, c] = std::array::from_fn(|i| p.j.state().x[10 + i]);
+        let tags = |p: &Pair| {
+            let bank = p.j.fast.active_tlb();
+            let first = l.slot_base(a);
+            [bank.entry(first).rd_tag, bank.entry(first + 1).rd_tag]
+        };
+        assert_eq!(p.run(1)?.0, 1);
+        // Model a read-only fast tag over writable guest RAM.
+        assert!(p.j.fast.active_tlb_mut().install(
+            l,
+            Slot {
+                tag: a,
+                mask: !4095,
+                pa: DATA,
+                flags: READ,
+                asid: 1,
+            }
+        ));
+        assert_eq!(p.run(1)?.0, 1);
+        assert_eq!(tags(&p), [b, a]);
+        assert_eq!(p.run(1)?.0, 1);
+        assert_eq!(tags(&p), [a, b]);
+        assert_eq!(p.j.fast.active_tlb().entry(l.slot_base(a)).wr_tag, a);
+        assert_eq!(p.run(1)?.0, 1);
+        assert_eq!(tags(&p), [c, a]);
+        assert_eq!(p.run(1)?.0, 0);
+        assert_eq!(tags(&p), [c, a]);
+        assert_eq!(p.run(1)?.0, 1);
+        assert_eq!(tags(&p), [b, c]);
+        assert_eq!(&p.j.state().x[3..8], &[10, 11, 12, 1, 11]);
+        Ok(())
+    }
+
+    #[test]
+    fn targeted_tlbi_removes_only_the_tagged_nonglobal_collision() -> Result {
+        for tlbi in [0xd508_872d, 0xd508_874d] {
+            // VAE1 / ASIDE1 X13
+            let mut p = colliding_pages(
+                12,
+                14,
+                false,
+                &[0xf940_0143, 0xf940_0164, tlbi, 0xf940_0165, 0xf940_0146],
+            )?;
+            let mut c = p.j.state().clone();
+            c.x[10] |= 0xab << 56;
+            c.x[13] = (1 << 48) | if tlbi == 0xd508_872d { U >> 12 } else { 0 };
+            p.start(c)?;
+            let pte = ROOT + 0x8000 + 8 * (U >> 12);
+            for m in &p.machines {
+                put(m, pte + 4096, OTHER | (USER & !(1 << 11)))?; // B is global.
+            }
+            assert_eq!(p.run(2)?.0, 2);
+            for m in &p.machines {
+                put(m, pte, (OTHER + 0x4000) | USER)?;
+            }
+            p.run(1)?;
+            assert_eq!(p.run(1)?.0, 0);
+            assert_eq!(p.run(1)?.0, 1);
+            assert_eq!(&p.j.state().x[3..7], &[10, 11, 11, 12]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_device_and_cross_page_loads_keep_colliding_ram_warm() -> Result {
+        for device in [false, true] {
+            // Load B, then rejected A, then B again.
+            let mut p = colliding_pages(12, 12, false, &[0xf940_0164, 0xf940_0143, 0xf940_0165])?;
+            let mut c = p.j.state().clone();
+            if device {
+                for m in &p.machines {
+                    put(m, ROOT + 0x8000 + 8 * (U >> 12), DATA | USER | 4)?;
+                }
+            } else {
+                c.x[10] += 4092;
+            }
+            p.start(c)?;
+            assert_eq!(p.run(1)?.0, 1);
+            assert_eq!(p.run(1)?.0, 1);
+            assert_eq!(p.run(1)?.0, 0);
+            assert_eq!((p.j.state().x[4], p.j.state().x[5]), (11, 11));
+        }
         Ok(())
     }
 

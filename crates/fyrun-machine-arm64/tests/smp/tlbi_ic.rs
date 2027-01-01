@@ -39,8 +39,11 @@ fn reader(m: &Arm64Machine, state: CpuState) -> Tier1JitEngine<Arm64VcpuPlatform
 
 #[test]
 fn remote_tlbi_remaps_then_revokes_without_discard() {
-    for tlbi in [0xd508_831f, 0xd508_8323] {
-        // VMALLE1IS, VAE1IS X3
+    for (tlbi, operand) in [
+        (0xd508_831f, 0),                // VMALLE1IS
+        (0xd508_8323, 0x21),             // VAE1IS X3
+        (0xd508_82a3, (1 << 46) | 0x20), // RVALE1IS X3, last page of a two-page range
+    ] {
         for user in [false, true] {
             let m = build_machine(TEST_RAM_MIB, 2);
             let put = |pa, value: u64| m.memory().write_gpa(Gpa(pa), &value.to_le_bytes()).unwrap();
@@ -68,7 +71,7 @@ fn remote_tlbi_remaps_then_revokes_without_discard() {
             };
             ap.x[1] = leaf;
             ap.x[2] = VECTOR_PA | 0x4c7;
-            ap.x[3] = 0x21;
+            ap.x[3] = operand;
             ap.x[4] = ap.x[2] | (1 << if user { 54 } else { 53 });
             write_words(
                 m.memory(),

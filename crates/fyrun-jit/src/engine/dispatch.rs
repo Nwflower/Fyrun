@@ -222,13 +222,24 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         }
         let initially_lockfree = ctx.mode.lockfree_smp_store;
         let ctx = key.context;
-        self.fast.sync_active_ibtc_ctx(ctx);
         let excl_active = Self::sample_up_excl_active(smp_mode, &self.up_active, &self.monitor);
         let target = guard.arena.rx_ptr().wrapping_add(entry.body) as u64;
-        let use_empty = smp_mode && !ctx.mode.lockfree_smp_store;
-        if !use_empty && key.limit == 64 && !self.fast.active_ibtc_matches(pc, target) {
-            let (global, is_block) = fetch_page_attrs(borrow.soft, borrow.cpu, pc, layout);
-            self.fast.install_ibtc(ctx, pc, target, global, is_block);
+        let guarded = smp_mode && !ctx.mode.lockfree_smp_store;
+        // head_exclusive only affects entry selection. Both guarded sources use
+        // StoreGuard::Smp and the same monitor ABI, without a FastNativeGuard.
+        if guarded {
+            self.fast.sync_guarded_ibtc(ctx);
+            if key.limit == 64 && !self.fast.guarded_ibtc_matches(pc, target) {
+                let (global, is_block) = fetch_page_attrs(borrow.soft, borrow.cpu, pc, layout);
+                self.fast
+                    .install_guarded_ibtc(ctx, pc, target, global, is_block);
+            }
+        } else {
+            self.fast.sync_active_ibtc_ctx(ctx);
+            if key.limit == 64 && !self.fast.active_ibtc_matches(pc, target) {
+                let (global, is_block) = fetch_page_attrs(borrow.soft, borrow.cpu, pc, layout);
+                self.fast.install_ibtc(ctx, pc, target, global, is_block);
+            }
         }
         #[cfg(test)]
         if let Some(hook) = &mut self.before_native {
@@ -268,7 +279,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         drop(guard);
         drop(fast_guard);
         let _ = &fw;
-        if use_empty
+        if guarded
             && has_tlbi
             && self.profiling
             && let Some(profile) = &mut self.profile

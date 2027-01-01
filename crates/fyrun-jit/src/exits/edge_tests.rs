@@ -3,7 +3,7 @@ use super::*;
 use crate::abi::{ARG, JitContext};
 use crate::compile::{BlockInput, CompileConfig, CompileScratch, compile_until};
 use crate::lower::lse::CasLoop;
-use crate::tlb::{ATOMIC, Entry, Layout};
+use crate::tlb::{ATOMIC, Entry, Layout, TlbSet};
 use fyrun_arm64::{CpuState, Instruction, PauthPolicy, decode};
 use fyrun_host::DualMappedCodeRegion;
 use fyrun_types::VmmError;
@@ -33,8 +33,8 @@ fn guarded_hot_bytes_match_expected_paths() -> Result<(), VmmError> {
         (
             LDADD,
             concat!(
-                "4d8b6a504c89e84989c049c1e8074981e0e07f00004c89c248c1ea05490392c8010000",
-                "f64200040f84000000004d0342204889c14881e107f0ffff493b48080f8500000000",
+                "4d8b6a504c89e84989c049c1e8064981e0c07f00004d0342204889c14881e107f0ffff",
+                "493b48080f85000000004c89c248c1ea05490392c8010000f64200040f8400000000",
                 "4989c14d0348184489cac1ea034881e2000e00004401ca4881e2c00f00004189d1",
                 "490392600100004d038a58010000b901000000874a004885c90f8500000000418b4908",
                 "490b49000f8524000000490340104d8b62584d89e1f04c0fc148004c89cec7420000000000",
@@ -44,7 +44,7 @@ fn guarded_hot_bytes_match_expected_paths() -> Result<(), VmmError> {
         (
             STR,
             concat!(
-                "4d8b6a504c89e84989c049c1e8074981e0e07f00004d0342204889c14881e107f0ffff",
+                "4d8b6a504c89e84989c049c1e8064981e0c07f00004d0342204889c14881e107f0ffff",
                 "493b48080f85000000004c8d48004d0348184489cac1ea034881e2000e00004401ca",
                 "4881e2c00f000049039258010000b901000000874a084885c90f850000000048837a00",
                 "000f8500000000490340104d8b62584c896000c7420800000000",
@@ -68,7 +68,7 @@ fn guarded_hot_bytes_match_expected_paths() -> Result<(), VmmError> {
 fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<(), VmmError> {
     use ExitEdge::*;
     use StoreGuard::{Smp, Up};
-    let mut layout = Layout::new(&CpuState::default(), 1);
+    let mut layout = Layout::new(&CpuState::default(), 2);
     layout.check_sp = true;
     for (word, guard, edge) in [
         (LDADD | (31 << 5), Smp, SpUnaligned),
@@ -121,8 +121,10 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
         gate[1] = u64::from(edge == StoreLineBusy);
         let resident = AtomicU32::new(u32::from(edge == ResidentBusy));
         let mut ctx = JitContext::empty();
-        ctx.fast = &entry;
-        ctx.eligibility = &eligibility;
+        let mut set = TlbSet::default();
+        set.ways[1] = entry;
+        let flags = [ATOMIC as u8, eligibility];
+        ctx.bind_entries(set.ways.as_ptr(), flags.as_ptr());
         ctx.sp = 8;
         ctx.excl_lines = gate.as_mut_ptr();
         ctx.residents = &resident;
@@ -136,7 +138,7 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
             ctx.lse_fn = fail;
         }
         // SAFETY: This standalone C-ABI leaf saves and restores the host pins.
-        // All live addresses use slot/stripe zero and point into the private
+        // All live addresses use set/stripe zero and point into the private
         // buffers above. The arena and context live through the call.
         unsafe {
             let native: unsafe extern "C" fn(*mut JitContext) = std::mem::transmute(ptr);
@@ -169,7 +171,7 @@ fn stack_layout() -> Layout {
     Layout {
         lower: 12,
         upper: 12,
-        mask: 1023,
+        mask: 511,
         check_sp: true,
         check_alignment: false,
     }

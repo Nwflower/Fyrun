@@ -427,7 +427,9 @@ impl Encoder {
             Ok(())
         };
         for &(site, target) in &self.cold_sites {
-            if !(hot_len..total).contains(&target) || site.0 >= hot_len {
+            // Deferred TLB probes also branch cold-to-cold on a miss
+            // and cold-to-hot on a hit. Hot-local edges are patched inline.
+            if target >= total || (site.0 < hot_len && target < hot_len) {
                 return Err(VmmError::InvalidConfig("invalid JIT cold edge".into()));
             }
             relocate(site, address(target))?;

@@ -12,6 +12,8 @@ use sys as system;
 pub use crate::atomic::{AtomicInsn, AtomicOp, ExclusiveInsn};
 pub use crate::neon::{VectorExtOp, VectorOp};
 
+mod tlbi_range;
+pub use tlbi_range::TlbiRange;
 mod types;
 pub use types::*;
 

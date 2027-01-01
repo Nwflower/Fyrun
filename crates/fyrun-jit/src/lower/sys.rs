@@ -29,7 +29,6 @@ pub(crate) struct SysMode {
     pub(crate) user: bool,
     pub(crate) uao: bool,
     pub(crate) core_regs: bool,
-    spsel: bool,
     pub(crate) uma: bool,
     pub(crate) check_irq: bool,
     pub(crate) check_isr: bool,
@@ -65,7 +64,6 @@ impl SysMode {
     pub(crate) fn for_state(mut self, cpu: &CpuState, p: fyrun_arm64::Pstate, irq: bool) -> Self {
         self.user = p.el == 0;
         self.uao = cpu.uao;
-        self.spsel = p.spsel;
         self.uma = cpu.sys.sctlr_el1 & (1 << 9) != 0;
         let counters = cpu.sys.cntkctl_el1 as u8 & 3;
         self.counters = if self.user { counters } else { 3 };
@@ -275,6 +273,48 @@ impl Encoder {
         self.barrier_poll(pc.wrapping_add(4))
     }
 
+    // Only the inactive bank is current in memory. Re-selecting the live
+    // bank must leave SP_REG untouched, even after SP arithmetic.
+    fn switch_sp(&mut self, value: bool) {
+        let (save, load) = if value {
+            (SP_EL0, SP_EL1)
+        } else {
+            (SP_EL1, SP_EL0)
+        };
+        self.store(CTX, save, SP_REG, 8);
+        self.load(SP_REG, CTX, load, 8, false);
+        self.mem(false, &[0xc7], 0, CTX, SPSEL, false);
+        self.bytes.extend(u32::from(value).to_le_bytes());
+    }
+
+    pub(crate) fn select_sp(&mut self, value: bool) -> Result<(), VmmError> {
+        self.stage_flags();
+        self.sp_aligned_16 = false;
+        self.memory_imm32(Alu::Cmp, CTX, SPSEL, i8::from(value));
+        let done = self.jump(Some(Cc::Equal));
+        self.switch_sp(value);
+        self.patch(done, self.label())
+    }
+
+    fn select_sp_register(&mut self, rt: u8) -> Result<(), VmmError> {
+        if rt == 31 {
+            return self.select_sp(false);
+        }
+        self.stage_flags();
+        self.sp_aligned_16 = false;
+        self.get(Ax, rt, false);
+        self.alu_immediate(Alu::And, Ax, 1, false);
+        self.alu_mem(Alu::Cmp, Ax, CTX, SPSEL, false);
+        let same = self.jump(Some(Cc::Equal));
+        let to_el0 = self.jump(Some(Cc::Below)); // new < old iff 1 -> 0
+        self.switch_sp(true);
+        let done = self.jump(None);
+        self.patch(to_el0, self.label())?;
+        self.switch_sp(false);
+        self.patch(same, self.label())?;
+        self.patch(done, self.label())
+    }
+
     pub(crate) fn system(
         &mut self,
         mode: SysMode,
@@ -309,7 +349,21 @@ impl Encoder {
             0xc200 if el1_core => SPSR_EL1,
             0xc201 if el1_core => ELR_EL1,
             // Only EL1h can access the inactive bank. EL1t must trap.
-            0xc208 if el1_core && mode.spsel => SP_EL0,
+            0xc208 if el1_core => {
+                self.stage_flags();
+                self.memory_imm32(Alu::Cmp, CTX, SPSEL, 0);
+                self.slow_exit(Some(Cc::Equal), pc, word);
+                SP_EL0
+            }
+            0xc210 if el1_core => {
+                if !read {
+                    self.select_sp_register(rt)?;
+                } else if rt != 31 {
+                    let reg = self.allocate(rt, true);
+                    self.load(reg, CTX, SPSEL, 4, false);
+                }
+                return Ok(true);
+            }
             0xc290 if el1_core => ESR_EL1,
             0xc300 if el1_core => FAR_EL1,
             0xc600 if read && el1_core => VBAR_EL1,
@@ -415,6 +469,8 @@ impl Encoder {
 
 #[cfg(test)]
 mod tests {
+    mod spsel;
+
     use crate::Tier1JitEngine;
     use fyrun_arm64::Invalidate;
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
