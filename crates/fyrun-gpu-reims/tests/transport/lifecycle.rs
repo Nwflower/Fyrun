@@ -416,3 +416,47 @@ fn b10_teardown_order_and_late_callbacks() {
         Err(VmmError::VmState(_))
     ));
 }
+
+#[test]
+fn refused_pool_map_cannot_release_an_external_pin() {
+    use fyrun_memory::{MappingObserver, MappingTransaction, RegionId, RegionLease};
+    use std::sync::Mutex;
+
+    struct Reject(Mutex<Option<RegionLease>>);
+    impl MappingObserver for Reject {
+        fn begin(&self) -> Result<Box<dyn MappingTransaction + '_>, VmmError> {
+            Ok(Box::new(self))
+        }
+    }
+    impl MappingTransaction for &Reject {
+        fn apply(
+            &mut self,
+            _: &[RegionId],
+            mut added: Vec<(AddressRangeKind, RegionLease)>,
+        ) -> Result<(), VmmError> {
+            if let Some((_, lease)) = added.pop() {
+                *self.0.lock().unwrap() = Some(lease);
+                return Err(VmmError::MemoryMap("external map failed after pin".into()));
+            }
+            Ok(())
+        }
+        fn commit(self: Box<Self>) {}
+    }
+
+    let r = Rig::new();
+    let observer = Arc::new(Reject(Mutex::default()));
+    r.mem.set_mapping_observer(observer.clone()).unwrap();
+    r.request(POOL);
+    assert!(r.gpu.flush_pool().is_err());
+    assert!(r.mem.acquire_lease(POOL, 1).is_err());
+    assert!(observer.0.lock().unwrap().is_some());
+    r.mock.host().pool_remove(POOL, LEN as u64);
+    r.gpu
+        .set_pool_flush_timeout(Duration::from_millis(50))
+        .unwrap();
+    assert!(r.gpu.flush_pool().is_err());
+    assert!(!r.mock.events().contains(&MockEvent::Removed(POOL)));
+    drop(observer.0.lock().unwrap().take());
+    r.gpu.close().unwrap();
+    assert!(r.mock.events().contains(&MockEvent::Removed(POOL)));
+}

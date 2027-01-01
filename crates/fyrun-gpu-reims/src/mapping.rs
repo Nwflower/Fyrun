@@ -77,7 +77,15 @@ impl Mapping {
             span,
             _owner: backend.clone(),
         });
-        let weak = Arc::downgrade(&backing);
+        // An observer may still own a pin after a failed external map. Track
+        // the backing before publication so pool_removed cannot free it early.
+        let mapping = slot.insert(Self {
+            gpa,
+            token: None,
+            id: None,
+            backing: Arc::downgrade(&backing),
+            owner: backend.clone(),
+        });
         let id = if let Target::Bar(Some(batch)) = &mut target {
             batch.map(gpa, backing, track_dirty)?
         } else if pool {
@@ -105,13 +113,7 @@ impl Mapping {
                 track_dirty,
             )?
         };
-        let mapping = slot.insert(Self {
-            gpa,
-            token: None,
-            id: Some(id),
-            backing: weak,
-            owner: backend.clone(),
-        });
+        mapping.id = Some(id);
         let desc = HostMapping {
             host_ptr: span.ptr.as_ptr().addr(),
             byte_len: span.len,
