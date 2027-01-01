@@ -68,6 +68,7 @@ fn manager(m: &Arm64Machine, cpu: Arc<CpuStateCodec>) -> Result<VmStateManager> 
         vcpu_count: cfg.vcpu_count,
         ram_bytes: cfg.platform.ram_size,
         arm64_pauth_policy: Some(cfg.exec_config.pauth_policy),
+        disk_bindings: None,
     })?;
     vm.register(cpu)?;
     vm.register(m.gic().clone())?;

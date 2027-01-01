@@ -25,6 +25,7 @@ fn participants() -> (VmStateManager, [Arc<Participant>; 4]) {
         vcpu_count: 2,
         ram_bytes: MemoryLayout::GIB,
         arm64_pauth_policy: None,
+        disk_bindings: None,
     };
     let mut mgr = VmStateManager::new(header).expect("manager");
     let events = Arc::new(Mutex::new(Vec::new()));

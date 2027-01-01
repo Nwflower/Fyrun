@@ -44,6 +44,21 @@ impl BlockCaps {
     }
 }
 
+/// Persistent identity and metadata for one file layer of a disk image.
+///
+/// Threat model: snapshot disk binding protects against accidental misuse
+/// (reusing a stale snapshot after writes, swapping a disk file, or modifying a
+/// backing layer) and software bugs. It is NOT designed to defend against
+/// deliberate timestamp spoofing by a host attacker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskLayerBinding {
+    pub format: DiskFormat,
+    pub file_identity: (u64, u64),
+    pub physical_bytes: u64,
+    pub modified_secs: i64,
+    pub modified_nanos: u32,
+}
+
 /// Synchronous block backend for unit tests and lightweight direct paths.
 pub trait BlockBackend: Send + Sync {
     fn caps(&self) -> BlockCaps;
@@ -51,6 +66,22 @@ pub trait BlockBackend: Send + Sync {
     fn write_at(&self, offset: u64, buf: &[u8]) -> Result<(), VmmError>;
     fn flush(&self) -> Result<(), VmmError>;
     fn discard(&self, offset: u64, len: u64) -> Result<(), VmmError>;
+
+    /// Returns ordered file-layer bindings (top layer first, then full backing
+    /// chain) for writable-disk snapshot binding. Returning `Ok(None)` marks a
+    /// backend that cannot reliably bind snapshots (such as a physical drive or
+    /// custom backend); snapshot save and restore reject writable disks that
+    /// return `Ok(None)`.
+    fn snapshot_binding(&self) -> Result<Option<Vec<DiskLayerBinding>>, VmmError> {
+        Ok(None)
+    }
+
+    /// Advances the on-disk modification timestamp once before a VM or
+    /// maintenance tool begins mutating this writable image. Skipped on
+    /// read-only backends and physical drives.
+    fn bump_modified_before_run(&self) -> Result<(), VmmError> {
+        Ok(())
+    }
 }
 
 /// Caller-assigned identifier correlating an async block submission with its completion.

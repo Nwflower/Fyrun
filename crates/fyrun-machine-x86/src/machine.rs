@@ -36,6 +36,7 @@ pub struct Machine {
     pub(crate) rejected_load: bool,
     pub(crate) wireless: Option<crate::wireless::Work>,
     pub(crate) bt_identity: Arc<std::sync::OnceLock<[u8; 6]>>,
+    pub(crate) writable_disks: Vec<(String, Arc<dyn BlockBackend>)>,
     closed: bool,
 }
 impl Machine {
@@ -143,6 +144,7 @@ impl Machine {
             rejected_load: false,
             wireless: None,
             bt_identity: Default::default(),
+            writable_disks: Vec::new(),
             closed: false,
         })
     }
@@ -311,6 +313,16 @@ impl Machine {
         if let Some(error) = self.gpu.as_ref().and_then(|gpu| gpu.fault()) {
             self.control.fail(error.clone());
             return Err(error);
+        }
+        // Advance writable disk mtime before vCPUs start running (both cold
+        // boot and after a successful restore) so any subsequent write diverges
+        // from an earlier snapshot even within the same filesystem clock tick.
+        for (slot, backend) in &self.writable_disks {
+            if !backend.caps().read_only {
+                backend
+                    .bump_modified_before_run()
+                    .map_err(|e| device(format!("prepare writable disk {slot} before run: {e}")))?;
+            }
         }
         self.control.begin()?;
         if self.notify_on_resume {

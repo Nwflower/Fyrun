@@ -93,6 +93,7 @@ impl Qcow2Backend {
     ) -> Result<T, VmmError> {
         let file = &self.image.file;
         let result = (|| {
+            crate::raw::ensure_mtime_bumped(file)?;
             self.cache
                 .lock()
                 .map_err(|_| invalid("cache poisoned"))?

@@ -7,11 +7,11 @@ use fyrun_devices::{
 use fyrun_machine_x86::Machine;
 use fyrun_types::{
     AudioBackend, AudioDirection, AudioFormat, BlockBackend, BlockCaps, BusAccessResult,
-    DiskFormat, Gpa, VmmError,
+    DiskFormat, DiskLayerBinding, Gpa, VmmError,
 };
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 type Result<T> = std::result::Result<T, VmmError>;
@@ -91,10 +91,16 @@ impl AudioBackend for Audio {
     }
 }
 const SIZE: usize = 8 << 20;
-pub struct RamDisk(Mutex<Vec<u8>>);
+pub struct RamDisk {
+    data: Mutex<Vec<u8>>,
+    write_gen: AtomicU64,
+}
 impl Default for RamDisk {
     fn default() -> Self {
-        Self(Mutex::new(vec![0; SIZE]))
+        Self {
+            data: Mutex::new(vec![0; SIZE]),
+            write_gen: AtomicU64::new(0),
+        }
     }
 }
 impl BlockBackend for RamDisk {
@@ -109,11 +115,12 @@ impl BlockBackend for RamDisk {
         }
     }
     fn read_at(&self, off: u64, dst: &mut [u8]) -> Result<()> {
-        dst.copy_from_slice(&self.0.lock().unwrap()[off as usize..][..dst.len()]);
+        dst.copy_from_slice(&self.data.lock().unwrap()[off as usize..][..dst.len()]);
         Ok(())
     }
     fn write_at(&self, off: u64, src: &[u8]) -> Result<()> {
-        self.0.lock().unwrap()[off as usize..][..src.len()].copy_from_slice(src);
+        self.write_gen.fetch_add(1, Ordering::Release);
+        self.data.lock().unwrap()[off as usize..][..src.len()].copy_from_slice(src);
         Ok(())
     }
     fn flush(&self) -> Result<()> {
@@ -121,5 +128,14 @@ impl BlockBackend for RamDisk {
     }
     fn discard(&self, _: u64, _: u64) -> Result<()> {
         Err(VmmError::Unsupported("test disk trim"))
+    }
+    fn snapshot_binding(&self) -> Result<Option<Vec<DiskLayerBinding>>> {
+        Ok(Some(vec![DiskLayerBinding {
+            format: DiskFormat::RawSparse,
+            file_identity: (u64::MAX, 0),
+            physical_bytes: SIZE as u64,
+            modified_secs: self.write_gen.load(Ordering::Acquire) as i64,
+            modified_nanos: 0,
+        }]))
     }
 }

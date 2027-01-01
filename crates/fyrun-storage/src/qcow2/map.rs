@@ -14,6 +14,10 @@ pub struct ImageExtent {
 
 pub(crate) trait Mapped: BlockBackend {
     fn extent(&self, start: u64, end: u64, depth: u32) -> Result<ImageExtent, VmmError>;
+    fn collect_layers(
+        &self,
+        out: &mut Vec<fyrun_types::DiskLayerBinding>,
+    ) -> Result<bool, VmmError>;
 }
 
 impl Mapped for RawImageBackend {
@@ -27,6 +31,18 @@ impl Mapped for RawImageBackend {
             data,
             present: true,
         })
+    }
+    fn collect_layers(
+        &self,
+        out: &mut Vec<fyrun_types::DiskLayerBinding>,
+    ) -> Result<bool, VmmError> {
+        match self.snapshot_binding()? {
+            Some(layers) => {
+                out.extend(layers);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 }
 
@@ -60,6 +76,20 @@ impl Mapped for Qcow2Backend {
             data: kind == Kind::Data,
             present: kind != Kind::Hole,
         })
+    }
+    fn collect_layers(
+        &self,
+        out: &mut Vec<fyrun_types::DiskLayerBinding>,
+    ) -> Result<bool, VmmError> {
+        let _state = self.state.read().map_err(|_| invalid("state poisoned"))?;
+        out.push(crate::raw::layer_binding(
+            &self.image.file,
+            self.caps.format,
+        )?);
+        if let Some(base) = &self.backing {
+            return base.collect_layers(out);
+        }
+        Ok(true)
     }
 }
 

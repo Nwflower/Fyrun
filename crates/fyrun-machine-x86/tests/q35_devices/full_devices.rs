@@ -296,9 +296,16 @@ fn raw_rw_second_nvme_same_irq_and_disabled_restore() {
     m.attach_nvme(NvmeOpenCore, backend, 19).unwrap();
     let addr = base(NvmeOpenCore);
     write(&m, cfg(NvmeOpenCore) + 16, addr as u32);
-    let saved = save(&mut m).0;
+    let stale = save(&mut m).0;
     write(&m, cfg(NvmeOpenCore) + 4, 6);
     nvme_rw(&m, addr);
+    // Restoring a snapshot saved before disk writes must be rejected.
+    let err = m.restore(&mut Cursor::new(stale)).unwrap_err();
+    assert!(err.to_string().contains("generation mismatch"), "{err}");
+    // Restoring a snapshot taken after the writes with disabled BAR0 succeeds.
+    write(&m, cfg(NvmeOpenCore) + 4, 0);
+    let saved = save(&mut m).0;
+    write(&m, cfg(NvmeOpenCore) + 4, 6);
     write(&m, NVME + 4, 0);
     m.restore(&mut Cursor::new(saved)).unwrap();
     assert_eq!(m.bus().mmio_read(Gpa(addr), &mut [0; 4]), Unmapped);

@@ -150,6 +150,7 @@ fn vmstate_roundtrip_dual_devices_refusal_rollback_and_arm64_pauth_mismatch() {
         vcpu_count: 4,
         ram_bytes: 4 * MemoryLayout::GIB,
         arm64_pauth_policy: None,
+        disk_bindings: None,
     };
 
     let snd0 = Arc::new(MockCodec::new(
@@ -236,6 +237,7 @@ fn vmstate_roundtrip_dual_devices_refusal_rollback_and_arm64_pauth_mismatch() {
         vcpu_count: 8,
         ram_bytes: 8 * MemoryLayout::GIB,
         arm64_pauth_policy: Some(PauthPolicy::NullCompat),
+        disk_bindings: None,
     };
     let arm_qarma5 = VmStateHeader {
         arm64_pauth_policy: Some(PauthPolicy::FullQarma5),

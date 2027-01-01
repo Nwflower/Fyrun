@@ -295,6 +295,7 @@ impl Qcow2Backend {
             return Err(invalid("invalid backing format"));
         }
         validate_graph(&file, len, &h, false)?;
+        crate::raw::ensure_mtime_bumped(&file)?;
         let mut head = zeros(h.cluster as usize)?;
         read_exact_at(&file, 0, &mut head)?;
         rewrite_backing(&mut head, bytes, backing_format)?;

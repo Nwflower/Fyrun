@@ -415,6 +415,20 @@ impl BlockBackend for Qcow2Backend {
         }
         result
     }
+    fn snapshot_binding(&self) -> Result<Option<Vec<fyrun_types::DiskLayerBinding>>, VmmError> {
+        let mut layers = Vec::new();
+        if self.collect_layers(&mut layers)? {
+            Ok(Some(layers))
+        } else {
+            Ok(None)
+        }
+    }
+    fn bump_modified_before_run(&self) -> Result<(), VmmError> {
+        if self.caps.read_only {
+            return Ok(());
+        }
+        crate::raw::ensure_mtime_bumped(&self.image.file)
+    }
 }
 
 impl Drop for Qcow2Backend {

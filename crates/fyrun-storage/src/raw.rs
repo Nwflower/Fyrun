@@ -1,6 +1,8 @@
+mod binding;
 mod device;
 mod lock;
 mod ranges;
+pub(crate) use binding::{ensure_mtime_bumped, layer_binding};
 pub(crate) use device::device_path;
 pub use lock::ImageLock;
 pub(crate) use lock::is_image_in_use;
@@ -325,6 +327,20 @@ impl BlockBackend for RawImageBackend {
             }
             Ok(())
         })
+    }
+
+    fn snapshot_binding(&self) -> Result<Option<Vec<fyrun_types::DiskLayerBinding>>, VmmError> {
+        if self.image.device {
+            return Ok(None);
+        }
+        layer_binding(&self.image.file, self.caps.format).map(|l| Some(vec![l]))
+    }
+
+    fn bump_modified_before_run(&self) -> Result<(), VmmError> {
+        if self.caps.read_only || self.image.device {
+            return Ok(());
+        }
+        ensure_mtime_bumped(&self.image.file)
     }
 }
 

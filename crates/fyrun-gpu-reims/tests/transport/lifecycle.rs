@@ -300,6 +300,7 @@ fn b9_manager_sparse_roundtrip_refusal_and_truncation() {
         vcpu_count: 1,
         ram_bytes: 4096,
         arm64_pauth_policy: None,
+        disk_bindings: None,
     })
     .unwrap();
     mgr.register(r.gpu.clone()).unwrap();

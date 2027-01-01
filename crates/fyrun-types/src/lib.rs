@@ -47,8 +47,11 @@ pub use plugin::{
 pub use storage::{
     AsyncBlockBackend, AudioBackend, AudioDirection, AudioFormat, BlockBackend, BlockCaps,
     BlockCompletion, BlockOp, BlockRequest, BlockRequestId, BlockSegment, DiskFormat,
+    DiskLayerBinding,
 };
-pub use vmstate::{VMSTATE_MAGIC, VMSTATE_SCHEMA_V1, VmStateCodec, VmStateHeader, VmStateSection};
+pub use vmstate::{
+    DiskBinding, VMSTATE_MAGIC, VMSTATE_SCHEMA_V1, VmStateCodec, VmStateHeader, VmStateSection,
+};
 
 /// Semantic version of the cross-crate contract surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

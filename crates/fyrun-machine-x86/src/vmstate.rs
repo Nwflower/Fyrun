@@ -2,7 +2,7 @@ use crate::{Interrupts, Machine, Result, Topology, cpu_state, lock, pci::Pci, vc
 use fyrun_core::vmstate::VmStateManager;
 use fyrun_memory::GuestMemoryManager;
 use fyrun_types::{
-    AddressRangeKind, ContractVersion, Gpa, GuestArch, GuestMemory, VMSTATE_MAGIC,
+    AddressRangeKind, ContractVersion, DiskBinding, Gpa, GuestArch, GuestMemory, VMSTATE_MAGIC,
     VMSTATE_SCHEMA_V1, VmStateCodec, VmStateHeader, VmStateSection, VmmError,
 };
 use std::io::{Read, Seek, Write};
@@ -146,7 +146,36 @@ impl VmStateCodec for Platform {
 }
 
 impl Machine {
-    fn empty_manager(&self) -> Result<VmStateManager> {
+    fn capture_disk_bindings(&self, flush: bool) -> Result<Vec<DiskBinding>> {
+        let mut out = Vec::with_capacity(self.writable_disks.len());
+        for (slot, backend) in &self.writable_disks {
+            let caps = backend.caps();
+            if caps.read_only {
+                continue;
+            }
+            if flush && caps.supports_flush {
+                backend.flush()?;
+            }
+            let layers = backend.snapshot_binding()?.ok_or_else(|| {
+                state(format!(
+                    "writable disk {slot} does not support reliable snapshot binding (physical drives and custom backends without layer identity are rejected)"
+                ))
+            })?;
+            if layers.is_empty() {
+                return Err(state(format!(
+                    "writable disk {slot} returned empty snapshot binding layers"
+                )));
+            }
+            out.push(DiskBinding {
+                slot: slot.clone(),
+                capacity_bytes: caps.capacity_bytes,
+                sector_size: caps.sector_size,
+                layers,
+            });
+        }
+        Ok(out)
+    }
+    fn empty_manager(&self, disk_bindings: Option<Vec<DiskBinding>>) -> Result<VmStateManager> {
         VmStateManager::new(VmStateHeader {
             magic: VMSTATE_MAGIC,
             schema_version: VMSTATE_SCHEMA_V1,
@@ -155,6 +184,7 @@ impl Machine {
             vcpu_count: self.topology.blueprint.vcpu_count,
             ram_bytes: self.topology.ram,
             arm64_pauth_policy: None,
+            disk_bindings,
         })
     }
     fn system(&self, irq: Arc<Interrupts>, staging: bool) -> Arc<Platform> {
@@ -167,9 +197,9 @@ impl Machine {
             topology: self.topology.clone(),
         })
     }
-    fn manager(&self) -> Result<VmStateManager> {
+    fn manager(&self, disk_bindings: Option<Vec<DiskBinding>>) -> Result<VmStateManager> {
         self.idle()?;
-        let mut m = self.empty_manager()?;
+        let mut m = self.empty_manager(disk_bindings)?;
         m.register(self.system(self.irq.clone(), false))?;
         m.register(self.intx.clone())?;
         self.platform.register(&mut m)?;
@@ -189,7 +219,18 @@ impl Machine {
             .as_ref()
             .map(|work| work.pause())
             .transpose()?;
-        self.manager()?.save(w)
+        // Check device readiness and quiesce before flushing/capturing disks so
+        // an in-progress NVMe shutdown rejects immediately instead of blocking.
+        self.manager(None)?.save_with_prepare(w, |base| {
+            let bindings = self.capture_disk_bindings(true)?;
+            Ok((
+                VmStateHeader {
+                    disk_bindings: Some(bindings),
+                    ..base.clone()
+                },
+                (),
+            ))
+        })
     }
     pub fn restore<R: Read + Seek>(&mut self, r: &mut R) -> Result<Vec<VmStateSection>> {
         self.pause()?;
@@ -200,7 +241,11 @@ impl Machine {
             .map(|work| work.pause())
             .transpose()?;
         self.rejected_load = true;
-        let mut tx = crate::transaction::Transaction::new(self.empty_manager()?, &self.topology);
+        let bindings = self.capture_disk_bindings(false)?;
+        let mut tx = crate::transaction::Transaction::new(
+            self.empty_manager(Some(bindings))?,
+            &self.topology,
+        );
         // External codecs run before built-ins, independent of stream ordering.
         if let Some(plugin) = &self.endpoints.plugin {
             tx.add(plugin.codec(false)?, plugin.codec(true)?)?;

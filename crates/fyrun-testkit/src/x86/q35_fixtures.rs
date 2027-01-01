@@ -64,6 +64,7 @@ impl VirtualClock for OracleClock {
 struct MemDisk {
     size: u64,
     data: Mutex<Vec<u8>>,
+    write_gen: std::sync::atomic::AtomicU64,
 }
 
 impl MemDisk {
@@ -71,6 +72,7 @@ impl MemDisk {
         Self {
             size: size as u64,
             data: Mutex::new(vec![0; size]),
+            write_gen: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -118,6 +120,8 @@ impl BlockBackend for MemDisk {
             .get_mut(start..end)
             .ok_or_else(|| VmmError::Storage("q35 mem disk write out of range".into()))?;
         dst.copy_from_slice(buf);
+        self.write_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -127,6 +131,16 @@ impl BlockBackend for MemDisk {
 
     fn discard(&self, _: u64, _: u64) -> Result<(), VmmError> {
         Err(VmmError::Unsupported("q35 mem disk discard"))
+    }
+
+    fn snapshot_binding(&self) -> Result<Option<Vec<fyrun_types::DiskLayerBinding>>, VmmError> {
+        Ok(Some(vec![fyrun_types::DiskLayerBinding {
+            format: DiskFormat::RawSparse,
+            file_identity: (u64::MAX, 0),
+            physical_bytes: self.size,
+            modified_secs: self.write_gen.load(std::sync::atomic::Ordering::Acquire) as i64,
+            modified_nanos: 0,
+        }]))
     }
 }
 

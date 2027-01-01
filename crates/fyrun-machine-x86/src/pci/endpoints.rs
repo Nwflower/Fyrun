@@ -269,8 +269,14 @@ impl Machine {
         gsi: u32,
     ) -> Result<()> {
         let model = Model::Nvme(block.caps());
+        let writable = (!block.caps().read_only).then(|| block.clone());
         let ctrl = NvmeController::new(self.dma_memory(), block, irq, gsi)?.for_slot(slot)?;
         let ctrl = self.install_endpoint(slot, gsi, ctrl, model)?;
+        if let Some(disk) = writable {
+            self.writable_disks
+                .push((format!("nvme-slot{}", slot as u8), disk));
+            self.writable_disks.sort_by(|a, b| a.0.cmp(&b.0));
+        }
         self.endpoints.nvme.push(ctrl);
         Ok(())
     }
@@ -363,7 +369,14 @@ impl Machine {
         self.pci.ensure_free(slot)?;
         let (gsi, irq) = self.pci_irq(slot, 0)?;
         let model = Model::Block(backend.caps(), id);
+        let writable = (!backend.caps().read_only).then(|| backend.clone());
         let ctrl = VirtioPci::block_at(slot, self.dma_memory(), irq, gsi, backend, id)?;
-        self.install_virtio(gsi, ctrl, model)
+        let ctrl = self.install_virtio(gsi, ctrl, model)?;
+        if let Some(disk) = writable {
+            self.writable_disks
+                .push((format!("virtio-blk-slot{}", slot as u8), disk));
+            self.writable_disks.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        Ok(ctrl)
     }
 }

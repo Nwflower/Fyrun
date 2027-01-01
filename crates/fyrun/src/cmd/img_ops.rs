@@ -194,11 +194,13 @@ fn resize(path: &Path, size: &str) -> Result<(), AppError> {
     match detect(path).map_err(err)? {
         DiskFormat::Qcow2V3 => {
             let mut disk = Qcow2Backend::open_for_maintenance(path, true).map_err(err)?;
+            disk.bump_modified_before_run().map_err(err)?;
             disk.resize(target(disk.caps().capacity_bytes)?)
                 .map_err(err)
         }
         DiskFormat::RawSparse => {
             let mut disk = RawImageBackend::open_read_write(path, 512).map_err(err)?;
+            disk.bump_modified_before_run().map_err(err)?;
             disk.resize(target(disk.caps().capacity_bytes)?)
                 .map_err(err)
         }
@@ -297,13 +299,12 @@ pub(super) fn compact(
     } else {
         Some(ImageLock::acquire(src, false).map_err(|e| at("lock source", src, e))?)
     };
-    let lock = if same {
-        staged
+    let lock = match &src_lock {
+        Some(lock) => lock,
+        None => staged
             .dst_lock
             .as_ref()
-            .ok_or_else(|| cli("missing destination lock for in-place compact"))?
-    } else {
-        src_lock.as_ref().expect("acquired source lock")
+            .ok_or_else(|| cli("missing destination lock for in-place compact"))?,
     };
     let len = lock
         .file()

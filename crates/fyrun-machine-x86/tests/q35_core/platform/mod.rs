@@ -403,3 +403,4 @@ fn registered_function_uses_both_config_paths_and_checked_bar_moves() {
 }
 
 mod restore;
+mod restore_disk;

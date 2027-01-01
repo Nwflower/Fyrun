@@ -65,6 +65,17 @@ impl VmStateManager {
 
     /// Runs `check_save_ready` across all devices, quiesces, streams sections, and resumes.
     pub fn save<W: Write + Seek>(&self, writer: &mut W) -> Result<Vec<VmStateSection>, VmmError> {
+        self.save_with_prepare(writer, |h| Ok((h.clone(), ())))
+    }
+
+    /// Like [`Self::save`], but runs `prepare` after all devices have passed
+    /// `check_save_ready` and quiesced, keeping the returned guard alive until
+    /// envelope serialization completes (before devices resume).
+    pub fn save_with_prepare<W: Write + Seek, G>(
+        &self,
+        writer: &mut W,
+        prepare: impl FnOnce(&VmStateHeader) -> Result<(VmStateHeader, G), VmmError>,
+    ) -> Result<Vec<VmStateSection>, VmmError> {
         self.expected_header.validate()?;
         if self.devices.len() > MAX_SECTIONS {
             return Err(VmmError::VmState(format!(
@@ -76,7 +87,11 @@ impl VmStateManager {
             codec.check_save_ready()?;
         }
         let guard = QuiesceGuard::quiesce_all(&self.devices)?;
-        guard.save(|| write_envelope(writer, &self.expected_header, &self.devices))
+        guard.save(|| {
+            let (header, _hold) = prepare(&self.expected_header)?;
+            header.validate()?;
+            write_envelope(writer, &header, &self.devices)
+        })
     }
 
     /// Validate the full envelope before stopping devices. Once loading begins,

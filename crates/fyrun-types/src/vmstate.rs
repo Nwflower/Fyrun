@@ -4,12 +4,25 @@ use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContractVersion, GuestArch, PauthPolicy, VmmError};
+use crate::{ContractVersion, DiskLayerBinding, GuestArch, PauthPolicy, VmmError};
 
 /// Fixed 8-byte file header magic for FyRun VMState snapshots.
 pub const VMSTATE_MAGIC: [u8; 8] = *b"RVMMSTAT";
 /// Frozen VMState envelope schema version.
 pub const VMSTATE_SCHEMA_V1: u32 = 1;
+
+/// Ordered file-layer bindings for one writable disk bound to a snapshot.
+///
+/// Threat model: protects against accidental misuse and software bugs, not
+/// deliberate timestamp spoofing by a host attacker.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskBinding {
+    pub slot: String,
+    pub capacity_bytes: u64,
+    pub sector_size: u32,
+    /// Top layer first, followed by the full backing chain in order.
+    pub layers: Vec<DiskLayerBinding>,
+}
 
 /// Top-level VMState envelope metadata verified before restoring any device or RAM pages.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +35,9 @@ pub struct VmStateHeader {
     pub ram_bytes: u64,
     /// Mandatory for `GuestArch::Arm64` so resumed snapshots never mismatch PAuth semantics.
     pub arm64_pauth_policy: Option<PauthPolicy>,
+    /// Writable disk bindings recorded at save time (absent in legacy snapshots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_bindings: Option<Vec<DiskBinding>>,
 }
 
 impl VmStateHeader {
@@ -99,6 +115,7 @@ mod tests {
             vcpu_count: 8,
             ram_bytes: 16 * 1024 * 1024 * 1024,
             arm64_pauth_policy: None,
+            disk_bindings: None,
         };
         assert!(missing.validate().is_err());
 

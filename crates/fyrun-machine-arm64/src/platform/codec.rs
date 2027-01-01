@@ -295,6 +295,7 @@ fn machine_header(machine: &Arm64Machine) -> VmStateHeader {
         vcpu_count: config.vcpu_count,
         ram_bytes: config.platform.ram_size,
         arm64_pauth_policy: Some(config.exec_config.pauth_policy),
+        disk_bindings: None,
     }
 }
 

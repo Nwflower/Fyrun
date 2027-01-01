@@ -91,6 +91,89 @@ fn verify_header_compatibility(
             loaded.arm64_pauth_policy, expected.arm64_pauth_policy
         )));
     }
+    if let Some(current) = &expected.disk_bindings {
+        match &loaded.disk_bindings {
+            None => {
+                if !current.is_empty() {
+                    return Err(VmmError::VmState(
+                        "snapshot has no disk binding metadata, but this machine has writable disks attached"
+                            .into(),
+                    ));
+                }
+            }
+            Some(saved) => verify_disk_bindings(saved, current)?,
+        }
+    }
+    Ok(())
+}
+
+fn verify_disk_bindings(
+    saved: &[fyrun_types::DiskBinding],
+    current: &[fyrun_types::DiskBinding],
+) -> Result<(), VmmError> {
+    if saved.len() != current.len() {
+        let saved_slots: Vec<_> = saved.iter().map(|d| d.slot.as_str()).collect();
+        let current_slots: Vec<_> = current.iter().map(|d| d.slot.as_str()).collect();
+        return Err(VmmError::VmState(format!(
+            "snapshot disk binding mismatch: saved writable disks {saved_slots:?}, attached {current_slots:?}"
+        )));
+    }
+    for (s, c) in saved.iter().zip(current.iter()) {
+        if s.slot != c.slot {
+            return Err(VmmError::VmState(format!(
+                "snapshot disk slot mismatch: saved={}, attached={}",
+                s.slot, c.slot
+            )));
+        }
+        if s.capacity_bytes != c.capacity_bytes || s.sector_size != c.sector_size {
+            return Err(VmmError::VmState(format!(
+                "snapshot disk geometry mismatch for {}: saved=({} bytes, {}B sectors), attached=({} bytes, {}B sectors)",
+                s.slot, s.capacity_bytes, s.sector_size, c.capacity_bytes, c.sector_size
+            )));
+        }
+        if s.layers.len() != c.layers.len() {
+            return Err(VmmError::VmState(format!(
+                "snapshot disk backing chain mismatch for {}: saved {} layer(s), attached {} layer(s)",
+                s.slot,
+                s.layers.len(),
+                c.layers.len()
+            )));
+        }
+        for (idx, (sl, cl)) in s.layers.iter().zip(c.layers.iter()).enumerate() {
+            let layer_name = if idx == 0 {
+                "top layer".to_string()
+            } else {
+                format!("backing layer {idx}")
+            };
+            if sl.format != cl.format {
+                return Err(VmmError::VmState(format!(
+                    "snapshot disk format mismatch for {} ({layer_name}): saved={:?}, attached={:?}",
+                    s.slot, sl.format, cl.format
+                )));
+            }
+            if sl.file_identity != cl.file_identity {
+                return Err(VmmError::VmState(format!(
+                    "snapshot disk identity mismatch for {} ({layer_name}): backing file was replaced (saved={:?}, attached={:?})",
+                    s.slot, sl.file_identity, cl.file_identity
+                )));
+            }
+            if sl.physical_bytes != cl.physical_bytes
+                || sl.modified_secs != cl.modified_secs
+                || sl.modified_nanos != cl.modified_nanos
+            {
+                return Err(VmmError::VmState(format!(
+                    "snapshot disk generation mismatch for {} ({layer_name}): disk was modified after snapshot (saved len={} mtime={}.{:09}, attached len={} mtime={}.{:09})",
+                    s.slot,
+                    sl.physical_bytes,
+                    sl.modified_secs,
+                    sl.modified_nanos,
+                    cl.physical_bytes,
+                    cl.modified_secs,
+                    cl.modified_nanos
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
