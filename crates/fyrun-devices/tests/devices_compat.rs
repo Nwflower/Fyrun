@@ -303,6 +303,10 @@ fn firmware_log_temperature_and_shutdown_drain() {
     g.submit(0, cmd(2, u32::MAX, 0x8000, 2 | (127 << 16), 0));
     assert_eq!(g.bytes(0x8001, 2), 308u16.to_le_bytes());
     g.write(0x14, CC | (1 << 14));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while g.read(0x1c) == 5 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
     assert_eq!(g.read(0x1c), 9);
     g.reap(0, 0);
     g.reap(1, 0);

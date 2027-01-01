@@ -7,6 +7,14 @@ impl NvmeController {
         self.caps.capacity_bytes / u64::from(self.caps.sector_size)
     }
 
+    pub(super) fn record_io_failure(&self, epoch: u64) {
+        if let Ok(mut s) = self.state.lock()
+            && s.epoch == epoch
+        {
+            s.epoch_io_failed = true;
+        }
+    }
+
     pub(super) fn io(&self, cmd: &Command, cache: bool, epoch: u64) -> Result<u32, Status> {
         if !matches!(cmd.opcode(), 0..=2 | 9) {
             return Err(Status::InvalidOpcode);
@@ -15,8 +23,9 @@ impl NvmeController {
             return Err(Status::InvalidNamespace);
         }
         if cmd.opcode() == 0 {
-            if self.has_vwc() {
-                self.block.flush().map_err(|_| Status::Internal)?;
+            if self.has_vwc() && self.block.flush().is_err() {
+                self.record_io_failure(epoch);
+                return Err(Status::Internal);
             }
             return Ok(0);
         }
@@ -44,11 +53,16 @@ impl NvmeController {
         if write {
             prp::read_from_prp(mem, cmd.prp1(), cmd.prp2(), &mut data)?;
             self.current(epoch)?;
-            self.block
-                .write_at(offset, &data)
-                .map_err(|_| Status::Internal)?;
-            if self.has_vwc() && (!cache || cmd.0[12] & (1 << 30) != 0) {
-                self.block.flush().map_err(|_| Status::Internal)?;
+            if self.block.write_at(offset, &data).is_err() {
+                self.record_io_failure(epoch);
+                return Err(Status::Internal);
+            }
+            if self.has_vwc()
+                && (!cache || cmd.0[12] & (1 << 30) != 0)
+                && self.block.flush().is_err()
+            {
+                self.record_io_failure(epoch);
+                return Err(Status::Internal);
             }
         } else {
             self.block
@@ -99,13 +113,17 @@ impl NvmeController {
         if self.caps.supports_trim && !ranges.is_empty() {
             for (start, len) in ranges {
                 self.current(epoch)?;
-                self.block
-                    .discard(start, len)
-                    .map_err(|_| Status::Internal)?;
+                if self.block.discard(start, len).is_err() {
+                    self.record_io_failure(epoch);
+                    return Err(Status::Internal);
+                }
             }
             if self.has_vwc() && !cache {
                 self.current(epoch)?;
-                self.block.flush().map_err(|_| Status::Internal)?;
+                if self.block.flush().is_err() {
+                    self.record_io_failure(epoch);
+                    return Err(Status::Internal);
+                }
             }
         }
         Ok(0)

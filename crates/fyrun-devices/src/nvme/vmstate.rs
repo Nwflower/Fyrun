@@ -279,7 +279,12 @@ impl VmStateCodec for NvmeController {
     }
 
     fn check_save_ready(&self) -> Result<()> {
-        check(!matches!(self.state()?.lifecycle, Lifecycle::Draining))
+        let s = self.state()?;
+        check(!matches!(s.lifecycle, Lifecycle::Draining))?;
+        if s.shutting_down != 0 || s.csts & regs::SHST_MASK == regs::SHST_OCCURRING {
+            return Err(VmmError::VmState("NVMe shutdown in progress".into()));
+        }
+        Ok(())
     }
 
     fn quiesce(&self) -> Result<()> {
@@ -288,6 +293,9 @@ impl VmStateCodec for NvmeController {
             return Ok(());
         }
         s.require_running()?;
+        if s.shutting_down != 0 || s.csts & regs::SHST_MASK == regs::SHST_OCCURRING {
+            return Err(VmmError::VmState("NVMe shutdown in progress".into()));
+        }
         s.lifecycle = Lifecycle::Draining;
         while s.busy != 0 || s.signaling {
             s = self.drained.wait(s).map_err(|_| invalid())?;

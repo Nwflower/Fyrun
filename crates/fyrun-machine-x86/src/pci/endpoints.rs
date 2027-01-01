@@ -270,7 +270,8 @@ impl Machine {
     ) -> Result<()> {
         let model = Model::Nvme(block.caps());
         let ctrl = NvmeController::new(self.dma_memory(), block, irq, gsi)?.for_slot(slot)?;
-        self.install_endpoint(slot, gsi, ctrl, model)?;
+        let ctrl = self.install_endpoint(slot, gsi, ctrl, model)?;
+        self.endpoints.nvme.push(ctrl);
         Ok(())
     }
     /// Host HID input uses key(8, ..) and pointer(9, ..). Route PCI writes

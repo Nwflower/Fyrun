@@ -220,6 +220,16 @@ struct NvmeState {
     epoch: u64,
     busy: u32,
     signaling: bool,
+    shutting_down: u32,
+    /// Latched for the current controller epoch when a backend write, flush
+    /// (including FUA and disabling VWC), or discard fails. Not cleared by a
+    /// later `flush()` because a succeeding flush does not prove an earlier
+    /// failed write was retried by the guest; clearing it would risk masking
+    /// data loss. Cleared only on controller reset (`CC.EN=0`).
+    epoch_io_failed: bool,
+    shutdown_request: Option<u64>,
+    shutdown_exit: bool,
+    last_shutdown_error: Option<String>,
     cursor: usize,
     msix: msix::Msix,
     logs: admin::Logs,
@@ -238,15 +248,73 @@ struct NvmeState {
     power: power::Power,
 }
 
+struct ShutdownWorker {
+    handle: Option<std::thread::JoinHandle<()>>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+}
+
 pub struct NvmeController {
     identity: u8,
-    state: Mutex<NvmeState>,
-    drained: Condvar,
+    state: Arc<Mutex<NvmeState>>,
+    drained: Arc<Condvar>,
+    shutdown_worker: Mutex<Option<ShutdownWorker>>,
     mem: Arc<dyn GuestMemory>,
     block: Arc<dyn BlockBackend>,
     caps: BlockCaps,
     irq: Arc<dyn IrqSink>,
     irq_gsi: u32,
+}
+
+impl NvmeController {
+    /// Drains any accepted shutdown flush request and returns any recorded
+    /// shutdown flush failure. Never abandons an in-flight flush after a timeout;
+    /// slow disks log a periodic diagnostic and continue waiting.
+    pub fn finish_shutdown(&self) -> Result<(), VmmError> {
+        if let Ok(mut s) = self.state.lock() {
+            s.shutdown_exit = true;
+            self.drained.notify_all();
+        }
+        let worker = self
+            .shutdown_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(mut worker) = worker {
+            let (lock, cv) = &*worker.done;
+            let start = std::time::Instant::now();
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*guard {
+                let (next, timeout) = cv
+                    .wait_timeout_while(guard, std::time::Duration::from_secs(5), |done| !*done)
+                    .unwrap_or_else(|e| e.into_inner());
+                guard = next;
+                if timeout.timed_out() && !*guard {
+                    eprintln!(
+                        "fyrun-devices: NVMe shutdown flush still in progress after {}s; continuing to wait",
+                        start.elapsed().as_secs()
+                    );
+                }
+            }
+            drop(guard);
+            if let Some(handle) = worker.handle.take()
+                && handle.join().is_err()
+            {
+                return Err(VmmError::Device("NVMe shutdown worker panicked".into()));
+            }
+        }
+        if let Some(msg) = self.state()?.last_shutdown_error.take() {
+            return Err(VmmError::Storage(msg));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for NvmeController {
+    fn drop(&mut self) {
+        if let Err(e) = self.finish_shutdown() {
+            eprintln!("fyrun-devices: NVMe shutdown on drop failed: {e}");
+        }
+    }
 }
 
 impl NvmeController {
@@ -264,8 +332,9 @@ impl NvmeController {
         }
         Ok(Self {
             identity: 0,
-            state: Mutex::new(NvmeState::new()),
-            drained: Condvar::new(),
+            state: Arc::new(Mutex::new(NvmeState::new())),
+            drained: Arc::new(Condvar::new()),
+            shutdown_worker: Mutex::new(None),
             mem,
             block,
             caps,

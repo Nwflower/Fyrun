@@ -142,7 +142,10 @@ impl NvmeController {
                 }
                 if cache && cmd.opcode() == 9 && cmd.0[10] == 6 && cmd.0[11] == 0 {
                     drop(state);
-                    self.block.flush().map_err(|_| Status::Internal)?;
+                    if self.block.flush().is_err() {
+                        self.record_io_failure(epoch);
+                        return Err(Status::Internal);
+                    }
                     state = self.state().map_err(|_| Status::Internal)?;
                     if state.epoch != epoch {
                         return Ok(None);

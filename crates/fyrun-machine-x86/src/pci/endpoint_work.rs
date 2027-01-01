@@ -70,6 +70,7 @@ pub(crate) struct EndpointWork {
     pub net: Option<Arc<HostNetBackend>>,
     pub plugin: Option<Arc<crate::PluginBridge>>,
     pub virtio: Vec<Arc<VirtioPci>>,
+    pub nvme: Vec<Arc<fyrun_devices::nvme::NvmeController>>,
 }
 impl EndpointWork {
     pub fn start(
@@ -209,6 +210,14 @@ impl EndpointWork {
                 Ok(()) => e,
                 Err(prev) => device(format!("{prev}, {e}")),
             });
+        }
+        for ctrl in &self.nvme {
+            if let Err(e) = ctrl.finish_shutdown() {
+                result = Err(match result {
+                    Ok(()) => e,
+                    Err(prev) => device(format!("{prev}, {e}")),
+                });
+            }
         }
         result
     }

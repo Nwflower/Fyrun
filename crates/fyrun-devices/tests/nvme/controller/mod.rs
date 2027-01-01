@@ -335,6 +335,10 @@ fn interrupt_mask_shared_level_bus_master_and_shutdown() {
     g.submit(1, command(0, 1, 0, 0, 0));
     assert!(g.pending());
     g.write(0x14, CC | (1 << 14));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while g.read(0x1c) == 5 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
     assert_eq!(g.read(0x1c), 9);
     g.write(0x14, 0);
     assert_eq!(g.read(0x1c), 0);
