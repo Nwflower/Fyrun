@@ -61,7 +61,7 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi::ibtc_slot;
+    use crate::abi::{IBTC_WAYS, ibtc_slot};
     use crate::fast_traps::tests::{check, pair, setup};
     use crate::{JitPlatform, Ram, Tier1JitEngine};
     use fyrun_arm64::{
@@ -96,8 +96,11 @@ mod tests {
     }
 
     fn target(j: &Jit, pc: u64) -> Option<u64> {
-        let slot = j.fast.active_ibtc()[ibtc_slot(pc)];
-        (slot.pc == pc).then_some(slot.target)
+        let first = ibtc_slot(pc);
+        j.fast.active_ibtc()[first..first + IBTC_WAYS]
+            .iter()
+            .find(|entry| entry.pc == pc)
+            .map(|entry| entry.target)
     }
 
     #[test]

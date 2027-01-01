@@ -2,7 +2,7 @@
 //! live ASID owns at most one way. With `A1 = 1`, ways are keyed by the full
 //! `(asid, ttbr0, ttbr1)` tag so KPTI and `cpu_do_switch_mm` preserve warm banks.
 use super::{Entry, FastTlb, Layout, Slot, asid, scan_bits};
-use crate::abi::{IBTC_LEN, IbtcEntry, ibtc_slot};
+use crate::abi::{IBTC_LEN, IBTC_WAYS, IbtcEntry, IbtcTable, ibtc_slot};
 use crate::engine::IbtcContext;
 use crate::ram::Ram;
 use fyrun_arm64::{CpuState, Invalidate};
@@ -69,7 +69,7 @@ fn normalize_ibtc_ctx(mut ctx: IbtcContext) -> IbtcContext {
 /// Single privilege/PAN bank pairing a `FastTlb` with a sparse-bitmap `IBTC`.
 struct TlbBank {
     tlb: FastTlb,
-    ibtc: Box<[IbtcEntry; IBTC_LEN]>,
+    ibtc: Box<IbtcTable>,
     ibtc_occupied: [u64; IBTC_WORDS],
     ibtc_lower_or_nonglobal: [u64; IBTC_WORDS],
     ibtc_global: [u64; IBTC_WORDS],
@@ -85,7 +85,9 @@ impl TlbBank {
     fn new(count: usize) -> Self {
         Self {
             tlb: FastTlb::new(count),
-            ibtc: Box::new([IbtcEntry::EMPTY; IBTC_LEN]),
+            ibtc: Box::new(IbtcTable {
+                entries: [IbtcEntry::EMPTY; IBTC_LEN],
+            }),
             ibtc_occupied: [0; IBTC_WORDS],
             ibtc_lower_or_nonglobal: [0; IBTC_WORDS],
             ibtc_global: [0; IBTC_WORDS],
@@ -134,15 +136,29 @@ impl TlbBank {
 
     #[inline]
     fn ibtc_matches(&self, pc: u64, target: u64) -> bool {
-        pc != IbtcEntry::EMPTY.pc && {
-            let e = self.ibtc[ibtc_slot(pc)];
-            e.pc == pc && e.target == target
-        }
+        let s0 = ibtc_slot(pc);
+        pc != IbtcEntry::EMPTY.pc
+            && self.ibtc.entries[s0..s0 + IBTC_WAYS]
+                .iter()
+                .any(|e| e.pc == pc && e.target == target)
+    }
+
+    #[inline]
+    fn move_ibtc_slot(&mut self, from: usize, to: usize) {
+        self.ibtc.entries[to] = self.ibtc.entries[from];
+        let copy_bit = |bits: &mut [u64; IBTC_WORDS]| {
+            let value = (bits[from >> 6] >> (from & 63)) & 1;
+            let word = &mut bits[to >> 6];
+            *word = (*word & !(1 << (to & 63))) | (value << (to & 63));
+        };
+        copy_bit(&mut self.ibtc_occupied);
+        copy_bit(&mut self.ibtc_lower_or_nonglobal);
+        copy_bit(&mut self.ibtc_global);
     }
 
     #[inline]
     fn clear_ibtc_slot(&mut self, slot: usize) {
-        self.ibtc[slot] = IbtcEntry::EMPTY;
+        self.ibtc.entries[slot] = IbtcEntry::EMPTY;
         let (w, bit) = (slot >> 6, 1u64 << (slot & 63));
         self.ibtc_occupied[w] &= !bit;
         self.ibtc_lower_or_nonglobal[w] &= !bit;
@@ -163,7 +179,9 @@ impl TlbBank {
             }
             self.ibtc_lower_or_nonglobal[w] = 0;
             self.ibtc_global[w] = 0;
-            scan_bits(bits, w << 6, |slot, _| self.ibtc[slot] = IbtcEntry::EMPTY);
+            scan_bits(bits, w << 6, |slot, _| {
+                self.ibtc.entries[slot] = IbtcEntry::EMPTY
+            });
         }
         self.ibtc_has_occupied = false;
         self.ibtc_has_lower_or_nonglobal = false;
@@ -179,13 +197,21 @@ impl TlbBank {
     }
 
     fn install_ibtc(&mut self, pc: u64, target: u64, global: bool, is_block: bool) {
-        let slot = ibtc_slot(pc);
         if target == 0 || pc == IbtcEntry::EMPTY.pc {
-            self.clear_ibtc_slot(slot);
+            self.invalidate_ibtc_pc(pc);
             return;
         }
-        self.ibtc[slot] = IbtcEntry { pc, target };
+        let slot = ibtc_slot(pc);
         let (w, bit) = (slot >> 6, 1u64 << (slot & 63));
+        // Both ways share a word. Only losing its last bit can empty a bitmap.
+        let (prev_g, prev_ng) = (self.ibtc_global[w], self.ibtc_lower_or_nonglobal[w]);
+        let old = self.ibtc.entries[slot].pc;
+        // Refresh or install in Way 0. Moving an empty Way 0 on promotion
+        // also clears the old copy in Way 1 after a targeted invalidation.
+        if old != pc && (old != IbtcEntry::EMPTY.pc || self.ibtc.entries[slot + 1].pc == pc) {
+            self.move_ibtc_slot(slot, slot + 1);
+        }
+        self.ibtc.entries[slot] = IbtcEntry { pc, target };
         self.ibtc_occupied[w] |= bit;
         self.ibtc_has_occupied = true;
         let upper = pc & (1 << 55) != 0;
@@ -199,20 +225,29 @@ impl TlbBank {
             self.ibtc_has_global = true;
         } else {
             self.ibtc_global[w] &= !bit;
+            if prev_g != 0 && self.ibtc_global[w] == 0 {
+                self.ibtc_has_global = self.ibtc_global.iter().any(|&bits| bits != 0);
+            }
         }
         if !upper || !global {
             self.ibtc_lower_or_nonglobal[w] |= bit;
             self.ibtc_has_lower_or_nonglobal = true;
         } else {
             self.ibtc_lower_or_nonglobal[w] &= !bit;
+            if prev_ng != 0 && self.ibtc_lower_or_nonglobal[w] == 0 {
+                self.ibtc_has_lower_or_nonglobal =
+                    self.ibtc_lower_or_nonglobal.iter().any(|&bits| bits != 0);
+            }
         }
     }
 
     fn invalidate_ibtc_pc(&mut self, pc: u64) {
         if pc != IbtcEntry::EMPTY.pc {
-            let slot = ibtc_slot(pc);
-            if self.ibtc[slot].pc == pc {
-                self.clear_ibtc_slot(slot);
+            let s0 = ibtc_slot(pc);
+            for slot in s0..s0 + IBTC_WAYS {
+                if self.ibtc.entries[slot].pc == pc {
+                    self.clear_ibtc_slot(slot);
+                }
             }
         }
     }
@@ -226,7 +261,7 @@ impl TlbBank {
         for w in 0..IBTC_WORDS {
             let bits = select(self, w);
             scan_bits(bits, w << 6, |slot, _| {
-                if drop_pc(self.ibtc[slot].pc) {
+                if drop_pc(self.ibtc.entries[slot].pc) {
                     self.clear_ibtc_slot(slot);
                 }
             });
@@ -457,7 +492,7 @@ impl FastTlbBanks {
     }
     #[inline]
     pub fn active_ibtc(&self) -> &[IbtcEntry; IBTC_LEN] {
-        &self.active_bank().ibtc
+        &self.active_bank().ibtc.entries
     }
     #[inline]
     pub fn active_ibtc_matches(&self, pc: u64, target: u64) -> bool {

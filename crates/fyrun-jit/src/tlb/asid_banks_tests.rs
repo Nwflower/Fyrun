@@ -63,21 +63,22 @@ impl RefIbtc {
     }
 
     fn install(&mut self, pc: u64, target: u64, global: bool, is_block: bool) {
-        let slot = ibtc_slot(pc);
+        self.invalidate_pc(pc);
         if target == 0 || pc == IbtcEntry::EMPTY.pc {
-            self.slots[slot] = None;
             return;
         }
-        self.slots[slot] = Some(RefSlot { pc, target, global });
+        let slot = ibtc_slot(pc);
+        if let Some(old) = self.slots[slot].replace(RefSlot { pc, target, global }) {
+            self.slots[slot + 1] = Some(old);
+        }
         let upper = pc & (1 << 55) != 0;
         self.has_block[usize::from(upper)] |= is_block;
     }
 
     fn invalidate_pc(&mut self, pc: u64) {
-        if pc != IbtcEntry::EMPTY.pc {
-            let slot = ibtc_slot(pc);
-            if self.slots[slot].is_some_and(|e| e.pc == pc) {
-                self.slots[slot] = None;
+        for slot in &mut self.slots {
+            if slot.is_some_and(|e| e.pc == pc) {
+                *slot = None;
             }
         }
     }
@@ -149,14 +150,24 @@ impl RefIbtc {
                 },
                 None => IbtcEntry::EMPTY,
             };
-            assert_eq!(bank.ibtc[i].pc, expected.pc, "{label} slot {i} pc");
+            assert_eq!(bank.ibtc.entries[i].pc, expected.pc, "{label} slot {i} pc");
             assert_eq!(
-                bank.ibtc[i].target, expected.target,
+                bank.ibtc.entries[i].target, expected.target,
                 "{label} slot {i} target"
             );
             let (w, bit) = (i >> 6, 1u64 << (i & 63));
             let occ = bank.ibtc_occupied[w] & bit != 0;
             assert_eq!(occ, ref_slot.is_some(), "{label} slot {i} occ");
+            assert_eq!(
+                bank.ibtc_global[w] & bit != 0,
+                ref_slot.is_some_and(|e| e.global),
+                "{label} slot {i} global"
+            );
+            assert_eq!(
+                bank.ibtc_lower_or_nonglobal[w] & bit != 0,
+                ref_slot.is_some_and(|e| e.pc & (1 << 55) == 0 || !e.global),
+                "{label} slot {i} lower or nonglobal"
+            );
         }
     }
 }
@@ -218,6 +229,97 @@ fn lazy_growth_and_colliding_hints_survive_retag_and_reset() {
         switch(&mut banks, i as u64, 0);
     }
     assert_eq!(banks.sets.len(), ASID_WAYS);
+}
+
+#[test]
+fn colliding_installs_promote_refresh_and_evict_only_way_one() {
+    let mut bank = TlbBank::new(64);
+    bank.sync_context(test_ctx(12, 12));
+    // The hash uses bits 2..34. Vary higher bits to force a shared set.
+    let a = 0xffff_8000_0000_1000;
+    let (b, c) = (a + (1 << 34), a + (2 << 34));
+    let s = ibtc_slot(a);
+    assert_eq!([ibtc_slot(b), ibtc_slot(c)], [s; 2]);
+    let ways = |bank: &TlbBank| [bank.ibtc.entries[s].pc, bank.ibtc.entries[s + 1].pc];
+    let mut reference = RefIbtc::new();
+    for (pc, target, global, order) in [
+        (a, 1, true, [a, IbtcEntry::EMPTY.pc]),
+        (b, 2, false, [b, a]),
+        (c, 3, false, [c, b]),
+        (c, 4, true, [c, b]),
+        (b, 5, true, [b, c]),
+        (b, 6, false, [b, c]),
+    ] {
+        bank.install_ibtc(pc, target, global, false);
+        reference.install(pc, target, global, false);
+        reference.assert_matches(&bank, "colliding installs");
+        assert_eq!(ways(&bank), order);
+        assert!(bank.ibtc_matches(pc, target));
+        assert_eq!(
+            bank.ibtc_has_global,
+            reference.slots.iter().flatten().any(|e| e.global)
+        );
+        assert_eq!(
+            bank.ibtc_has_lower_or_nonglobal,
+            reference.slots.iter().flatten().any(|e| !e.global)
+        );
+    }
+    assert!(!bank.ibtc_matches(a, 1));
+    assert!(!bank.ibtc_matches(b, 5));
+    assert!(bank.ibtc_matches(c, 4));
+    assert!(!bank.ibtc_matches(IbtcEntry::EMPTY.pc, 0));
+
+    bank.invalidate_ibtc_pc(b);
+    assert_eq!(ways(&bank), [IbtcEntry::EMPTY.pc, c]);
+    bank.install_ibtc(c, 7, true, false);
+    assert_eq!(ways(&bank), [c, IbtcEntry::EMPTY.pc]);
+    bank.install_ibtc(a, 8, false, false);
+    bank.install_ibtc(c, 0, true, false);
+    assert_eq!(ways(&bank), [a, IbtcEntry::EMPTY.pc]);
+}
+
+#[test]
+fn targeted_invalidation_preserves_the_other_way_and_its_attributes() {
+    let mut cpu = CpuState::default();
+    cpu.sys.sctlr_el1 = 1;
+    cpu.sys.ttbr0_el1 = 7 << 48;
+    let ctx = test_ctx(12, 12);
+    let a = 0x5000;
+    let b = a + (1 << 34);
+    assert_eq!(ibtc_slot(a), ibtc_slot(b));
+    for pair in [[a, b], [b, a]] {
+        let mut banks = FastTlbBanks::new(64);
+        banks.select(&cpu);
+        let fill = |banks: &mut FastTlbBanks, block| {
+            banks.clear_all_ibtc();
+            for pc in pair {
+                banks.install_ibtc(ctx, pc, pc + 1, pc == a, block && pc == a);
+            }
+        };
+        let hits = |banks: &FastTlbBanks| [a, b].map(|pc| banks.active_ibtc_matches(pc, pc + 1));
+        fill(&mut banks, false);
+        banks.invalidate_ibtc_pc(a);
+        assert_eq!(hits(&banks), [false, true]);
+        banks.install_ibtc(ctx, a, a + 1, true, false);
+        assert_eq!(hits(&banks), [true; 2]);
+
+        fill(&mut banks, false);
+        banks.invalidate_targeted(Invalidate::Asid, 7 << 48, &cpu);
+        assert_eq!(hits(&banks), [true, false]);
+
+        fill(&mut banks, false);
+        banks.invalidate_targeted(Invalidate::Va, (8 << 48) | (b >> 12), &cpu);
+        assert_eq!(hits(&banks), [true; 2]);
+        banks.invalidate_targeted(Invalidate::Va, (8 << 48) | (a >> 12), &cpu);
+        assert_eq!(hits(&banks), [false, true]);
+        banks.invalidate_targeted(Invalidate::AllAsidsVa, b >> 12, &cpu);
+        assert_eq!(hits(&banks), [false; 2]);
+
+        fill(&mut banks, true);
+        banks.invalidate_targeted(Invalidate::AllAsidsVa, 0x123, &cpu);
+        assert_eq!(hits(&banks), [false; 2]);
+        assert!(!banks.active_bank().ibtc_has_occupied);
+    }
 }
 
 #[test]

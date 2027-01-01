@@ -101,7 +101,7 @@ fn exact_fill_rejects_one_more_block_then_resets() -> Result<(), VmmError> {
     let policy = fyrun_arm64::PauthPolicy::NullCompat;
     let compile_one = || compile(0, &[0x1400_0400], layout, policy, false, Default::default());
     let mut block = compile_one()?;
-    assert_eq!(block.code.ibtc_miss_sites.len(), 2);
+    assert_eq!(block.code.ibtc_miss_sites.len(), 3);
     // Pad only the unreachable end of the final cold stub to exact capacity.
     block.code.bytes.resize(cache.capacity(), 0x90);
     assert!(cache.fits(block.code.bytes.len()));
@@ -180,7 +180,7 @@ fn call_stack_layout() -> Result<(), VmmError> {
         );
         assert_eq!(
             block.code.ibtc_miss_sites.len(),
-            if pc == 32 || pc == 4096 { 2 } else { 0 }
+            if pc == 32 || pc == 4096 { 3 } else { 0 }
         );
         let start = cache.hot_used;
         hot += block.hot_len;
