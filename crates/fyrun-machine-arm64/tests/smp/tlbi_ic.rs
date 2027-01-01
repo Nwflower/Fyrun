@@ -180,13 +180,20 @@ fn sustained_tlbi_makes_progress_and_preserves_code() {
             std::thread::yield_now();
         }
         let start = hub.epoch();
-        let result = jit.run(512).unwrap();
+        let mut total_retired = 0u64;
+        while (total_retired < 512 || hub.epoch() == start) && Instant::now() < deadline {
+            let result = jit.run(512).unwrap();
+            assert_eq!(result.retired, 512);
+            total_retired += result.retired;
+            if hub.epoch() == start {
+                std::thread::yield_now();
+            }
+        }
         done.store(true, Ordering::Release);
         sender.join().unwrap();
         assert!(Instant::now() < deadline);
         assert!(hub.epoch() > start);
-        assert_eq!(result.retired, 512);
-        assert_eq!(jit.state().x[0], 272);
+        assert_eq!(jit.state().x[0], 16 + total_retired / 2);
         assert_eq!(jit.stats().cache_flushes, 0);
     });
 }
