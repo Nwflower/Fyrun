@@ -267,7 +267,6 @@ pub(crate) fn pinned_atomic_rmw(
     compare: u64,
     bytes: u8,
 ) -> Result<Option<u64>, fyrun_types::VmmError> {
-    use crate::atomic::{self, AtomicOp};
     if !slice.prot().read || !slice.prot().write {
         return Err(fyrun_types::VmmError::MemoryMap(
             "guest RAM region requires read/write permissions for atomic op".into(),
@@ -289,7 +288,28 @@ pub(crate) fn pinned_atomic_rmw(
         ));
     }
     // SAFETY: `offset + bytes <= slice.len()`, naturally aligned, writable pinned guest RAM.
-    let old = unsafe {
+    Ok(Some(unsafe {
+        atomic_ram_op(ptr, op, operand, compare, bytes)
+    }))
+}
+
+/// Return the zero-extended old value of a width-exact hardware RMW.
+///
+/// # Safety
+/// `ptr` must be naturally aligned and pin read/write RAM for `bytes` (1/2/4/8).
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[inline]
+pub(crate) unsafe fn atomic_ram_op(
+    ptr: *mut u8,
+    op: crate::atomic::AtomicOp,
+    operand: u64,
+    compare: u64,
+    bytes: u8,
+) -> u64 {
+    use crate::atomic::{self, AtomicOp};
+    // SAFETY: The caller checked alignment, width and read/write access.
+    unsafe {
         match op {
             AtomicOp::Cas => cas(ptr, compare, operand, bytes),
             AtomicOp::Swp => swap(ptr, operand, bytes),
@@ -308,8 +328,7 @@ pub(crate) fn pinned_atomic_rmw(
                 }
             }
         }
-    };
-    Ok(Some(old))
+    }
 }
 
 #[cfg(target_arch = "x86_64")]

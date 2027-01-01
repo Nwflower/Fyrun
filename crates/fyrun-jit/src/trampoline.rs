@@ -134,6 +134,8 @@ pub(super) fn enter(
     // reference live Arc-owned atomics or static ZERO_* sentinels and are read
     // only with aligned loads. `monitor` borrows a live ExclusiveMonitor pinning
     // 64 aligned gate words for locked exchange and release stores through return.
+    // Exclusive and guarded LSE helpers use that same monitor and the PA-biased
+    // RAM pointer above. Both report monitor errors through exclusive_error.
     unsafe {
         let native: unsafe extern "C" fn(*mut JitContext) = std::mem::transmute(rx);
         native(guard.0);

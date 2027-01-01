@@ -221,6 +221,8 @@ pub struct JitContext {
     pub trap_fn: *const (),
     pub entry: *const u8,
     pub fast_el0: *const Entry,
+    // Append to preserve existing offsets in the other store modes.
+    pub lse_fn: extern "C" fn(*mut JitContext, u64, u32) -> u32,
 }
 
 macro_rules! ctx_off {
@@ -238,7 +240,7 @@ ctx_off!(
     PAN_BIT => pan_bit, CNTVCT_FN => cntvct_fn, SYS_FAILED => sys_failed, PC => pc,
     NZCV => nzcv, STAGED_NZCV => staged_nzcv, FAST => fast, HITS => hits, BLOCKS => blocks,
     SLOW => slow, EXIT_EDGE => exit_edge, IRQ_PENDING => irq_pending, ISR_PENDING => isr_pending, RESIDENTS => residents, EXCL_LINES => excl_lines,
-    EXCLUSIVE_FN => exclusive_fn, TLBI_EPOCH_PTR => tlbi_epoch_ptr, TLBI_SEEN => tlbi_seen,
+    EXCLUSIVE_FN => exclusive_fn, LSE_FN => lse_fn, TLBI_EPOCH_PTR => tlbi_epoch_ptr, TLBI_SEEN => tlbi_seen,
     IRQ_ENABLED => irq_enabled, FPCR => fpcr, SAVED => saved_mxcsr, CLEAN => clean_mxcsr,
     STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY => eligibility,
     FP_ENABLED => fp_enabled, PAUTH_FN => pauth_fn, CRYPTO_FN => crypto_fn, NEON_FN => neon_fn,
@@ -316,6 +318,7 @@ impl JitContext {
             residents: std::ptr::null(),
             monitor: std::ptr::null(),
             exclusive_fn: super::lower::excl::exclusive as *const (),
+            lse_fn: super::lower::lse::lse_guarded,
             vcpu: 0,
             exclusive_error: None,
             tlbi_epoch_ptr: &ZERO_EPOCH_FLAG as *const AtomicU64 as *const u64,

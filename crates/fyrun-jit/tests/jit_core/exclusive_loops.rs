@@ -9,6 +9,8 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
 };
 
+mod guarded_lse;
+
 const DATA: u64 = 4096;
 const LDXR: u32 = 0xc85f_7c20; // X0,[X1]
 const STXR: u32 = 0xc803_7c22; // W3,X2,[X1]
@@ -332,6 +334,7 @@ fn two_cpu_aba_and_disjoint_controls() {
         s.x[2] = 1;
         s.x[4] = u64::MAX;
         let mut w = shared.jit(1, s);
+        w.enable_telemetry();
         w.run(3).unwrap();
         a.run(3).unwrap();
         assert_eq!(a.state().x[3], 0);
@@ -339,13 +342,17 @@ fn two_cpu_aba_and_disjoint_controls() {
         std::thread::scope(|scope| {
             let phase = &phase;
             let handle = scope.spawn(move || {
-                let before = w.stats().slow_steps;
+                let before = w.stats();
                 for _ in 0..64 {
                     phase.wait();
                     w.run(3).unwrap();
                     phase.wait();
                 }
-                w.stats().slow_steps - before
+                let after = w.stats();
+                (
+                    after.slow_steps - before.slow_steps,
+                    after.native_entries - before.native_entries,
+                )
             });
             let mut failures = 0;
             for _ in 0..64 {
@@ -356,9 +363,12 @@ fn two_cpu_aba_and_disjoint_controls() {
                 failures +=
                     u64::from(a.state().x[3] != u64::from(invalidates) || a.state().x[0] != 0);
             }
-            let exits = handle.join().unwrap();
+            let (exits, entries) = handle.join().unwrap();
             assert_eq!(failures, 0, "{writer:x?}");
-            if offset == 128 || offset == 4160 {
+            if matches!(decode(writer[0]), Ok(Instruction::Atomic(_))) {
+                // Even the same-PA ABA pair must finish in one entry per run.
+                assert_eq!((exits, entries), (0, 64), "{writer:x?}");
+            } else if offset == 128 {
                 assert_eq!(exits, 0);
             }
         });

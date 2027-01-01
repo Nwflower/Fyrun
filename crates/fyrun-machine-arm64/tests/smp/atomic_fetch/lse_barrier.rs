@@ -103,7 +103,7 @@ fn warm_four_vcpu_unfair_lock_and_cas_loop_stay_native() {
 }
 
 #[test]
-fn warmed_lse_fallback_invalidates_stxr_without_a_tlb_miss() {
+fn warmed_lse_invalidates_stxr_in_one_guarded_entry() {
     let m = build_machine(TEST_RAM_MIB, 2);
     let hub = m.tlbi_broadcast_hub();
     write_words(
@@ -132,8 +132,13 @@ fn warmed_lse_fallback_invalidates_stxr_without_a_tlb_miss() {
     let before = writer.stats();
     let epoch = hub.epoch();
     assert_eq!(writer.run(3).unwrap().retired, 3);
-    assert_eq!(writer.stats().slow_steps, before.slow_steps + 1);
-    assert_eq!(writer.stats().fast_misses, before.fast_misses);
+    let after = writer.stats();
+    assert_eq!(after.slow_steps, before.slow_steps);
+    assert_eq!(after.fast_misses, before.fast_misses);
+    assert_eq!(after.fast_hits, before.fast_hits + 2);
+    assert_eq!(after.native_entries, before.native_entries + 1);
+    assert_eq!(after.smp_guarded_entries, before.smp_guarded_entries + 1);
+    assert_eq!(writer.state().x[0], 1);
     assert_eq!(hub.epoch(), epoch);
     assert_eq!(read_u64(m.memory(), DATA_PA), 0);
     assert_eq!(exclusive.run(1).unwrap().retired, 1);

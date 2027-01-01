@@ -1,8 +1,8 @@
 //! Naturally aligned RAM only. Locked x86 operations also order acquire/release forms.
 use super::mem::StoreGuard;
 use crate::ExitEdge;
-use crate::abi::{CTX, EXCL_LINES, RESIDENTS};
-use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
+use crate::abi::{CTX, EXCL_LINES, JitContext, LSE_FN, RESIDENTS};
+use crate::emit::x64::{Alu, Cc, Encoder, Reg::*, Rel32};
 use crate::exits::{Misses, Release};
 use crate::tlb::{ATOMIC, Layout, WRITE};
 use fyrun_arm64::atomic::{AtomicInsn, AtomicOp};
@@ -11,6 +11,49 @@ use fyrun_types::VmmError;
 
 pub(crate) fn supported(t: AtomicInsn) -> bool {
     matches!(t.bytes, 4 | 8) && matches!(t.op, AtomicOp::Cas | AtomicOp::Swp | AtomicOp::LdAdd)
+}
+
+fn pack_lse(t: AtomicInsn) -> u32 {
+    let op = match t.op {
+        AtomicOp::Cas => 0,
+        AtomicOp::Swp => 1,
+        AtomicOp::LdAdd => 2,
+        _ => unreachable!(),
+    };
+    u32::from_le_bytes([t.bytes, t.rs, t.rt, op])
+}
+
+#[allow(unsafe_code)]
+pub(crate) extern "C" fn lse_guarded(ctx: *mut JitContext, pa: u64, packed: u32) -> u32 {
+    // SAFETY: The trampoline lends this vCPU context exclusively to generated
+    // code and pins its shared monitor for the whole native entry.
+    let ctx = unsafe { &mut *ctx };
+    let monitor = unsafe { &*ctx.monitor };
+    let [bytes, rs, rt, op] = packed.to_le_bytes();
+    let rs_val = ctx.x.get(rs as usize).copied().unwrap_or(0);
+    let rt_val = ctx.x.get(rt as usize).copied().unwrap_or(0);
+    let (op, operand, compare, dst) = match op {
+        0 => (AtomicOp::Cas, rt_val, rs_val, rs),
+        1 => (AtomicOp::Swp, rs_val, 0, rt),
+        2 => (AtomicOp::LdAdd, rs_val, 0, rt),
+        _ => unreachable!(),
+    };
+    let ptr = ctx.ram.wrapping_add(pa as usize);
+    // SAFETY: ATOMIC | WRITE verified aligned, pinned, non-code RAM for
+    // this width. The busy branch dropped the resident before this call.
+    match unsafe { monitor.native_lse(pa, ptr, op, operand, compare, bytes) } {
+        Ok(old) => {
+            if dst != 31 {
+                ctx.x[dst as usize] = old;
+            }
+            ctx.refresh_reservations(monitor);
+            0
+        }
+        Err(err) => {
+            ctx.exclusive_error = Some(err);
+            1
+        }
+    }
 }
 
 impl Encoder {
@@ -22,10 +65,31 @@ impl Encoder {
         layout: Layout,
         guard: StoreGuard,
     ) -> Result<usize, VmmError> {
-        let misses = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
+        if guard == StoreGuard::Smp {
+            self.materialize();
+            self.commit_staged_flags();
+            self.flush_registers();
+        }
+        let (misses, busy) = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
         self.record_access(misses, pc, words[0]);
         self.rmw(t);
-        // Extend the pin only across consecutive, infallible operations
+        if let Some(busy) = busy {
+            self.release_resident();
+            // Both paths rejoin with empty caches and the current pinned X0.
+            self.flush_registers();
+            let done = self.jump(None);
+
+            self.patch(busy, self.label())?;
+            // The monitor drains residents, including ours. AX and R8 still
+            // hold the original VA and the checked TLB entry on this branch.
+            self.release_resident();
+            self.physical_address(Ax);
+            self.call_monitor(LSE_FN, u64::from(pack_lse(t)));
+            self.slow_exit(Some(Cc::NotEqual), pc, words[0]);
+            self.patch(done, self.label())?;
+            return Ok(1);
+        }
+        // Reuse the lookup only across consecutive, infallible operations
         // with exactly the same address and width. Other native RMWs can
         // still interleave. A changed base needs a fresh lookup and guard.
         let mut count = 1;
@@ -53,9 +117,6 @@ impl Encoder {
             last = next;
             count += 1;
         }
-        if guard == StoreGuard::Smp {
-            self.release_resident();
-        }
         Ok(count)
     }
 
@@ -65,7 +126,7 @@ impl Encoder {
         bytes: u8,
         layout: Layout,
         guard: StoreGuard,
-    ) -> Result<Misses, VmmError> {
+    ) -> Result<(Misses, Option<Rel32>), VmmError> {
         let mut misses = Misses::default();
         self.get(Ax, rn, true);
         self.guard_sp(rn, layout, &mut misses);
@@ -87,17 +148,15 @@ impl Encoder {
                 .push(self.jump(Some(Cc::NotEqual)), ExitEdge::ResidentBusy);
             self.load(Cx, R9, 8, 4, false);
             self.alu_mem(Alu::Or, Cx, R9, 0, true);
-            misses.release = Some(Release::Resident {
-                busy: self.jump(Some(Cc::NotEqual)),
-                exhausted: None,
-            });
+            let busy = self.jump(Some(Cc::NotEqual));
             self.host_address();
+            Ok((misses, Some(busy)))
         } else {
             // In lock-free SMP, reservation publication drains this native
             // entry first. Slow hardware RMWs can interleave at host atomics.
             self.fast_address_guarded(bytes, false, ATOMIC | WRITE, layout, guard, &mut misses)?;
+            Ok((misses, None))
         }
-        Ok(misses)
     }
 
     fn rmw(&mut self, t: AtomicInsn) {
@@ -199,7 +258,7 @@ impl Encoder {
     ) -> Result<(), VmmError> {
         // Finish allocating reads before any guard. R11 survives lookup and resident publication.
         self.get(R11, t.rs, false);
-        let mut misses = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
+        let (mut misses, busy) = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
         self.mov(R9, R11, true);
         if matches!(t.update, Update::Logic(Alu::And)) {
             self.not(R9, true);
@@ -224,8 +283,11 @@ impl Encoder {
         let more = self.jump(Some(Cc::NotEqual));
         self.patch(more, retry)?;
         let failed = self.jump(None);
-        if let Some(Release::Resident { exhausted, .. }) = &mut misses.release {
-            *exhausted = Some(failed);
+        if let Some(busy) = busy {
+            misses.release = Some(Release::Resident {
+                busy,
+                exhausted: Some(failed),
+            });
         } else {
             misses.plain.push(failed, ExitEdge::CasExhausted);
         }

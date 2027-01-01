@@ -69,6 +69,19 @@ impl Encoder {
         } else {
             self.imm(Ax, 0);
         }
+        self.call_monitor(EXCLUSIVE_FN, packed);
+        misses
+            .plain
+            .push(self.jump(Some(Cc::NotEqual)), ExitEdge::DirectSlow);
+        self.record_access(misses, pc, word);
+        if insn.is_none() {
+            self.hits -= 1;
+        }
+        Ok(())
+    }
+
+    // AX holds the PA. Both helpers may read or replace the pinned guest X0.
+    pub(super) fn call_monitor(&mut self, function: i32, packed: u64) {
         self.store(CTX, slot(0), X0_REG, 8);
         self.push(CTX);
         self.immediate(Alu::Sub, Sp, 32);
@@ -84,7 +97,7 @@ impl Encoder {
             self.mov(Si, Ax, true);
             self.imm(Dx, packed);
         }
-        self.load(Ax, CTX, EXCLUSIVE_FN, 8, false);
+        self.load(Ax, CTX, function, 8, false);
         self.call(Ax);
         self.immediate(Alu::Add, Sp, 32);
         self.pop(CTX);
@@ -93,13 +106,5 @@ impl Encoder {
         // the error before the engine can retry a potentially committed CAS.
         self.mov(Ax, Ax, false);
         self.test(Ax, Ax);
-        misses
-            .plain
-            .push(self.jump(Some(Cc::NotEqual)), ExitEdge::DirectSlow);
-        self.record_access(misses, pc, word);
-        if insn.is_none() {
-            self.hits -= 1;
-        }
-        Ok(())
     }
 }

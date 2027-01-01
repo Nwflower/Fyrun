@@ -26,8 +26,8 @@ fn emit(code: &mut Encoder, word: u32, layout: Layout, guard: StoreGuard) -> Res
 }
 
 #[test]
-fn guarded_hot_bytes_match_b22() -> Result<(), VmmError> {
-    // Unrelocated B22 encodings, including the original rel32 placeholders.
+fn guarded_hot_bytes_match_expected_paths() -> Result<(), VmmError> {
+    // Check LDADD through the jump over the ABI-specific helper and all of STR.
     let layout = Layout::new(&CpuState::default(), 1024);
     for (word, expected) in [
         (
@@ -37,7 +37,8 @@ fn guarded_hot_bytes_match_b22() -> Result<(), VmmError> {
                 "f64200040f84000000004d0342204889c14881e107f0ffff493b48080f8500000000",
                 "4989c14d0348184489cac1ea034881e2000e00004401ca4881e2c00f00004189d1",
                 "490392600100004d038a58010000b901000000874a004885c90f8500000000418b4908",
-                "490b49000f8500000000490340104d8b62584d89e1f04c0fc148004c89cec7420000000000",
+                "490b49000f8524000000490340104d8b62584d89e1f04c0fc148004c89cec7420000000000",
+                "49897260e9",
             ),
         ),
         (
@@ -53,7 +54,11 @@ fn guarded_hot_bytes_match_b22() -> Result<(), VmmError> {
         let mut code = Encoder::default();
         emit(&mut code, word, layout, StoreGuard::Smp)?;
         let hex: String = code.bytes.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, expected);
+        if word == LDADD {
+            assert_eq!(&hex[..expected.len()], expected);
+        } else {
+            assert_eq!(hex, expected);
+        }
     }
     Ok(())
 }
@@ -70,7 +75,7 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
         (LDADD, Smp, TlbEligibility),
         (LDADD, Smp, TlbTagOrAlign),
         (LDADD, Smp, ResidentBusy),
-        (LDADD, Smp, GateOrReserved),
+        (LDADD, Smp, DirectSlow),
         (LDSET, Smp, GateOrReserved),
         (LDSET, Smp, CasExhausted),
         (LDSET, StoreGuard::None, CasExhausted),
@@ -122,6 +127,14 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
         ctx.excl_lines = gate.as_mut_ptr();
         ctx.residents = &resident;
         ctx.excl_active = u32::from(edge == UpExclActive);
+        if edge == DirectSlow {
+            // Simulate a monitor error with the lock (not a reservation) set.
+            extern "C" fn fail(_: *mut JitContext, _: u64, _: u32) -> u32 {
+                1
+            }
+            gate[1] = 1;
+            ctx.lse_fn = fail;
+        }
         // SAFETY: This standalone C-ABI leaf saves and restores the host pins.
         // All live addresses use slot/stripe zero and point into the private
         // buffers above. The arena and context live through the call.
@@ -135,7 +148,10 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
             resident.load(Ordering::Relaxed),
             u32::from(edge == ResidentBusy)
         );
-        assert_eq!(gate[1], u64::from(edge == StoreLineBusy));
+        assert_eq!(
+            gate[1],
+            u64::from(matches!(edge, StoreLineBusy | DirectSlow))
+        );
     }
     Ok(())
 }
