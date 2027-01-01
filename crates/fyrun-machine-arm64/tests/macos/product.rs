@@ -60,7 +60,7 @@ fn check_product(root: &AdtNode) {
         assert_eq!(word(product, key), value, "{key}");
     }
     for (key, value) in [
-        ("product-name", "Apple Virtual Machine 1"),
+        ("product-name", "Reims Go VM"),
         (
             "product-description",
             "virtual machine for ARM-v8.4 with Apple Silicon extensions",
