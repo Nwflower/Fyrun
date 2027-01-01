@@ -6,13 +6,15 @@ use fyrun_types::VmmError;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, GetClassInfoW,
-    IDC_ARROW, LoadCursorW, RegisterClassW, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    IDC_ARROW, LoadCursorW, LoadIconW, RegisterClassW, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use super::proc::wnd_proc;
 
 /// Versioned window class name owned by `fyrun-host`.
 pub(super) const WINDOW_CLASS_NAME: &str = "FyRunHostWindowV1";
+/// Icon resource that the `fyrun` executable embeds (`crates/fyrun/build.rs`).
+const ICON_RESOURCE_ID: usize = 1;
 const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
 
 /// Registers the window class once, or verifies that an existing class uses our `wnd_proc`.
@@ -25,6 +27,9 @@ pub(super) fn ensure_window_class(
 ) -> Result<(), VmmError> {
     // SAFETY: `LoadCursorW` with a null instance and `IDC_ARROW` returns the shared system arrow.
     let hcursor = unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) };
+    // SAFETY: `hinstance` is the running module and the name is an integer resource ID. An executable
+    // without that resource yields null, which gives the window the system default icon.
+    let hicon = unsafe { LoadIconW(hinstance, std::ptr::without_provenance(ICON_RESOURCE_ID)) };
     let wc = WNDCLASSW {
         // Rescale the cached frame even when a shrink exposes no new pixels.
         style: CS_HREDRAW | CS_VREDRAW,
@@ -32,7 +37,7 @@ pub(super) fn ensure_window_class(
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: hinstance,
-        hIcon: std::ptr::null_mut(),
+        hIcon: hicon,
         hCursor: hcursor,
         hbrBackground: std::ptr::null_mut(),
         lpszMenuName: std::ptr::null(),

@@ -1,3 +1,4 @@
 /target/
 /.debug/
 /LOCAL.md
+__pycache__/
