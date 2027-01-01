@@ -200,6 +200,14 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && self.vm.platform().tlbi_sync().is_some())
     }
 
+    fn allow_ic_ivau(&self, smp: bool) -> bool {
+        // Only a shared arena observes every peer's publications and dirty
+        // pages. Its read lock pins that state from cursor sync through RX.
+        // FastTlb::bind clears tags on UP/SMP changes, and the arena and hub
+        // are fixed for the engine lifetime.
+        !smp || (!self.has_private_cache() && self.tlbi_sync.is_some())
+    }
+
     pub(crate) fn apply_tlbi(&mut self, kind: Invalidate, operand: u64) {
         if kind == Invalidate::All {
             self.clear_fast();
@@ -238,7 +246,9 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return true;
         }
         let smp = self.vm.platform().is_smp();
-        let (code, ic_clean) = self.cache.data_page_state(page.pa, page.mask, smp);
+        let (code, ic_clean) =
+            self.cache
+                .data_page_state(page.pa, page.mask, self.allow_ic_ivau(smp));
         let Some(mut ram) = self.vm.platform().ram() else {
             if !load {
                 self.clear_fast();
@@ -308,7 +318,9 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return;
         };
         let smp = self.vm.platform().is_smp();
-        let (code, ic_clean) = self.cache.data_page_state(page.pa, page.mask, smp);
+        let (code, ic_clean) =
+            self.cache
+                .data_page_state(page.pa, page.mask, self.allow_ic_ivau(smp));
         let page_size = (!page.mask + 1) as usize;
         let reject = page.flags == 0
             || (!code
@@ -454,11 +466,23 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 ));
         if must_flush {
             self.clear_fast();
-        } else if out != StepOutcome::Exception
-            && replay != Invalidation::Page
-            && !write_evicted
-            && !ic_evicted
-        {
+        } else if out != StepOutcome::Exception && !write_evicted {
+            // Our own IVAU broadcast can evict code during replay. Refill
+            // after both evictions, even then. A concurrent TLBI has already
+            // removed the SoftTlb mapping, so lookup cannot resurrect it.
+            let maintenance = match insn {
+                Some(Instruction::Ic {
+                    kind: IcKind::Va,
+                    rt,
+                    shareable: true,
+                }) if self.allow_ic_ivau(self.vm.platform().is_smp()) => Some((rt, true)),
+                _ if replay == Invalidation::Page || ic_evicted => return,
+                Some(Instruction::Dc {
+                    rt,
+                    invalidate_only,
+                }) => Some((rt, !invalidate_only)),
+                _ => None,
+            };
             if let Some((t, va)) = access {
                 let len = match insn {
                     Some(Instruction::MemExt(fyrun_arm64::MemExt::Structure {
@@ -479,18 +503,10 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 let tlb = self.fast.active_tlb();
                 self.stats.fast_misses += u64::from(tlb.atomic_miss(self.layout(), a));
                 self.refill(va, u64::from(bytes), load, exclusive, false);
-            } else if let Some(Instruction::Ic {
-                kind: IcKind::Va,
-                rt,
-                shareable: true,
-            }) = insn
-                && !self.vm.platform().is_smp()
-            {
-                // A retired IVAU performed an exact read translation without
-                // touching the data. Reuse it to seed cold maintenance loops.
+            } else if let Some((rt, load)) = maintenance {
                 let va = self.vm.state().reg(rt, false);
-                if !self.refill_firmware_slot(va, 1, true) {
-                    self.refill(va, 1, true, false, false);
+                if !self.refill_firmware_slot(va, 1, load) {
+                    self.refill(va, 1, load, false, false);
                 }
             }
         }

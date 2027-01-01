@@ -5,7 +5,7 @@ use crate::CntvctFastPath;
 use crate::abi::*;
 use crate::emit::sse::Xmm::X0;
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
-use crate::tlb::{IC_CLEAN, Layout, WRITE};
+use crate::tlb::{IC_CLEAN, Layout, READ, WRITE};
 use fyrun_arm64::arch as timer;
 use fyrun_arm64::{CpuState, Index, Instruction, Operand, Transfer};
 use fyrun_types::VmmError;
@@ -30,6 +30,7 @@ pub(crate) struct SysMode {
     pub(crate) uao: bool,
     pub(crate) core_regs: bool,
     pub(crate) uma: bool,
+    uci: bool,
     pub(crate) check_irq: bool,
     pub(crate) check_isr: bool,
     pub(crate) check_tlbi: bool,
@@ -65,6 +66,7 @@ impl SysMode {
         self.user = p.el == 0;
         self.uao = cpu.uao;
         self.uma = cpu.sys.sctlr_el1 & (1 << 9) != 0;
+        self.uci = cpu.sys.sctlr_el1 & (1 << 26) != 0;
         let counters = cpu.sys.cntkctl_el1 as u8 & 3;
         self.counters = if self.user { counters } else { 3 };
         self.no_dze = self.user && cpu.sys.sctlr_el1 & (1 << 14) == 0;
@@ -74,6 +76,10 @@ impl SysMode {
 
     pub(crate) fn allow_cache_zero(self) -> bool {
         !self.no_dze
+    }
+
+    pub(crate) fn allow_data_cache(self, invalidate_only: bool) -> bool {
+        !self.user || (!invalidate_only && self.uci)
     }
 }
 
@@ -211,11 +217,28 @@ pub(crate) extern "C" fn jit_cntvct_helper(ctx: &mut JitContext, id: u32) -> u64
 
 impl Encoder {
     pub(crate) fn ic_ivau(&mut self, pc: u64, word: u32, rt: u8, layout: Layout) {
+        self.cache_probe(pc, word, rt, IC_CLEAN, layout);
+    }
+
+    pub(crate) fn data_cache(
+        &mut self,
+        pc: u64,
+        word: u32,
+        rt: u8,
+        invalidate_only: bool,
+        layout: Layout,
+    ) {
+        // IVAC checks write permission but never stores or breaks a reservation.
+        let perm = if invalidate_only { WRITE } else { READ };
+        self.cache_probe(pc, word, rt, perm, layout);
+    }
+
+    fn cache_probe(&mut self, pc: u64, word: u32, rt: u8, perm: u32, layout: Layout) {
         // Preserve NZCV across the lookup and in the precise interpreter exit.
         self.stage_flags();
         self.get(Ax, rt, false);
         let mut sites = crate::exits::Sites::default();
-        self.lookup(1, false, IC_CLEAN, layout, &mut sites);
+        self.lookup(1, false, perm, layout, &mut sites);
         self.defer(
             crate::exits::Misses::plain(sites),
             pc,

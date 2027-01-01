@@ -21,14 +21,14 @@ fn head_exclusive(word: u32) -> bool {
         )
 }
 
-// Only allow ordinary loads and computations with no patched successors.
+// Loads, translation-only cache probes and computations with no patched successors.
 // Indirect branches use the caller's store-mode-specific IBTC.
 pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
-    use fyrun_arm64::Instruction::{Branch, IntExt, Integer, Nop};
+    use fyrun_arm64::Instruction::{Branch, Dc, Ic, IntExt, Integer, Nop};
     ir.nodes.iter().all(|node| {
         matches!(
             node.insn,
-            Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. })
+            Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. } | Dc { .. } | Ic { .. })
         ) || node.access.is_some_and(|a| a.transfer.load)
     })
 }

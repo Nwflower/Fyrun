@@ -155,12 +155,12 @@ impl CodeCache {
         }
     }
 
-    pub(super) fn data_page_state(&self, pa: u64, mask: u64, smp: bool) -> (bool, bool) {
+    pub(super) fn data_page_state(&self, pa: u64, mask: u64, allow_ic: bool) -> (bool, bool) {
         let Ok(cache) = self.read() else {
             return (true, false);
         };
         let code = cache.has_code(pa, mask);
-        let ic_clean = !smp
+        let ic_clean = allow_ic
             && !code
             && (cache.dirty_code_pages.is_empty()
                 || (0..=!mask >> 12).all(|i| !cache.dirty_code_pages.contains(&(pa + (i << 12)))));

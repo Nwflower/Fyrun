@@ -34,6 +34,9 @@ impl CacheCursor {
         }
         self.seen_pages = cache.published_pages.len();
         if self.seen_tail != cache.tail_seq {
+            // Only the latest tail can run under this read lock. Replaced
+            // prefixes have no entries, incoming edges or IBTC targets.
+            // A write-evicted prefix is covered by the dirty replay above.
             if let Some(tail) = &cache.tail {
                 fast.evict_physical_page_all(tail.key.physical_page);
             }

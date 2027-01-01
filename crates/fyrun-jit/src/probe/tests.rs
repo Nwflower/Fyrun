@@ -6,6 +6,49 @@ use fyrun_types::{Gpa, GuestMemory};
 use std::sync::Arc;
 
 #[test]
+fn cache_probes_reuse_smp_code_without_breaking_reservations() -> Result<(), VmmError> {
+    let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
+    let mut cpu = m.initial_cpu_state();
+    let pc = cpu.pc;
+    let data = pc + 0x8000;
+    (cpu.x[1], cpu.x[30]) = (data, pc + 4);
+    // Warm the translation, then repeat IVAC, CVAC, CVAU, CIVAC, IVAU, RET.
+    let words = [
+        0xf940_0020u32,
+        0xd508_7621,
+        0xd50b_7a21,
+        0xd50b_7b21,
+        0xd50b_7e21,
+        0xd50b_7521,
+        0xd65f_03c0,
+    ];
+    m.memory()
+        .write_gpa(Gpa(pc), words.map(u32::to_le_bytes).as_flattened())?;
+    let mut jit = Tier1JitEngine::new_shared(
+        m.config().exec_config,
+        m.vcpu_platform(0)?,
+        0,
+        Arc::new(SharedCodeCache::new(1 << 20)?),
+    )?;
+    jit.enable_telemetry();
+    jit.replace_state(cpu)?;
+    assert_eq!(jit.run(1)?.retired, 1);
+    assert_eq!(jit.run(6)?.retired, 6);
+    let warm = jit.stats();
+    assert_eq!((warm.slow_steps, warm.smp_guarded_entries), (1, 0));
+    m.monitor()
+        .record_with::<VmmError>(1, data, 8, || Ok(0))??;
+    assert_eq!(jit.run(6)?.retired, 6);
+    let guarded = jit.stats();
+    assert_eq!(guarded.smp_guarded_entries, 1);
+    assert_eq!(guarded.compiled_blocks, warm.compiled_blocks);
+    assert_eq!(guarded.slow_steps, warm.slow_steps);
+    assert_eq!(m.tlbi_broadcast_hub().ic_epoch(), 0);
+    assert_eq!(m.monitor().excl_reservations(), 1);
+    m.monitor().clear_vcpu(1)
+}
+
+#[test]
 fn smp_reuses_only_store_independent_unlinked_paths() -> Result<(), VmmError> {
     let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
     let mut cpu = m.initial_cpu_state();
