@@ -317,27 +317,6 @@ impl Encoder {
         }
     }
 
-    pub(crate) fn fast_address(
-        &mut self,
-        bytes: u8,
-        pair: bool,
-        permission: u32,
-        layout: Layout,
-        smp: bool,
-        misses: &mut Misses,
-    ) -> Result<(), VmmError> {
-        let guard = StoreGuard::from_mode(smp, false);
-        self.fast_address_with(
-            bytes,
-            pair,
-            permission,
-            layout,
-            guard,
-            AddrPolicy::ALIGNED,
-            misses,
-        )
-    }
-
     pub(crate) fn fast_address_guarded(
         &mut self,
         bytes: u8,

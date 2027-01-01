@@ -1,4 +1,5 @@
 //! Naturally aligned RAM only. Locked x86 operations also order acquire/release forms.
+use super::mem::StoreGuard;
 use crate::abi::{CTX, EXCL_LINES, RESIDENTS};
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
 use crate::exits::{Misses, Release};
@@ -18,9 +19,9 @@ impl Encoder {
         words: &[u32],
         t: AtomicInsn,
         layout: Layout,
-        smp: bool,
+        guard: StoreGuard,
     ) -> Result<usize, VmmError> {
-        let misses = self.prepare_lse(t.rn, t.bytes, layout, smp)?;
+        let misses = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
         self.record_access(misses, pc, words[0]);
         self.rmw(t);
         // Extend the pin only across consecutive, infallible operations
@@ -51,7 +52,7 @@ impl Encoder {
             last = next;
             count += 1;
         }
-        if smp {
+        if guard == StoreGuard::Smp {
             self.release_resident();
         }
         Ok(count)
@@ -62,7 +63,7 @@ impl Encoder {
         rn: u8,
         bytes: u8,
         layout: Layout,
-        smp: bool,
+        guard: StoreGuard,
     ) -> Result<Misses, VmmError> {
         let mut misses = Misses::default();
         self.get(Ax, rn, true);
@@ -70,7 +71,7 @@ impl Encoder {
             self.test_al(15);
             misses.plain.push(self.jump(Some(Cc::NotEqual)));
         }
-        if smp {
+        if guard == StoreGuard::Smp {
             self.lookup(bytes, false, ATOMIC | WRITE, layout, &mut misses.plain);
             self.mov(R9, Ax, true);
             self.physical_address(R9);
@@ -92,7 +93,9 @@ impl Encoder {
             });
             self.host_address();
         } else {
-            self.fast_address(bytes, false, ATOMIC | WRITE, layout, false, &mut misses)?;
+            // In lock-free SMP, reservation publication drains this native
+            // entry first. Slow hardware RMWs can interleave at host atomics.
+            self.fast_address_guarded(bytes, false, ATOMIC | WRITE, layout, guard, &mut misses)?;
         }
         Ok(misses)
     }
@@ -192,11 +195,11 @@ impl Encoder {
         word: u32,
         t: CasLoop,
         layout: Layout,
-        smp: bool,
+        guard: StoreGuard,
     ) -> Result<(), VmmError> {
         // Finish allocating reads before any guard. R11 survives lookup and resident publication.
         self.get(R11, t.rs, false);
-        let mut misses = self.prepare_lse(t.rn, t.bytes, layout, smp)?;
+        let mut misses = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
         self.mov(R9, R11, true);
         if matches!(t.update, Update::Logic(Alu::And)) {
             self.not(R9, true);
@@ -227,7 +230,7 @@ impl Encoder {
             misses.plain.push(failed);
         }
         self.patch(committed, self.label())?;
-        if smp {
+        if guard == StoreGuard::Smp {
             self.release_resident();
         }
         self.record_access(misses, pc, word);

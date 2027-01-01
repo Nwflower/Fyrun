@@ -138,6 +138,22 @@ impl FastTlb {
             ..Self::default()
         }
     }
+
+    // Match the aligned lookup. Reservations, busy stripes and CAS retries
+    // can fall back with an eligible translation still in this slot.
+    pub fn atomic_miss(
+        &self,
+        layout: Layout,
+        (bytes, va, load, exclusive): (u8, u64, bool, bool),
+    ) -> bool {
+        let slot = layout.index(va);
+        let entry = &self.entries[slot];
+        let tag = if load { entry.rd_tag } else { entry.wr_tag };
+        let lookup_tag = va & ((u64::MAX << layout.shift(va)) | u64::from(bytes - 1));
+        let required = if exclusive { EXCLUSIVE } else { ATOMIC };
+        tag != lookup_tag || u32::from(self.eligibility[slot]) & required == 0
+    }
+
     pub fn invalidate(&mut self, i: usize) {
         self.entries[i] = Entry::default();
         self.eligibility[i] = 0;
