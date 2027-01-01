@@ -53,14 +53,12 @@ Guides in Chinese · [Setup and examples](docs/guides/quickstart.md) · [CLI and
 
 We tested 12 workloads on an i7-12700K with one vCPU. The three ARM64 engines used the same kernel and guest image for each workload. Each ranked time comes from one validated run that passed the noise check.
 
-**Times are in milliseconds. Lower is better within each row.** Only the ARM64 columns are ranked. The gray column shows FyRun on x86-64 with WHP for reference. An asterisk marks a run that exceeded the 15% background CPU limit.
+**Times are in milliseconds. Lower is better within each row.** Only the ARM64 columns are ranked. The gray column shows FyRun on x86-64 with WHP for reference. All ARM64 and x86-64 groups passed the 15% background CPU limit.
 
 <picture>
   <source media="(max-width: 700px)" srcset="docs/assets/bench-linux-compact.svg" />
   <img src="docs/assets/bench-linux.svg" width="100%" alt="12 Linux workloads ranked across FyRun, Rootstock and QEMU on ARM64, with unranked FyRun x86-64 times" />
 </picture>
-
-The ARM64 Git checkout times include about five seconds of hostname resolution. The x86-64 run used the corrected fixture with a local Git identity. The corrected ARM64 runs exceeded the noise limit.
 
 [ARM64 measurements and sources](tools/bench/baselines/README.md) · [x86-64 reference](tools/bench/baselines/x86_64.md) · [Reproduce](tools/bench/README.md)
 

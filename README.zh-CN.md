@@ -51,14 +51,12 @@ Windows x64 上可用 `fyrun arm64 --engine whp --cpus 1` 试用硬件辅助翻�
 
 在 i7-12700K 上用单个 vCPU 测试了 12 项负载。同一项目的三个 ARM64 引擎共用内核与客体镜像，各取一次通过校验和噪声检查的结果。
 
-**表中耗时以毫秒为单位。同一行内，数值越小越快。** 仅 ARM64 三列参与排名。灰色列为 FyRun 通过 WHP 运行 x86-64 的参考耗时，星号表示后台 CPU 占用超过 15% 的门槛。
+**表中耗时以毫秒为单位。同一行内，数值越小越快。** 仅 ARM64 三列参与排名。灰色列为 FyRun 通过 WHP 运行 x86-64 的参考耗时，所有 ARM64 与 x86-64 分组均已通过 15% 后台 CPU 噪声门槛。
 
 <picture>
   <source media="(max-width: 700px)" srcset="docs/assets/bench-linux-compact.zh-CN.svg" />
   <img src="docs/assets/bench-linux.zh-CN.svg" width="100%" alt="12 项 Linux 负载的 ARM64 耗时排名，含 FyRun、Rootstock 和 QEMU，另列不参与排名的 FyRun x86-64 参考耗时" />
 </picture>
-
-图中 ARM64 的 Git 检出耗时含约 5 秒的主机名解析等待。x86-64 已使用修正后的夹具，修正后的 ARM64 数据尚未通过噪声检查。
 
 [ARM64 数据与来源](tools/bench/baselines/README.md) · [x86-64 参考数据](tools/bench/baselines/x86_64.md) · [复现方法](tools/bench/README.md)
 

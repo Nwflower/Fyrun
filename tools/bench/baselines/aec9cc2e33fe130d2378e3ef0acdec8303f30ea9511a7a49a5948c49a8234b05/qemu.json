@@ -1,0 +1,50 @@
+{
+  "run": "20270101T022234Z-9e4728fd",
+  "status": "OK",
+  "engine": "qemu",
+  "cores": 1,
+  "rotation": null,
+  "noise_samples": 7,
+  "noisy_samples": 0,
+  "signature": "aec9cc2e33fe130d2378e3ef0acdec8303f30ea9511a7a49a5948c49a8234b05",
+  "times": {
+    "boot": 2833.8943,
+    "sqlite_main": 377.1605,
+    "git_checkout": 165.0279
+  },
+  "artifacts": {
+    "qemu-system-aarch64.exe": "beae169370053847ed82c4893aa8377f888a7d7422d3994a0d83abc36569e6f8"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "fe9a750980ac424952af735537d773a0ad665e5bac6644d6afecaa541bd1c270",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 0.32,
+  "peak_background_cpu_pct": 9.283,
+  "wall_ms": 3563.7084,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-rpi",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi",
+      "variant": "adapted"
+    },
+    "sqlite_main": {
+      "version": "3.50.4",
+      "source": "https://github.com/sqlite/sqlite/blob/version-3.50.4/test/speedtest1.c",
+      "variant": "upstream"
+    },
+    "git_checkout": {
+      "version": "Git 2.49.1 / SQLite 3.50.4",
+      "source": "https://git-scm.com/docs/git",
+      "variant": "adapted"
+    }
+  }
+}

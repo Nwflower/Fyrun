@@ -13,17 +13,17 @@ ENGINES = {"fyrun": "FyRun JIT", "rootstock": "Rootstock WHP", "qemu": "QEMU TCG
 # contributes the boot observation, since archive size affects startup time.
 FIXTURES = {
     "gcc,process,blas": "3c80ad5d211a35c47a028460ead662e23a30fa21bb0cfe2738d54b99fcdde0e7",
-    "sqlite,git": "5d4fee9afd27bce513612e3d224109c58bdbfb0e7c980caf797ed36c2574c984",
+    "sqlite,git": "aec9cc2e33fe130d2378e3ef0acdec8303f30ea9511a7a49a5948c49a8234b05",
     "zstd,faults,cow,jit": "83d18f60bf99ae7f18b85fb3b0ecef89dbe2a7ba1ba9f09eff6117cbaf8510ad",
     "service,tcp": "a8ed2e694bf8de88926c06276d0236193cc20308a2037572da5fff2983b74df2",
 }
 # Use the published Quick groups in the same order as ARM64. Unqualified
 # observations live outside the baseline directory and must keep their marker.
 X86_REFERENCES = {
-    "gcc,process,blas": "references/20261231T145718Z-e4970b65.json",
+    "gcc,process,blas": "baselines/5ead05492226aed781a75ac7f5b2e641e2fd225f2ac76fd47042346c2e4e61ba/fyrun.json",
     "sqlite,git": "baselines/14d079b86157762b303840e45546045e9f7b5b73728231882551118d2a1f24c2/fyrun.json",
     "zstd,faults,cow,jit": "baselines/09dd0ed6a2bac7d3c50b3bfab0cd609e05d897acd847c7cc7b77daa3e2c6d5e2/fyrun.json",
-    "service,tcp": "references/20261231T145720Z-8ee2ade8.json",
+    "service,tcp": "baselines/957f11cc41dce95e46d060eaa70f12568a453291793b11015abedad941399188/fyrun.json",
 }
 ROWS = {
     "boot": "Linux boot",
