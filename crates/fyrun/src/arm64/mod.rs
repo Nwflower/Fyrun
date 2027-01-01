@@ -2,6 +2,7 @@ pub(crate) mod args;
 mod channels;
 mod devices;
 pub(crate) mod io;
+mod lifecycle;
 mod monitor;
 mod placement;
 pub(crate) mod run;

@@ -15,7 +15,6 @@ fn table_driven_engine_selection() {
     }
     let base = SelectionInput {
         request: EngineRequest::Auto,
-        prefer_monitor: true,
         monitor_probe: MonitorProbe::Ready,
         explicit_monitor_path: false,
         jit_supported: true,
@@ -28,15 +27,6 @@ fn table_driven_engine_selection() {
             input: base,
             expected: Ok(SelectedEngine::Monitor),
             reason_contains: Some("WHP and monitor image available"),
-        },
-        Case {
-            name: "auto_keeps_jit_when_prefer_monitor_false",
-            input: SelectionInput {
-                prefer_monitor: false,
-                ..base
-            },
-            expected: Ok(smp_jit()),
-            reason_contains: Some("default JIT"),
         },
         Case {
             name: "auto_falls_back_when_whp_missing",
@@ -93,6 +83,27 @@ fn table_driven_engine_selection() {
             reason_contains: Some("--load-state"),
         },
         Case {
+            name: "auto_with_explicit_monitor_and_load_state_selects_jit",
+            input: SelectionInput {
+                explicit_monitor_path: true,
+                monitor_blocker: Some("--load-state"),
+                ..base
+            },
+            expected: Ok(smp_jit()),
+            reason_contains: Some("--load-state"),
+        },
+        Case {
+            name: "auto_with_explicit_monitor_and_load_state_ignores_missing_image",
+            input: SelectionInput {
+                explicit_monitor_path: true,
+                monitor_probe: MonitorProbe::ImageMissing,
+                monitor_blocker: Some("--load-state"),
+                ..base
+            },
+            expected: Ok(smp_jit()),
+            reason_contains: Some("--load-state"),
+        },
+        Case {
             name: "auto_falls_back_on_trace_pc",
             input: SelectionInput {
                 monitor_blocker: Some("--trace-pc"),
@@ -112,9 +123,8 @@ fn table_driven_engine_selection() {
             reason_contains: Some("--profile"),
         },
         Case {
-            name: "auto_with_explicit_monitor_path_uses_monitor_even_if_prefer_false",
+            name: "auto_with_explicit_monitor_path_uses_monitor",
             input: SelectionInput {
-                prefer_monitor: false,
                 explicit_monitor_path: true,
                 ..base
             },
@@ -135,7 +145,6 @@ fn table_driven_engine_selection() {
             name: "explicit_monitor_succeeds_when_ready",
             input: SelectionInput {
                 request: EngineRequest::Monitor,
-                prefer_monitor: false,
                 ..base
             },
             expected: Ok(SelectedEngine::Monitor),
@@ -269,7 +278,6 @@ fn table_driven_engine_selection() {
 
 #[test]
 fn default_monitor_candidates_check_share_then_exe_dir() {
-    const { assert!(PREFER_MONITOR_DEFAULT) };
     let exe = Path::new("/opt/fyrun/bin/fyrun");
     assert_eq!(
         candidate_monitor_paths(exe),

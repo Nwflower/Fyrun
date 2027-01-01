@@ -1,6 +1,10 @@
 //! ARM64 command policy, host I/O, watchdog, and outcome reporting.
 use super::args::{Arm64Args, plan_placement};
-use super::io::{SerialSink, flush_writable_disks};
+use super::io::flush_writable_disks;
+use super::lifecycle::{
+    capture_screenshot, compute_deadline, create_serial_sink, is_stdio_control, prepare_session,
+    write_dtb_if_requested,
+};
 use super::monitor;
 use super::select::{SelectedEngine, resolve_runtime};
 pub(super) use super::snapshot::{PAGE, combine, publish_with, save_snapshot, validate_new_target};
@@ -9,12 +13,10 @@ use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
 use crate::shared::device_resources::ensure_distinct_disks;
 use fyrun_machine_arm64::platform::{
     boot_video::capture_boot_video_ppm,
-    session::{LaunchOptions, RunOptions, RunningSession, ServiceExit},
+    session::{RunOptions, RunningSession, ServiceExit},
 };
 use fyrun_machine_arm64::{CpuState, ExitReason, SmpEngineKind, SmpRunOutcome};
-use fyrun_types::{Gpa, GuestMemory, VmmError};
-use std::fs::File;
-use std::io::Write;
+use fyrun_types::VmmError;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -292,90 +294,34 @@ fn execute(
     whp_reported: &mut bool,
 ) -> Result<u8> {
     validate_outputs_and_disks(&a)?;
-    let initrd_range = plan.chosen.initrd_range;
-    let mut writable_disks = Vec::new();
-    let (backends, forwards) =
-        super::devices::prepare_backends(&mut a, plan.chosen, library, &mut writable_disks)?;
-    let stdio_control = matches!(
-        a.control,
-        Some(fyrun_control::protocol::ControlEndpointSpec::Stdio)
-    );
-    let launch = LaunchOptions {
-        control: a.control.take(),
-        forwards,
-        window: a.boot.take_window(),
-        native_display: a.boot.display,
-        vsock: a.vsock_cid.map(|cid| (cid, a.vsock_socket.take())),
-        console_port: a.devices.console.map(str::to_owned),
-        disable_snapshots: false,
-    };
-    let mut zeros = Vec::new();
-    let session = launch.prepare(plan.cfg, backends, |machine| {
-        zeros.push((machine.fdt_pa(), machine.fdt().len()));
-        let mut kernel = plan.kernel;
-        if a.xnu {
-            kernel = super::args::install_xnu(machine, &a, &plan.image, plan.load_addr)?;
-            // The sparse snapshot omits zero pages, including any cleared Mach-O segments.
-            if a.load_state.is_some() {
-                zeros = vec![(
-                    fyrun_machine_arm64::platform::RAM_BASE,
-                    a.config.platform.ram_size as usize,
-                )];
-            }
-        } else if !plan.image.is_empty() {
-            if machine.fdt().len() != plan.fdt_len {
-                return Err(err("generated FDT length changed unexpectedly"));
-            }
-            machine
-                .memory()
-                .write_gpa(Gpa(plan.load_addr), &plan.image)?;
-            zeros.push((plan.load_addr, plan.image.len()));
-            if let Some((start, ref bytes)) = plan.initrd {
-                machine.memory().write_gpa(Gpa(start), bytes)?;
-                zeros.push((start, bytes.len()));
-            }
-        }
-        super::args::install_blobs(machine, &a, kernel, initrd_range, &mut zeros)
-    })?;
-    let machine = Arc::clone(session.machine());
+    let stdio_control = is_stdio_control(&a);
+    let prepared = prepare_session(&mut a, plan, library, false)?;
+    let writable_disks = prepared.writable_disks;
+    let machine = Arc::clone(prepared.session.machine());
     validate_smp_engine(&mut engine, requested, &machine)?;
+    eprintln!(
+        "[fyrun] ARM64 requested_engine={requested} selected_engine={} reason=\"{reason}\" simd_cap={:?} restore={}",
+        engine_name(engine),
+        machine.host_simd_cap(),
+        a.load_state.is_some()
+    );
     let session = match a.load_state {
-        Some(path) => session.restore(path, &zeros)?,
-        None => session,
+        Some(path) => prepared.session.restore(path, &prepared.zeros)?,
+        None => prepared.session,
     };
-    if let Some(p) = a.dtb_out {
-        publish_with(p, "dtb", |out| out.write_all(machine.fdt()).map_err(err))?;
-    }
+    write_dtb_if_requested(&a, &machine)?;
     let stop_cause = Arc::new(AtomicU8::new(STOP_NONE));
     let stop_sent = Arc::new(AtomicBool::new(false));
     let (match_cause, match_sent) = (Arc::clone(&stop_cause), Arc::clone(&stop_sent));
-    let log = a
-        .serial_log
-        .map(File::create_new)
-        .transpose()
-        .map_err(err)?;
-    let serial = Arc::new(SerialSink::new(
-        log,
-        a.quiet_serial || stdio_control,
-        a.expect,
-        Arc::clone(machine.wake()),
-        move || {
-            if match_sent
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                match_cause.store(STOP_EXPECT, Ordering::Release);
-            }
-        },
-    )?);
-    let deadline = a
-        .timeout
-        .map(|d| {
-            Instant::now()
-                .checked_add(d)
-                .ok_or_else(|| err("--timeout-secs overflows host clock"))
-        })
-        .transpose()?;
+    let serial = create_serial_sink(&a, stdio_control, &machine, move || {
+        if match_sent
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            match_cause.store(STOP_EXPECT, Ordering::Release);
+        }
+    })?;
+    let deadline = compute_deadline(&a)?;
     let mut session = session.start(&writable_disks)?;
     let run_res = (|| {
         let mut rx = serial.start_rx(a.boot.rx.take_steps(), Arc::clone(machine.uart()))?;
@@ -391,12 +337,6 @@ fn execute(
         report_whp(outcome, whp_reported);
         report_diagnostics(outcome, stop_cause.load(Ordering::Acquire));
     }
-    eprintln!(
-        "[fyrun] ARM64 requested_engine={requested} selected_engine={} reason=\"{reason}\" simd_cap={:?} restore={}",
-        engine_name(engine),
-        machine.host_simd_cap(),
-        a.load_state.is_some()
-    );
     let mut exit = ServiceExit::default();
     let run_res = combine(run_res, session.finish().map(|result| exit = result));
     let run_res = combine(
@@ -423,12 +363,7 @@ fn execute(
         save_snapshot(&machine, &collected, p)?;
     }
     if let Some(path) = a.boot.screenshot {
-        let frame = machine.gpu_display(0)?;
-        if !frame.active {
-            return Err(err("--screenshot-out: inactive scanout 0"));
-        }
-        let png = frame.encode_png()?;
-        publish_with(path, "png", |out| out.write_all(&png).map_err(err))?;
+        capture_screenshot(&machine, path)?;
     }
     let (code, summary_reason) = classify_exit(&outcome, a.expect.is_some(), summary.matched)?;
     let (code, summary_reason) = if exit.reboot && a.expect.is_none() {

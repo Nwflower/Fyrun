@@ -4,10 +4,6 @@ use fyrun_machine_arm64::{PauthPolicy, SmpEngineKind};
 #[cfg(any(all(windows, target_arch = "x86_64", feature = "rootstock"), test))]
 use std::path::{Path, PathBuf};
 
-/// Default ARM64 `auto` selection prefers Rootstock Monitor on Windows x86-64 when WHP and a
-/// valid monitor image are available, falling back to JIT otherwise.
-pub(crate) const PREFER_MONITOR_DEFAULT: bool = true;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EngineRequest {
     Auto,
@@ -49,7 +45,6 @@ pub(crate) enum MonitorProbe {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SelectionInput {
     pub(crate) request: EngineRequest,
-    pub(crate) prefer_monitor: bool,
     pub(crate) monitor_probe: MonitorProbe,
     pub(crate) explicit_monitor_path: bool,
     pub(crate) jit_supported: bool,
@@ -180,6 +175,14 @@ pub(crate) fn select_arm64_engine(
             })
         }
         EngineRequest::Auto => {
+            // Snapshot restore always routes to JIT/interpreter under `auto`, even if `--monitor`
+            // is also supplied by a launcher.
+            if input.monitor_blocker == Some("--load-state") {
+                return Ok(SelectionDecision {
+                    engine: fallback_smp(input.jit_supported, input.sse2_on_avx2_host),
+                    reason: blocker_fallback_reason("--load-state"),
+                });
+            }
             if input.explicit_monitor_path {
                 if let Some(blocker) = input.monitor_blocker {
                     return Err(SelectionError::Cli(format!(
@@ -198,36 +201,25 @@ pub(crate) fn select_arm64_engine(
                     probe_detail,
                 ));
             }
-            if input.prefer_monitor {
-                if input.monitor_blocker.is_none() && input.monitor_probe == MonitorProbe::Ready {
-                    return Ok(SelectionDecision {
-                        engine: SelectedEngine::Monitor,
-                        reason: "auto: WHP and monitor image available",
-                    });
-                }
-                let reason = if let Some(blocker) = input.monitor_blocker {
-                    blocker_fallback_reason(blocker)
-                } else {
-                    match input.monitor_probe {
-                        MonitorProbe::FeatureDisabled => "auto: rootstock feature disabled",
-                        MonitorProbe::UnsupportedPlatform => "auto: host is not Windows x86-64",
-                        MonitorProbe::WhpUnavailable => "auto: WHP unavailable",
-                        MonitorProbe::ImageMissing => "auto: monitor image not found",
-                        MonitorProbe::ImageInvalid => "auto: monitor image invalid",
-                        MonitorProbe::Ready => "auto: default JIT",
-                    }
-                };
-                let engine = fallback_smp(input.jit_supported, input.sse2_on_avx2_host);
-                return Ok(SelectionDecision { engine, reason });
+            if input.monitor_blocker.is_none() && input.monitor_probe == MonitorProbe::Ready {
+                return Ok(SelectionDecision {
+                    engine: SelectedEngine::Monitor,
+                    reason: "auto: WHP and monitor image available",
+                });
             }
-            let engine = fallback_smp(input.jit_supported, input.sse2_on_avx2_host);
-            let reason = if input.jit_supported && input.sse2_on_avx2_host {
-                "auto: SSE2 profile on AVX2 host requires interp"
-            } else if input.jit_supported {
-                "auto: default JIT"
+            let reason = if let Some(blocker) = input.monitor_blocker {
+                blocker_fallback_reason(blocker)
             } else {
-                "auto: default interpreter"
+                match input.monitor_probe {
+                    MonitorProbe::FeatureDisabled => "auto: rootstock feature disabled",
+                    MonitorProbe::UnsupportedPlatform => "auto: host is not Windows x86-64",
+                    MonitorProbe::WhpUnavailable => "auto: WHP unavailable",
+                    MonitorProbe::ImageMissing => "auto: monitor image not found",
+                    MonitorProbe::ImageInvalid => "auto: monitor image invalid",
+                    MonitorProbe::Ready => "auto: default JIT",
+                }
             };
+            let engine = fallback_smp(input.jit_supported, input.sse2_on_avx2_host);
             Ok(SelectionDecision { engine, reason })
         }
     }
@@ -318,7 +310,7 @@ pub(crate) fn resolve_runtime(
     crate::shared::cli_args::AppError,
 > {
     let should_probe = a.engine == EngineRequest::Monitor
-        || (a.engine == EngineRequest::Auto && (a.monitor.is_some() || PREFER_MONITOR_DEFAULT));
+        || (a.engine == EngineRequest::Auto && a.load_state.is_none());
     let (monitor_probe, opened_monitor, probe_detail) = if should_probe {
         super::monitor::probe_monitor(a.monitor)
     } else {
@@ -327,7 +319,6 @@ pub(crate) fn resolve_runtime(
     let decision = select_arm64_engine(
         SelectionInput {
             request: a.engine,
-            prefer_monitor: PREFER_MONITOR_DEFAULT,
             monitor_probe,
             explicit_monitor_path: a.monitor.is_some(),
             jit_supported: cfg!(all(
