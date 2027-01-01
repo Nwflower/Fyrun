@@ -7,7 +7,7 @@ const IBTC_WORDS: usize = IBTC_LEN / 64;
 const IBTC_BLOOM_WORDS: usize = 8;
 
 #[inline]
-fn page_key(va: u64, shift: u8) -> u64 {
+pub(super) fn page_key(va: u64, shift: u8) -> u64 {
     (va & 0x00ff_ffff_ffff_ffff) >> shift
 }
 

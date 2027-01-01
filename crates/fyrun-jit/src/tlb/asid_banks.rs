@@ -2,7 +2,8 @@
 //! live ASID owns at most one way. With `A1 = 1`, ways are keyed by the full
 //! `(asid, ttbr0, ttbr1)` tag so KPTI and `cpu_do_switch_mm` preserve warm banks.
 use super::ibtc::IbtcState;
-use super::{Entry, FastTlb, Layout, Slot, asid};
+pub(super) use super::ibtc::page_key;
+use super::{Entry, FAST_WAYS, FastTlb, Layout, Slot, TlbSet, asid};
 use crate::abi::{IBTC_LEN, IbtcEntry};
 use crate::engine::IbtcContext;
 use crate::ram::Ram;
@@ -13,6 +14,7 @@ const BANK_COUNT: usize = 3;
 const BANK_EL0: usize = 0;
 const BANK_EL1_PAN0: usize = 1;
 const BANK_EL1_PAN1: usize = 2;
+
 
 #[inline]
 fn bank_index(el: u8, pan: bool) -> usize {
@@ -160,7 +162,7 @@ pub(crate) struct FastTlbBanks {
     guarded_ibtc: IbtcState,
     guarded_key: Option<(usize, usize, Option<BankTag>, IbtcContext)>,
     lru_clock: u64,
-    empty_entries: Vec<Entry>,
+    empty_sets: Vec<TlbSet>,
 }
 
 impl std::ops::Index<usize> for FastTlbBanks {
@@ -180,13 +182,13 @@ impl FastTlbBanks {
             guarded_ibtc: IbtcState::new(),
             guarded_key: None,
             lru_clock: 0,
-            empty_entries: vec![Entry::default(); count],
+            empty_sets: vec![TlbSet::default(); count / FAST_WAYS],
         }
     }
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.empty_entries.len()
+        self.empty_sets.len() * FAST_WAYS
     }
     #[inline]
     fn active_bank(&self) -> &TlbBank {
@@ -545,16 +547,16 @@ impl FastTlbBanks {
     pub fn el0_entries_ptr(&self) -> *const Entry {
         let el0 = self.el0_tlb();
         if self.active_bank == BANK_EL0 || el0.same_domain_for(self.active_tlb(), 0, false) {
-            el0.entries.as_ptr()
+            el0.entries_ptr()
         } else {
-            self.empty_entries.as_ptr()
+            self.empty_sets.as_ptr().cast()
         }
     }
     #[inline]
     pub fn invalidate_if_pa_conflict(&mut self, layout: Layout, pc: u64, pa: u64) {
         let tlb = self.active_tlb_mut();
         if tlb.conflicts_pa(layout, pc, pa) {
-            tlb.invalidate(layout.index(pc));
+            tlb.invalidate_matching_va(pc, layout.shift(pc), false);
         }
     }
 }

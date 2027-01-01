@@ -121,7 +121,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             .tlbi_sync()
             .map(|h| (h.clone(), h.epoch_flag()));
         let remote_ic_epoch = tlbi_sync.as_ref().map_or(0, |(h, _)| h.ic_epoch());
-        let count = (config.tlb_entries_per_vcpu as usize / 4).min(1024);
+        let count = (config.tlb_entries_per_vcpu as usize / 4).clamp(crate::tlb::FAST_WAYS, 1024);
         let simd = Simd::detect(fyrun_types::HostSimdCap::Auto);
         Ok(Self {
             irq_flag: vm.platform().irq_flag(vcpu),

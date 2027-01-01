@@ -45,9 +45,9 @@ fn private_miss_recycles_arena_and_evicts_only_the_code_page() -> Result<(), Vmm
             flags: READ | WRITE,
             asid: 0,
         };
-        assert!(jit.fast.active_tlb_mut().install(layout.index(page), slot));
+        assert!(jit.fast.active_tlb_mut().install(layout, slot));
     }
-    assert_eq!(jit.fast.active_tlb().entries[layout.index(pc)].wr_tag, pc);
+    assert_eq!(jit.fast.active_tlb().entry(layout.slot_base(pc)).wr_tag, pc);
 
     assert_eq!(jit.run(2)?.retired, reference.run(2)?.retired);
     assert_eq!(jit.state().pc, reference.state().pc);
@@ -62,11 +62,11 @@ fn private_miss_recycles_arena_and_evicts_only_the_code_page() -> Result<(), Vmm
         (2, 1, 0)
     );
     assert_eq!(
-        jit.fast.active_tlb().entries[layout.index(pc)].wr_tag,
+        jit.fast.active_tlb().entry(layout.slot_base(pc)).wr_tag,
         u64::MAX
     );
     assert_eq!(
-        jit.fast.active_tlb().entries[layout.index(data)].wr_tag,
+        jit.fast.active_tlb().entry(layout.slot_base(data)).wr_tag,
         data
     );
     Ok(())
@@ -170,7 +170,11 @@ fn call_stack_layout() -> Result<(), VmmError> {
         assert!(block.hot_len < block.code.bytes.len());
         let code = &block.code;
         for (site, target) in &code.cold_sites {
-            assert!(site.0 + 4 <= block.hot_len && *target >= block.hot_len);
+            if site.0 < block.hot_len {
+                assert!(site.0 + 4 <= block.hot_len && *target >= block.hot_len);
+            } else {
+                assert!(site.0 + 4 <= code.bytes.len() && *target < code.bytes.len());
+            }
         }
         assert!(!code.pc_leave_sites.is_empty());
         assert!(

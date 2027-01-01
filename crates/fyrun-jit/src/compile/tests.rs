@@ -203,3 +203,33 @@ fn short_budget_publication_and_smp_transition() -> Result<(), VmmError> {
     assert_eq!(jit.fast.active_ibtc()[slot].pc, pc);
     Ok(())
 }
+
+#[test]
+fn scalar_fast_tlb_hot_size() -> Result<(), VmmError> {
+    // Measured on the direct-mapped 1024-entry layout. Each compiled
+    // block has two five-byte stat updates when counters are enabled.
+    let stats = cfg!(any(debug_assertions, feature = "jit-stats"));
+    let layout = super::Layout::new(&fyrun_arm64::CpuState::default(), 1024);
+    for (words, hot, cold) in [
+        (&[0xf940_0024][..], 86, 43),
+        (&[0xf900_0044], 100, 53),
+        (&[0xf940_0024, 0xf900_0044], 153, 89),
+    ] {
+        let block = super::compile(
+            0,
+            words,
+            layout,
+            fyrun_arm64::PauthPolicy::NullCompat,
+            false,
+            Default::default(),
+        )?;
+        let cold_len = block.code.bytes.len() - block.hot_len;
+        println!("{words:x?} hot={} cold={cold_len}", block.hot_len);
+        assert_eq!(block.hot_len, hot - if stats { 0 } else { 10 });
+        assert_eq!(
+            cold_len,
+            cold + 19 * words.len() - if !stats && words.len() == 2 { 5 } else { 0 }
+        );
+    }
+    Ok(())
+}

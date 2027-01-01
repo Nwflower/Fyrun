@@ -179,7 +179,7 @@ pub struct JitContext {
     pub excl_active: u32,
     pub smp: bool,
     pub exit_edge: u8,
-    pub eligibility: *const u8,
+    pub eligibility_bias: usize,
     pub pauth_policy: PauthPolicy,
     pub fpsr: u32,
     pub fpcr: u32,
@@ -244,7 +244,7 @@ ctx_off!(
     SLOW => slow, EXIT_EDGE => exit_edge, IRQ_PENDING => irq_pending, ISR_PENDING => isr_pending, RESIDENTS => residents, EXCL_LINES => excl_lines,
     EXCLUSIVE_FN => exclusive_fn, LSE_FN => lse_fn, TLBI_EPOCH_PTR => tlbi_epoch_ptr, TLBI_SEEN => tlbi_seen,
     IRQ_ENABLED => irq_enabled, FPCR => fpcr, SAVED => saved_mxcsr, CLEAN => clean_mxcsr,
-    STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY => eligibility,
+    STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY_BIAS => eligibility_bias,
     FP_ENABLED => fp_enabled, PAUTH_FN => pauth_fn, CRYPTO_FN => crypto_fn, NEON_FN => neon_fn,
     IBTC => ibtc, TRAP_FN => trap_fn, ENTRY => entry, FAST_EL0 => fast_el0,
     SP_EL1 => sp_el1, SPSEL => spsel,
@@ -290,13 +290,23 @@ impl Drop for TrapGuard<'_> {
 impl JitContext {
     pub(super) fn bind_bank(&mut self, fast: &super::tlb::banks::FastTlbBanks, guarded: bool) {
         self.fast_el0 = fast.el0_entries_ptr();
-        self.fast = fast.active_tlb().entries.as_ptr();
-        self.eligibility = fast.active_tlb().eligibility.as_ptr();
+        self.bind_entries(
+            fast.active_tlb().entries_ptr(),
+            fast.active_tlb().eligibility.as_ptr(),
+        );
         self.ibtc = if guarded {
             fast.guarded_ibtc().as_ptr()
         } else {
             fast.active_ibtc().as_ptr()
         };
+    }
+
+    // Sets are aligned to twice the entry size, so pre-subtracting the
+    // scaled base here saves a SUB on every atomic, exclusive and IVAU hit.
+    pub(super) fn bind_entries(&mut self, fast: *const Entry, eligibility: *const u8) {
+        self.fast = fast;
+        self.eligibility_bias =
+            (eligibility as usize).wrapping_sub(fast as usize / size_of::<Entry>());
     }
 
     pub fn empty() -> Self {
@@ -330,7 +340,7 @@ impl JitContext {
             fp_enabled: 0,
             excl_active: 0,
             smp: false,
-            eligibility: std::ptr::null(),
+            eligibility_bias: 0,
             pauth_policy: PauthPolicy::NullCompat,
             fpsr: 0,
             fpcr: 0,

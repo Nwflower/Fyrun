@@ -159,7 +159,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         if t.rn == 31 && layout.check_sp && cpu.sp() & 15 != 0 {
             return false;
         }
-        let entry = self.fast[layout.index(va)];
+        let entry = self.fast[layout.set_index(va)];
         let sys = &cpu.sys;
         let asid = if sys.sctlr_el1 & 1 == 0 {
             0
@@ -266,7 +266,7 @@ mod tests {
             assert_eq!(jit.stats().smp_guarded_entries, 3);
             assert_eq!(p.edge_counts.iter().sum::<u64>(), p.total());
             assert_eq!(p.atomic_mode_counts, [0, p.total()]);
-            assert_eq!(p.atomic_edge_counts[ExitEdge::TlbEligibility as usize], 1);
+            assert_eq!(p.atomic_edge_counts[ExitEdge::TlbTagOrAlign as usize], 1);
             assert_eq!(p.atomic_edge_counts[ExitEdge::GateOrReserved as usize], 0);
             // A different page forces a lock-free LDADD refill.
             let state = jit.vm.native_entry().cpu;

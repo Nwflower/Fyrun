@@ -187,26 +187,6 @@ fn sysreg_flushes_all(id: u16) -> bool {
     matches!(id, 0xc080 | 0xc082 | 0xc102 | 0xc510 | 0xc708 | 0xc214)
 }
 
-fn invalidate_span(
-    bank: &mut super::FastTlb,
-    layout: Layout,
-    va: u64,
-    len: u64,
-    mask: u64,
-) -> (usize, bool) {
-    let slot = layout.index(va);
-    bank.invalidate(slot);
-    let end_va = va.wrapping_add(len.saturating_sub(1));
-    let crosses = (va ^ end_va) & mask != 0;
-    if crosses {
-        let end_slot = layout.index(end_va);
-        if end_slot != slot {
-            bank.invalidate(end_slot);
-        }
-    }
-    (slot, crosses)
-}
-
 impl<P: JitPlatform> Tier1JitEngine<P> {
     fn tlbi_changed(&self) -> bool {
         self.vm
@@ -250,9 +230,11 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let Some(index) = fw_win.index(page.pa, page_size) else {
             return false;
         };
-        let (slot_idx, crosses) =
-            invalidate_span(self.fast.active_tlb_mut(), layout, va, len, page.mask);
-        if crosses || page.flags == 0 {
+        if self
+            .fast
+            .active_tlb_mut()
+            .reject_span(layout, va, len, page.flags == 0)
+        {
             return true;
         }
         let smp = self.vm.platform().is_smp();
@@ -260,6 +242,10 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let Some(mut ram) = self.vm.platform().ram() else {
             if !load {
                 self.clear_fast();
+            } else {
+                self.fast
+                    .active_tlb_mut()
+                    .invalidate_matching_va(va, layout.shift(va), false);
             }
             return true;
         };
@@ -291,11 +277,17 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let can_install =
             host.is_some() && slot.flags & (READ | WRITE) != 0 && (load || slot.flags & WRITE != 0);
         if let Some(host) = host.filter(|_| can_install) {
-            self.fast
-                .active_tlb_mut()
-                .install_entry(slot_idx, slot.entry(host), slot.flags as u8);
+            self.fast.active_tlb_mut().install_set_entry(
+                layout.set_index(va),
+                slot.entry(host),
+                slot.flags as u8,
+            );
         } else if !load {
             self.clear_fast();
+        } else {
+            self.fast
+                .active_tlb_mut()
+                .invalidate_matching_va(va, layout.shift(va), false);
         }
         true
     }
@@ -315,23 +307,19 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             self.clear_fast();
             return;
         };
-        let (slot, crosses) = invalidate_span(
-            self.fast.data_tlb_mut(unprivileged),
-            layout,
-            va,
-            len,
-            page.mask,
-        );
         let smp = self.vm.platform().is_smp();
         let (code, ic_clean) = self.cache.data_page_state(page.pa, page.mask, smp);
         let page_size = (!page.mask + 1) as usize;
-        if crosses
-            || page.flags == 0
+        let reject = page.flags == 0
             || (!code
                 && self.vm.state().sys.sctlr_el1 & 1 == 0
                 && self
                     .window
-                    .is_some_and(|w| w.index(page.pa, page_size).is_none()))
+                    .is_some_and(|w| w.index(page.pa, page_size).is_none()));
+        if self
+            .fast
+            .data_tlb_mut(unprivileged)
+            .reject_span(layout, va, len, reject)
         {
             return;
         }
@@ -365,7 +353,13 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 self.sync_remote_coherence();
                 return;
             }
-            self.fast.data_tlb_mut(unprivileged).install(slot, entry);
+            self.fast.data_tlb_mut(unprivileged).install(layout, entry);
+        } else {
+            self.fast.data_tlb_mut(unprivileged).invalidate_matching_va(
+                va,
+                layout.shift(va),
+                false,
+            );
         }
     }
 

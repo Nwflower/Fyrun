@@ -52,13 +52,21 @@ pub(super) struct DeferredExit {
 #[derive(Default)]
 pub(super) struct Sites {
     slots: [(Rel32, ExitEdge); 8],
-    len: usize,
+    len: u8,
+    // Index of the lookup guard (other guards can share its exit edge)
+    // and the read/write tag displacement within an entry.
+    way1: Option<(u8, u8)>,
 }
 
 impl Sites {
     pub fn push(&mut self, site: Rel32, edge: ExitEdge) {
-        self.slots[self.len] = (site, edge);
+        self.slots[usize::from(self.len)] = (site, edge);
         self.len += 1;
+    }
+    pub fn probe_way1(&mut self, site: Rel32, tag: u8) {
+        debug_assert!(self.way1.is_none());
+        self.way1 = Some((self.len, tag));
+        self.push(site, ExitEdge::TlbTagOrAlign);
     }
     pub fn is_empty(&self) -> bool {
         self.len == 0
@@ -188,8 +196,27 @@ impl Encoder {
         self.bytes[site] = distance as u8;
     }
 
-    fn emit_misses(&mut self, misses: Misses) {
-        let sites = &misses.plain.slots[..misses.plain.len];
+    fn emit_misses(&mut self, mut misses: Misses) {
+        if let Some((index, tag)) = misses.plain.way1 {
+            // The hot JNE ends at the resume point. Only R8 and host flags
+            // change on a hit. A miss shares the original snapshot and stamp.
+            let site = &mut misses.plain.slots[usize::from(index)].0;
+            let resume = site.0 + 4;
+            self.cold_target(*site);
+            let stride = size_of::<crate::tlb::Entry>() as i32;
+            self.alu_mem(
+                super::emit::x64::Alu::Cmp,
+                Reg::Cx,
+                Reg::R8,
+                stride + i32::from(tag),
+                true,
+            );
+            *site = self.jump(Some(Cc::NotEqual));
+            self.immediate(Add, Reg::R8, stride);
+            let hit = self.jump(None);
+            self.cold_sites.push((hit, resume));
+        }
+        let sites = &misses.plain.slots[..usize::from(misses.plain.len)];
         let mut skips = [0; 8];
         let mut n = 0;
         for (i, &(_, edge)) in sites.iter().enumerate() {
