@@ -184,7 +184,7 @@ fn is_pac_hvc_fn(id: u64) -> bool {
 }
 
 fn sysreg_flushes_all(id: u16) -> bool {
-    matches!(id, 0xc080 | 0xc082 | 0xc102 | 0xc510 | 0xc708 | 0xc214)
+    matches!(id, 0xc080 | 0xc082 | 0xc102 | 0xc510 | 0xc708)
 }
 
 impl<P: JitPlatform> Tier1JitEngine<P> {
@@ -441,17 +441,11 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && self.vm.local_ic() == LocalIc::None
             && !self.vm.writes_hit(|_| true)
             && MmuSnapshot::capture(&self.vm) == prev_mmu;
+        // Both UAO writes only select FAST vs FAST_EL0 for LDTR/STTR. Dispatch
+        // keys code on UAO and syncs the active IBTC before native re-entry.
         let must_flush = out != StepOutcome::Exception
             && (insn.is_none()
-                || matches!(
-                    insn,
-                    Some(
-                        Instruction::Smc(_)
-                            | Instruction::MemExt(fyrun_arm64::MemExt::IsaExt(
-                                fyrun_arm64::IsaExt::SetUao(_)
-                            ))
-                    )
-                )
+                || matches!(insn, Some(Instruction::Smc(_)))
                 || (matches!(insn, Some(Instruction::Hvc(_))) && !pac_hvc_only)
                 || matches!(
                     insn,

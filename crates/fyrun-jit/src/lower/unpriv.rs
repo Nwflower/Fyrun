@@ -8,6 +8,8 @@ mod tests {
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig};
     use fyrun_types::{Gpa, GuestMemory, VmmError};
 
+    mod uao;
+
     type Result<T = ()> = std::result::Result<T, VmmError>;
     type Jit = Tier1JitEngine<Arm64VcpuPlatform>;
     type Vm = Interpreter<Arm64VcpuPlatform>;
