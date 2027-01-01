@@ -9,19 +9,21 @@ use fyrun_memory::{AlignedBacking, GuestMemoryManager};
 use fyrun_types::{Gpa, MemoryLayout, MemoryProt};
 use std::time::Duration;
 
-fn require_whp() -> bool {
+static WHP_SERIAL: Mutex<()> = Mutex::new(());
+
+fn require_whp() -> Option<MutexGuard<'static, ()>> {
     if let Err(err) = whp::check_present() {
         eprintln!("SKIP: {err}");
-        return false;
+        return None;
     }
-    true
+    Some(WHP_SERIAL.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
 #[test]
 fn bar_move_holds_cpu_and_exit_gates_then_stops_on_partial_failure() {
-    if !require_whp() {
+    let Some(_whp) = require_whp() else {
         return;
-    }
+    };
     let base = 1 << 36;
     let mapper = Arc::new(Mapper::new(
         Partition::new(1).unwrap(),
@@ -85,9 +87,9 @@ fn bar_move_holds_cpu_and_exit_gates_then_stops_on_partial_failure() {
 
 #[test]
 fn whp_slot_pins_until_unmap_then_drains_and_republishes_plain() {
-    if !require_whp() {
+    let Some(_whp) = require_whp() else {
         return;
-    }
+    };
     let base = 1 << 36;
     let gpa = Gpa(0x8000_0000);
     let mapper = Arc::new(Mapper::new(
@@ -129,9 +131,9 @@ fn whp_slot_pins_until_unmap_then_drains_and_republishes_plain() {
 
 #[test]
 fn uncommitted_transaction_drop_permanently_halts_mapper() {
-    if !require_whp() {
+    let Some(_whp) = require_whp() else {
         return;
-    }
+    };
     let base = 1 << 36;
     let mapper = Mapper::new(
         Partition::new(1).unwrap(),
@@ -151,9 +153,9 @@ fn uncommitted_transaction_drop_permanently_halts_mapper() {
 
 #[test]
 fn failed_partition_close_leaks_all_mappings_and_refuses_unmap() {
-    if !require_whp() {
+    let Some(_whp) = require_whp() else {
         return;
-    }
+    };
     fn fail_delete(
         raw: windows_sys::Win32::System::Hypervisor::WHV_PARTITION_HANDLE,
     ) -> Result<(), VmmError> {
@@ -208,9 +210,9 @@ fn failed_partition_close_leaks_all_mappings_and_refuses_unmap() {
 
 #[test]
 fn successful_partition_close_allows_teardown_unmap_and_rejects_new_maps() {
-    if !require_whp() {
+    let Some(_whp) = require_whp() else {
         return;
-    }
+    };
     let base = 1 << 36;
     let low_size = AT_SHARED + shared::SIZE;
     let low = Arc::new(whp::allocate_low(low_size).unwrap());
@@ -272,9 +274,9 @@ fn successful_partition_close_allows_teardown_unmap_and_rejects_new_maps() {
 
 #[test]
 fn early_return_closes_partition_and_leaks_on_delete_failure() {
-    if !require_whp() {
+    let Some(_whp) = require_whp() else {
         return;
-    }
+    };
     fn fail_delete(
         raw: windows_sys::Win32::System::Hypervisor::WHV_PARTITION_HANDLE,
     ) -> Result<(), VmmError> {
