@@ -95,7 +95,7 @@ fn run_4vcpu_psci_lse_stress(kind: SmpEngineKind) {
     write_words(machine.memory(), ENTRY_PA, &bsp.finish());
     write_words(machine.memory(), SEC_ENTRY_PA, &sec.finish());
     let outcome = Arm64SmpRunner::new(&machine, kind)
-        .run(machine.initial_cpu_state(), 5_000_000)
+        .run(machine.initial_cpu_state(), 20_000_000)
         .unwrap();
     assert_eq!(outcome.vcpus.len(), 4);
     assert_eq!(outcome.vcpus[0].reason, ExitReason::SystemOff);

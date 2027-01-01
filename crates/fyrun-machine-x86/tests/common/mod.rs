@@ -80,12 +80,16 @@ impl Disk {
         static ID: AtomicU32 = AtomicU32::new(0);
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.debug/tmp");
         fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!(
-            "q35-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = fs::File::create_new(&path).unwrap();
+        let pid = std::process::id();
+        let (path, mut file) = loop {
+            let seq = ID.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("q35-{pid}-{seq}"));
+            match fs::File::create_new(&path) {
+                Ok(file) => break (path, file),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("failed to create temp disk {}: {err}", path.display()),
+            }
+        };
         if qcow {
             let mut meta = vec![0; 5 * 4096];
             for (off, word) in [
