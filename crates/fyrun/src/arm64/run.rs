@@ -284,13 +284,18 @@ fn collect_states(outcome: &SmpRunOutcome, cpus: u16) -> Result<Vec<CpuState>> {
         .ok_or_else(|| err("missing vCPU state"))
 }
 
-fn execute(
-    mut a: Arm64Args<'_>,
-    mut engine: SmpEngineKind,
+struct SmpChoice {
+    engine: SmpEngineKind,
     requested: &'static str,
     reason: &'static str,
+}
+
+fn execute(
+    mut a: Arm64Args<'_>,
+    mut choice: SmpChoice,
     plan: super::args::Placement,
     library: Option<Arc<fyrun_host::HostLibrary>>,
+    quiesced: &mut Option<bool>,
     whp_reported: &mut bool,
 ) -> Result<u8> {
     validate_outputs_and_disks(&a)?;
@@ -298,10 +303,12 @@ fn execute(
     let prepared = prepare_session(&mut a, plan, library, false)?;
     let writable_disks = prepared.writable_disks;
     let machine = Arc::clone(prepared.session.machine());
-    validate_smp_engine(&mut engine, requested, &machine)?;
+    validate_smp_engine(&mut choice.engine, choice.requested, &machine)?;
     eprintln!(
-        "[fyrun] ARM64 requested_engine={requested} selected_engine={} reason=\"{reason}\" simd_cap={:?} restore={}",
-        engine_name(engine),
+        "[fyrun] ARM64 requested_engine={} selected_engine={} reason=\"{}\" simd_cap={:?} restore={}",
+        choice.requested,
+        engine_name(choice.engine),
+        choice.reason,
         machine.host_simd_cap(),
         a.load_state.is_some()
     );
@@ -326,8 +333,14 @@ fn execute(
     let run_res = (|| {
         let mut rx = serial.start_rx(a.boot.rx.take_steps(), Arc::clone(machine.uart()))?;
         machine.uart().set_tx_sink(Some(serial.attach_tx_sink()))?;
-        let run_res =
-            run_with_watchdog(&mut session, &a, engine, deadline, &stop_cause, &stop_sent);
+        let run_res = run_with_watchdog(
+            &mut session,
+            &a,
+            choice.engine,
+            deadline,
+            &stop_cause,
+            &stop_sent,
+        );
         combine(
             run_res,
             rx.as_mut().map_or(Ok(()), |worker| worker.finish()),
@@ -351,20 +364,45 @@ fn execute(
     let flush_res = flush_writable_disks(&writable_disks);
     let serial = Arc::try_unwrap(serial).map_err(|_| err("PL011 TX sink still retained"))?;
     let (summary, io_res) = serial.finish(deadline)?;
-    let outcome = combine(combine(combine(run_res, detach_res), flush_res), io_res)?;
-    let collected = collect_states(&outcome, a.config.vcpu_count)?;
+    let outcome = combine(combine(combine(run_res, detach_res), flush_res), io_res);
+    let mut post_res = Ok(());
+    if let Ok(outcome) = &outcome {
+        let collected = collect_states(outcome, a.config.vcpu_count);
+        post_res = match collected {
+            Ok(collected) => {
+                let save_res = if let Some(p) = a.save_state {
+                    save_snapshot(&machine, &collected, p)
+                } else {
+                    Ok(())
+                };
+                let shot_res = if let Some(path) = a.boot.screenshot {
+                    capture_screenshot(&machine, path)
+                } else {
+                    Ok(())
+                };
+                combine(save_res, shot_res)
+            }
+            Err(e) => Err(e),
+        };
+    }
+    let gpu = machine.devices().gpu.transport();
+    let gpu_close_res = gpu.close();
+    let gpu_fault_res = gpu.fault().map_or(Ok(()), Err);
+    if gpu_close_res.is_err() && a.devices.gpu.is_some() {
+        *quiesced = Some(false);
+    }
+    drop(machine);
+    drop(writable_disks);
+    let outcome = combine(
+        combine(combine(outcome, post_res), gpu_close_res),
+        gpu_fault_res,
+    )?;
     let stop_label = match stop_cause.load(Ordering::Acquire) {
         STOP_EXPECT => "expect",
         STOP_TIMEOUT => "timeout",
         _ if exit.window_closed => "window",
         _ => "guest",
     };
-    if let Some(p) = a.save_state {
-        save_snapshot(&machine, &collected, p)?;
-    }
-    if let Some(path) = a.boot.screenshot {
-        capture_screenshot(&machine, path)?;
-    }
     let (code, summary_reason) = classify_exit(&outcome, a.expect.is_some(), summary.matched)?;
     let (code, summary_reason) = if exit.reboot && a.expect.is_none() {
         (EXIT_REBOOT, ExitReason::SystemReset)
@@ -374,7 +412,7 @@ fn execute(
     eprintln!(
         "[fyrun] ARM64 cpus={} engine={} {summary_reason:?} PL011={} matched={} stop={stop_label}",
         a.config.vcpu_count,
-        engine_name(engine),
+        engine_name(choice.engine),
         summary.count,
         summary.matched,
     );
@@ -423,11 +461,23 @@ fn run_smp(
             "Mach-O supplies its own segment addresses and entry".into(),
         ));
     }
-    let result = crate::shared::native_gpu::launch(a.devices.gpu, "--reims-gpu-lib", |lib, _| {
-        execute(a, engine, requested, reason, plan, lib, &mut whp_reported)
-    })
-    .map(ExitCode::from)
-    .map_err(|e| AppError::Runtime(e.to_string()));
+    let result =
+        crate::shared::native_gpu::launch(a.devices.gpu, "--reims-gpu-lib", |lib, quiesced| {
+            execute(
+                a,
+                SmpChoice {
+                    engine,
+                    requested,
+                    reason,
+                },
+                plan,
+                lib,
+                quiesced,
+                &mut whp_reported,
+            )
+        })
+        .map(ExitCode::from)
+        .map_err(|e| AppError::Runtime(e.to_string()));
     if whp
         && !whp_reported
         && let Err(err) = &result

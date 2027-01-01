@@ -18,6 +18,8 @@ mod peripherals;
 pub mod plugin;
 mod profile;
 mod radio;
+#[allow(unsafe_code)]
+mod ram;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod session;
 pub mod snapshot;

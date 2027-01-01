@@ -6,7 +6,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use fyrun_types::guest_mem_ops::{guest_read_bytes, guest_write_bytes};
-use fyrun_types::{AddressRangeKind, Gpa, HostMapping, MemoryProt, PinnedGuestSlice, VmmError};
+use fyrun_types::{
+    AddressRangeKind, Gpa, HostMapping, HostRegionKind, MemoryProt, PinnedGuestSlice, VmmError,
+};
 
 use crate::backing::{MemoryBacking, RegionId};
 
@@ -161,6 +163,25 @@ impl RegionLease {
 
     pub fn host_va(&self) -> usize {
         self.host_ptr() as usize
+    }
+
+    pub fn host_region_kind(&self) -> HostRegionKind {
+        self.region.backing.host_region_kind()
+    }
+
+    /// Exact byte offset of this lease's first byte within the underlying OS backing,
+    /// or `None` on `u64` overflow.
+    pub fn backing_offset(&self) -> Option<u64> {
+        let local = self.region.backing_slice_offset.checked_add(self.offset)?;
+        self.region
+            .backing
+            .backing_offset()
+            .checked_add(local as u64)
+    }
+
+    /// Total mapped byte length of the underlying [`MemoryBacking`].
+    pub fn backing_len(&self) -> usize {
+        self.region.backing.len()
     }
 
     /// Converts this lease into a contract-level [`PinnedGuestSlice`] keeping the pin alive.

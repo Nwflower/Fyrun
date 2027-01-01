@@ -10,13 +10,15 @@ use fyrun_types::{
 };
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 pub struct ReimsGpuEndpoint {
     gpu: Arc<ReimsGpu>,
     irq: Arc<dyn IrqSink>,
     mock: Option<Arc<MockReimsGpuBackend>>,
-    native: Option<Arc<NativeArm64ReimsGpuBackend>>,
+    // Keep only a weak reference so `ReimsGpu::close` releases the native GPU handle
+    // immediately before machine and guest RAM teardown.
+    native: Option<Weak<NativeArm64ReimsGpuBackend>>,
     quiesced: AtomicBool,
 }
 
@@ -84,14 +86,24 @@ impl ReimsGpuEndpoint {
         let ram = if library.import_guest_ram {
             let ram_len = usize::try_from(platform.ram_size)
                 .map_err(|_| VmmError::InvalidConfig("ram_size exceeds host usize".into()))?;
-            Some(mem.acquire_lease(platform.ram_base, ram_len)?)
+            let lease = mem.acquire_lease(platform.ram_base, ram_len)?;
+            #[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
+            if matches!(
+                lease.host_region_kind(),
+                fyrun_types::HostRegionKind::Anonymous
+            ) {
+                return Err(VmmError::MemoryMap(
+                    "ARM64 native GPU RAM import requires shared section backing".into(),
+                ));
+            }
+            Some(lease)
         } else {
             None
         };
         let captured: Arc<OnceLock<Arc<NativeArm64ReimsGpuBackend>>> = Arc::new(OnceLock::new());
         let factory = library.factory(config.clone(), ram, Some(captured.clone()));
         let mut endpoint = Self::build_gpu(slot, bus, mem, pci, config, factory)?;
-        endpoint.native = captured.get().cloned();
+        endpoint.native = captured.get().map(Arc::downgrade);
         Ok(endpoint)
     }
 
@@ -159,7 +171,7 @@ impl ReimsGpuEndpoint {
         &self,
         index: u32,
     ) -> Option<Result<fyrun_devices::virtio::GpuDisplay, VmmError>> {
-        let native = self.native.as_ref()?;
+        let native = self.native.as_ref()?.upgrade()?;
         Some(
             native
                 .read_display_frame(index)

@@ -219,8 +219,20 @@ mod native {
         assert_eq!(ext & (1 << 4), 0, "ARM64 cannot use DISPLAY_CONNECT");
         // wire.rs: a 16 KiB page requirement is a host import property, not an ISA flag.
         // Ask for it even if absent and check the driver's accepted bits, plus a positive take.
+        const SURFACE_PAGES_LO: u32 = 1 << 0;
         const PAGES_16K_HI: u32 = 1 << 2;
         const QUIET_SCHEDULED: u32 = 1 << 3;
+        const VT_MESSAGES_HI: u32 = 1 << 20;
+        assert_ne!(
+            lo & SURFACE_PAGES_LO,
+            0,
+            "shared section RAM import must enable SURFACE_PAGES"
+        );
+        assert_ne!(
+            hi & VT_MESSAGES_HI,
+            0,
+            "shared section RAM import with hardware video must enable VT_MESSAGES"
+        );
         assert_ne!(lo & QUIET_SCHEDULED, 0);
         m.write_u32(BAR0 + 0x28, PAGES_16K_HI).unwrap();
         m.write_u32(BAR0 + 0x24, QUIET_SCHEDULED).unwrap();
@@ -292,9 +304,11 @@ mod native {
             let vm = mid.saturating_sub(start);
             let direct = handles().saturating_sub(mid);
             eprintln!("post-warmup handle growth: vmapple={vm} direct={direct}");
+            // Each imported VM pins 1 process-lifetime RAM section handle per reims_vgpu.h.
+            const PINNED_RAM_HANDLES_PER_CYCLE: u32 = 1;
             assert!(
-                vm <= direct,
-                "more retained handles than the standalone DLL control"
+                vm <= direct + 2 * PINNED_RAM_HANDLES_PER_CYCLE,
+                "more retained handles than the standalone DLL control plus pinned RAM sections"
             );
         });
         // SAFETY: All devices and MMIO owners are gone, even on unwind. Last DLL call in this binary.

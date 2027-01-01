@@ -16,7 +16,8 @@ pub(in crate::platform) fn device(error: impl ToString) -> VmmError {
     VmmError::Device(format!("ARM64 GPU: {}", error.to_string()))
 }
 
-/// A trusted ABI binding. RAM import is opt-in because native imports may outlive release.
+/// A trusted ABI binding. Guest RAM import (with shared section backing) is enabled by
+/// default so the graphics library can service `SURFACE_PAGES` and VideoToolbox `VT_MESSAGE`.
 pub struct NativeArm64GpuLibrary {
     exports: Arm64Exports,
     pub display: Option<(u32, u32)>,
@@ -58,7 +59,7 @@ impl NativeArm64GpuLibrary {
             },
             display: None,
             window: None,
-            import_guest_ram: false,
+            import_guest_ram: true,
         }
     }
 

@@ -2,8 +2,8 @@
 use crate::{
     Result,
     abi::{
-        Handle, RvgDisplayCoord, RvgExtensions, RvgMemoryMap, RvgMemoryRange, RvgNativeExtensions,
-        RvgVtable, x86,
+        Handle, RvgDisplayCoord, RvgExtensions, RvgMemoryMap, RvgMemoryRange, RvgMemoryRangeFile,
+        RvgNativeExtensions, RvgVtable, x86,
     },
     device,
     dylib::{
@@ -14,7 +14,7 @@ use crate::{
 use fyrun_gpu_reims::{ReimsGpuBackend, ReimsGpuHost};
 use fyrun_host::HostLibrary;
 use fyrun_memory::RegionLease;
-use fyrun_types::ReimsGpuConfig;
+use fyrun_types::{HostRegionKind, ReimsGpuConfig};
 use std::{
     ptr,
     sync::{Arc, Mutex},
@@ -234,12 +234,16 @@ impl Arm64Exports {
             unsafe { pin_module(api, lib.clone()) }?;
         }
         let window = register(prepared.table.ctx, &prepared.modes, &native)?;
-        let range = RvgMemoryRange::import(ram, cfg)?;
-        let map = range.as_ref().map(|range| RvgMemoryMap {
-            ranges: range,
+        let imported = RamImport::import(ram, cfg)?;
+        let map = imported.as_ref().map(|imp| RvgMemoryMap {
+            ranges: &imp.range,
             range_count: 1,
         });
-        prepared.create(cfg, map, ptr::null(), window)
+        let files = imported
+            .as_ref()
+            .and_then(|imp| imp.file.as_ref())
+            .map_or(ptr::null(), |f| ptr::from_ref(f).cast());
+        prepared.create(cfg, map, files, window)
     }
 }
 
@@ -315,34 +319,91 @@ impl NativeArm64ReimsGpuBackend {
     }
 }
 
-impl RvgMemoryRange {
+struct RamImport {
+    range: RvgMemoryRange,
+    file: Option<RvgMemoryRangeFile>,
+}
+
+impl RamImport {
     fn import(ram: Option<RegionLease>, cfg: &ReimsGpuConfig) -> Result<Option<Self>> {
-        let range = ram.as_ref().map(|lease| RvgMemoryRange {
-            physical_address: lease.gpa().0,
-            physical_length: lease.len() as u64,
-            host_address: lease.host_ptr().cast(),
-        });
-        if let Some(lease) = ram {
-            let start = lease.gpa().0;
-            let end = start
-                .checked_add(lease.len() as u64)
-                .ok_or_else(|| device("RAM overflow"))?;
-            if !lease.prot().read
-                || !lease.prot().write
-                || lease.is_empty()
-                || !lease.host_va().is_multiple_of(4096)
-                || !(start | end).is_multiple_of(0x4000)
-                || (start < cfg.pool_base.0 + cfg.pool_size && cfg.pool_base.0 < end)
-            {
-                return Err(device("invalid GPU RAM import"));
-            }
-            // reims_vgpu.h: a GPU import may outlive both device and VM teardown.
-            static IMPORTS: Mutex<Vec<RegionLease>> = Mutex::new(Vec::new());
-            IMPORTS
-                .lock()
-                .map_err(|_| device("RAM import registry poisoned"))?
-                .push(lease);
+        let Some(lease) = ram else {
+            return Ok(None);
+        };
+        let start = lease.gpa().0;
+        let len = lease.len() as u64;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| device("RAM overflow"))?;
+        let pool_end = cfg
+            .pool_base
+            .0
+            .checked_add(cfg.pool_size)
+            .ok_or_else(|| device("GPU pool overflow"))?;
+        let overlaps_pool = cfg.pool_size != 0 && start < pool_end && cfg.pool_base.0 < end;
+        if start == 0
+            || !lease.prot().read
+            || !lease.prot().write
+            || lease.is_empty()
+            || lease.host_va() == 0
+            || !lease.host_va().is_multiple_of(4096)
+            || lease.host_va().checked_add(lease.len()).is_none()
+            || !(start | end).is_multiple_of(0x4000)
+            || overlaps_pool
+        {
+            return Err(device("invalid GPU RAM import"));
         }
-        Ok(range)
+        let offset = lease
+            .backing_offset()
+            .ok_or_else(|| device("RAM backing offset overflow"))?;
+        let file = match lease.host_region_kind() {
+            #[cfg(windows)]
+            HostRegionKind::WindowsSection { raw_handle } => {
+                if raw_handle == 0 || raw_handle == usize::MAX {
+                    return Err(device("invalid native RAM section handle"));
+                }
+                if !offset.is_multiple_of(4096)
+                    || offset.checked_add(len).is_none()
+                    || (lease.backing_len() as u64) < len
+                {
+                    return Err(device("invalid native RAM section offset or bounds"));
+                }
+                Some(RvgMemoryRangeFile {
+                    handle: raw_handle as Handle,
+                    flags: 0,
+                    offset,
+                })
+            }
+            #[cfg(target_os = "linux")]
+            HostRegionKind::LinuxMemfd { raw_fd } => {
+                if raw_fd < 0 {
+                    return Err(device("invalid native RAM memfd"));
+                }
+                if !offset.is_multiple_of(4096)
+                    || offset.checked_add(len).is_none()
+                    || (lease.backing_len() as u64) < len
+                {
+                    return Err(device("invalid native RAM memfd offset or bounds"));
+                }
+                Some(RvgMemoryRangeFile {
+                    fd: raw_fd,
+                    flags: 0,
+                    offset,
+                })
+            }
+            HostRegionKind::Anonymous => None,
+            _ => return Err(device("unsupported native RAM backing kind")),
+        };
+        let range = RvgMemoryRange {
+            physical_address: start,
+            physical_length: len,
+            host_address: lease.host_ptr().cast(),
+        };
+        // reims_vgpu.h: a GPU import may outlive both device and VM teardown.
+        static IMPORTS: Mutex<Vec<RegionLease>> = Mutex::new(Vec::new());
+        IMPORTS
+            .lock()
+            .map_err(|_| device("RAM import registry poisoned"))?
+            .push(lease);
+        Ok(Some(Self { range, file }))
     }
 }

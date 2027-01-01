@@ -25,15 +25,17 @@ use std::time::{Duration, Instant};
 
 pub struct Arm64Machine {
     config: Arm64MachineConfig,
+    // Field drop order: `devices` (including native GPU) must drop before `context`
+    // releases its RAM lease and `GuestMemoryManager` shared section backing.
+    devices: AttachedDevices,
+    pci: Arc<PciHost>,
+    vmapple: Option<Arc<VmappleDevices>>,
+    uart: Arc<Pl011>,
+    aux: Arc<VmappleAux>,
     context: PlatformContext,
     pub(super) profile: Option<super::profile::RuntimeProfile>,
     pub(crate) gate: crate::smp::PauseGate,
     usb_clock: Mutex<Option<Instant>>,
-    uart: Arc<Pl011>,
-    aux: Arc<VmappleAux>,
-    vmapple: Option<Arc<VmappleDevices>>,
-    pci: Arc<PciHost>,
-    devices: AttachedDevices,
     fdt: Vec<u8>,
     pub(super) xnu: Option<super::xnu_boot::Handoff>,
 }
@@ -55,10 +57,7 @@ impl Arm64Machine {
         config.validate()?;
         config.exec_config.validate()?;
         let layout = config.memory_layout()?;
-        let memory = Arc::new(GuestMemoryManager::new_ram(
-            layout,
-            config.platform.ram_size,
-        )?);
+        let memory = super::ram::allocate_guest_ram(layout, config.platform.ram_size)?;
         let bus = Arc::new(DeviceBus::new());
         let mem_dyn: Arc<dyn GuestMemory> = memory.clone();
         let gic = GicV3::new(config.vcpu_count, mem_dyn)?;
