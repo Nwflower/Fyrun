@@ -289,7 +289,7 @@ def package_runtime(
             "kind": kind,
             "runtime_api": RUNTIME_API,
             "platform": plat,
-            "upstream_repo": "reims-go/fyrun",
+            "upstream_repo": "Nwflower/Fyrun",
             "commit": commit,
             "full_commit": full_commit,
             "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

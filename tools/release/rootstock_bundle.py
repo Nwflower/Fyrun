@@ -23,6 +23,17 @@ GPLV3_MARKERS = (
 REFERENCED_LICENSE_RE = re.compile(
     r"\b((?:LICENSES|licenses|spec)/[A-Za-z0-9._-]+(?:\.txt)?)\b"
 )
+RESERVED_ROOTSTOCK_FILES = frozenset({
+    "gpl-3.0-only.txt",
+    "provenance.md",
+    "source.txt",
+    "version",
+})
+
+
+def _check_not_reserved(rel: PurePosixPath, label: str) -> None:
+    if rel.as_posix().lower() in RESERVED_ROOTSTOCK_FILES:
+        raise ValueError(f"refusing {label} colliding with reserved file {rel.as_posix()}")
 
 
 def _require_nonempty_file(path: Path, label: str) -> Path:
@@ -128,7 +139,11 @@ def _copy_tree_or_file(src: Path, dst_dir: Path, label: str) -> list[str]:
     copied = []
     if src.is_file():
         _require_nonempty_file(src, label)
+        rel_posix = PurePosixPath(src.name)
+        _check_not_reserved(rel_posix, label)
         target = dst_dir / src.name
+        if target.exists():
+            raise ValueError(f"refusing to overwrite existing {src.name} from {label}")
         shutil.copy2(src, target)
         copied.append(target.name)
     elif src.is_dir():
@@ -138,7 +153,10 @@ def _copy_tree_or_file(src: Path, dst_dir: Path, label: str) -> list[str]:
             if not item.is_file():
                 continue
             rel = item.relative_to(src)
+            _check_not_reserved(PurePosixPath(rel.as_posix()), label)
             target = dst_dir / rel
+            if target.exists():
+                raise ValueError(f"refusing to overwrite existing {rel.as_posix()} from {label}")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
             copied.append(rel.as_posix())
@@ -162,6 +180,7 @@ def _stage_referenced_licenses(src: Path, rs_dir: Path, copied: list[str]) -> li
             rel_path = PurePosixPath(rel_posix)
             if rel_path.is_absolute() or ".." in rel_path.parts:
                 raise ValueError(f"unsafe license reference in {lic_path}: {rel_posix}")
+            _check_not_reserved(rel_path, "referenced license")
             ref_src = base_dir / Path(*rel_path.parts)
             if ref_src.is_symlink():
                 raise ValueError(f"refusing symlink for referenced license: {ref_src}")

@@ -53,6 +53,7 @@ class PackageRuntimeTests(unittest.TestCase):
                 manifest = json.loads(zf.read(f"{prefix}/manifest.json").decode("utf-8"))
                 self.assertEqual(manifest["kind"], "reims-vmm")
                 self.assertEqual(manifest["runtime_api"], "1.0.0")
+                self.assertEqual(manifest["upstream_repo"], "Nwflower/Fyrun")
                 self.assertEqual(manifest["license"], "AGPL-3.0-only")
                 self.assertEqual(manifest["dll_count"], 0)
                 self.assertIn("arm64-macos-vmapple", manifest["capabilities"])
@@ -433,6 +434,29 @@ class PackageRuntimeTests(unittest.TestCase):
                 "share/rootstock/PROVENANCE.md",
             ):
                 self.assertIn(rel, manifest["sha256"])
+
+            # External license dir/file must never overwrite reserved metadata files.
+            for idx, reserved in enumerate(
+                ("GPL-3.0-only.txt", "PROVENANCE.md", "SOURCE.txt", "VERSION", "provenance.md")
+            ):
+                collide_dir = root / f"collide-{idx}"
+                collide_dir.mkdir()
+                (collide_dir / "LICENSE").write_text("Copyright (C) 2026\n", encoding="utf-8")
+                (collide_dir / reserved).write_text("forged\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "reserved|overwrite"):
+                    package_runtime.package_runtime(
+                        mixed_bin, root / f"dc-{idx}",
+                        rootstock_bin=rs_bin, rootstock_license=collide_dir,
+                        rootstock_version=rs_ver, rootstock_source=source_url, **common,
+                    )
+            single_reserved = root / "PROVENANCE.md"
+            single_reserved.write_text("forged\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "reserved"):
+                package_runtime.package_runtime(
+                    mixed_bin, root / "dc-single",
+                    rootstock_bin=rs_bin, rootstock_license=single_reserved,
+                    rootstock_version=rs_ver, rootstock_source=source_url, **common,
+                )
 
             # Missing PROVENANCE.md / LICENSE in repo_root is refused for mixed-license binaries.
             fake_repo = root / "fake-repo"
