@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Derived from Rootstock `crates/abi/include/monitor_abi.h` (ABI v8,
-// commit 40973d97b77df82c697debfa5941440446860b8a,
+// Derived from Rootstock 0.1.0-beta.7 `include/monitor_abi.h` (ABI v8,
+// commit 5078370405c78cb8b994d14d507a5378e6e9f34a,
 // Copyright (C) 2026 Anees Iqbal, original SPDX: GPL-2.0-or-later OR LGPL-3.0-or-later),
-// adapted via local lab commit be8b8eec21cbe3b808b4ed57fe3445874d5d7dcc.
+// adapted via project-owned lab commit be8b8eec21cbe3b808b4ed57fe3445874d5d7dcc.
 
 //! Shared ABI between the Rootstock monitor binary and its host (version 8 with `apic_hz`).
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Unit tests for vCPU teardown reclamation, stop-source classification, and I/O port validation.
+#![cfg(test)]
 
 use super::*;
 use std::sync::atomic::AtomicBool;

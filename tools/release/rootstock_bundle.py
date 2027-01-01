@@ -2,7 +2,9 @@
 import re
 import shutil
 import struct
-from pathlib import Path
+import subprocess
+import tomllib
+from pathlib import Path, PurePosixPath
 
 MAX_ROOTSTOCK_BIN_BYTES = 15 << 20
 MIXED_LICENSE_EXPR = "AGPL-3.0-only AND GPL-3.0-only"
@@ -13,6 +15,14 @@ MIXED_LICENSE_MARKERS = (
     b"fyrun_rootstock::",
 )
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+GPLV3_MARKERS = (
+    "GNU GENERAL PUBLIC LICENSE",
+    "Version 3, 29 June 2007",
+    "END OF TERMS AND CONDITIONS",
+)
+REFERENCED_LICENSE_RE = re.compile(
+    r"\b((?:LICENSES|licenses|spec)/[A-Za-z0-9._-]+(?:\.txt)?)\b"
+)
 
 
 def _require_nonempty_file(path: Path, label: str) -> Path:
@@ -20,6 +30,14 @@ def _require_nonempty_file(path: Path, label: str) -> Path:
         raise FileNotFoundError(f"missing {label}: {path}")
     if path.stat().st_size <= 0:
         raise ValueError(f"empty {label}: {path}")
+    return path
+
+
+def validate_gplv3_text(path: Path, label: str) -> Path:
+    _require_nonempty_file(path, label)
+    text = path.read_text(encoding="utf-8-sig")
+    if len(text) < 30000 or not all(marker in text for marker in GPLV3_MARKERS):
+        raise ValueError(f"{label} does not contain full GNU GPLv3 license text: {path}")
     return path
 
 
@@ -36,11 +54,44 @@ def detect_mixed_license_binary(binary: Path) -> bool:
     return False
 
 
+def check_agpl_only_source_tree(repo_root: Path) -> None:
+    """Refuse archiving a git HEAD tree that contains GPL-3.0-only crates under --require-agpl-only."""
+    listing = subprocess.check_output(
+        ["git", "ls-tree", "-r", "--name-only", "HEAD"],
+        cwd=repo_root,
+        text=True,
+        timeout=30,
+    )
+    paths = [line.strip() for line in listing.splitlines() if line.strip()]
+    if any(p.startswith("crates/fyrun-rootstock/") for p in paths):
+        raise ValueError(
+            "refusing source archive containing GPL-3.0-only crates/fyrun-rootstock "
+            "under --require-agpl-only"
+        )
+    for rel in paths:
+        parts = PurePosixPath(rel).parts
+        if len(parts) == 3 and parts[0] == "crates" and parts[2] == "Cargo.toml":
+            raw = subprocess.check_output(
+                ["git", "show", f"HEAD:{rel}"],
+                cwd=repo_root,
+                text=True,
+                timeout=30,
+            )
+            lic = tomllib.loads(raw).get("package", {}).get("license")
+            if lic is not None and lic != "AGPL-3.0-only" and lic != {"workspace": True}:
+                raise ValueError(
+                    f"refusing source archive containing non-AGPL crate {rel} ({lic}) "
+                    "under --require-agpl-only"
+                )
+
+
 def validate_rootstock_image(path: Path) -> None:
     _require_nonempty_file(path, "rootstock.bin")
     size = path.stat().st_size
     if size < 32 or size > MAX_ROOTSTOCK_BIN_BYTES:
-        raise ValueError(f"rootstock.bin size {size} out of valid range (32..={MAX_ROOTSTOCK_BIN_BYTES})")
+        raise ValueError(
+            f"rootstock.bin size {size} out of valid range (32..={MAX_ROOTSTOCK_BIN_BYTES})"
+        )
     with path.open("rb") as stream:
         header = stream.read(32)
     magic, version, own_cpus, memory = struct.unpack("<8xQIIQ", header)
@@ -98,6 +149,38 @@ def _copy_tree_or_file(src: Path, dst_dir: Path, label: str) -> list[str]:
     return copied
 
 
+def _stage_referenced_licenses(src: Path, rs_dir: Path, copied: list[str]) -> list[str]:
+    """Validate and stage any relative license files referenced by Rootstock's LICENSE."""
+    base_dir = src.parent if src.is_file() else src
+    license_files = [src] if src.is_file() else [p for p in (src / "LICENSE",) if p.is_file()]
+    entries = list(copied)
+    seen = set(entries)
+    for lic_path in license_files:
+        text = lic_path.read_text(encoding="utf-8-sig")
+        for match in REFERENCED_LICENSE_RE.finditer(text):
+            rel_posix = match.group(1)
+            rel_path = PurePosixPath(rel_posix)
+            if rel_path.is_absolute() or ".." in rel_path.parts:
+                raise ValueError(f"unsafe license reference in {lic_path}: {rel_posix}")
+            ref_src = base_dir / Path(*rel_path.parts)
+            if ref_src.is_symlink():
+                raise ValueError(f"refusing symlink for referenced license: {ref_src}")
+            if not ref_src.is_file() or ref_src.stat().st_size <= 0:
+                raise ValueError(
+                    f"missing license file referenced by {lic_path.name}: {rel_posix}"
+                )
+            if rel_path.name.startswith("GPL-3.0"):
+                validate_gplv3_text(ref_src, rel_posix)
+            dst = rs_dir / Path(*rel_path.parts)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.exists():
+                shutil.copy2(ref_src, dst)
+            if rel_posix not in seen:
+                entries.append(rel_posix)
+                seen.add(rel_posix)
+    return entries
+
+
 def stage_rootstock_payload(
     stage: Path,
     repo_root: Path,
@@ -111,7 +194,9 @@ def stage_rootstock_payload(
 ) -> tuple[bool, list[str], list[dict], dict | None]:
     extra_meta = (rootstock_license, rootstock_version, rootstock_source)
     if rootstock_bin is None and any(item is not None for item in extra_meta):
-        raise ValueError("--rootstock-license/--rootstock-version/--rootstock-source require --rootstock-bin")
+        raise ValueError(
+            "--rootstock-license/--rootstock-version/--rootstock-source require --rootstock-bin"
+        )
     mixed = binary_has_rootstock or rootstock_bin is not None
     if not mixed:
         return False, [], [], None
@@ -119,8 +204,10 @@ def stage_rootstock_payload(
         raise ValueError("refusing mixed-license artifact under --require-agpl-only")
 
     provenance = repo_root / "crates/fyrun-rootstock/PROVENANCE.md"
+    gplv3_license = repo_root / "crates/fyrun-rootstock/LICENSE"
     notices = repo_root / "THIRD_PARTY_NOTICES.md"
     _require_nonempty_file(provenance, "crates/fyrun-rootstock/PROVENANCE.md")
+    validate_gplv3_text(gplv3_license, "crates/fyrun-rootstock/LICENSE")
     _require_nonempty_file(notices, "THIRD_PARTY_NOTICES.md")
     notice_text = notices.read_text(encoding="utf-8-sig")
     if "fyrun-rootstock" not in notice_text or "GPL-3.0-only" not in notice_text:
@@ -129,25 +216,36 @@ def stage_rootstock_payload(
     rs_dir = stage / "share" / "rootstock"
     rs_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(provenance, rs_dir / "PROVENANCE.md")
+    shutil.copy2(gplv3_license, rs_dir / "GPL-3.0-only.txt")
     components = [
         {"name": "fyrun", "license": "AGPL-3.0-only", "notice": "LICENSE"},
-        {
+    ]
+    if binary_has_rootstock:
+        components.append({
             "name": "fyrun-rootstock",
             "license": "GPL-3.0-only",
+            "license_file": "share/rootstock/GPL-3.0-only.txt",
             "provenance": "share/rootstock/PROVENANCE.md",
-        },
-    ]
+        })
     if rootstock_bin is None:
         return True, [], components, None
 
-    if rootstock_license is None or rootstock_version is None or not (rootstock_source or "").strip():
+    if (
+        rootstock_license is None
+        or rootstock_version is None
+        or not (rootstock_source or "").strip()
+    ):
         raise ValueError(
-            "--rootstock-bin requires --rootstock-license, --rootstock-version, and --rootstock-source"
+            "--rootstock-bin requires --rootstock-license, "
+            "--rootstock-version, and --rootstock-source"
         )
     validate_rootstock_image(rootstock_bin)
     version, commit = parse_rootstock_version(rootstock_version)
     shutil.copy2(rootstock_bin, stage / "share" / "rootstock.bin")
-    license_entries = _copy_tree_or_file(rootstock_license, rs_dir, "rootstock license")
+    copied_licenses = _copy_tree_or_file(rootstock_license, rs_dir, "rootstock license")
+    license_entries = _stage_referenced_licenses(rootstock_license, rs_dir, copied_licenses)
+    if "GPL-3.0-only.txt" not in license_entries:
+        license_entries.append("GPL-3.0-only.txt")
     shutil.copy2(rootstock_version, rs_dir / "VERSION")
     source_text = rootstock_source.strip()
     (rs_dir / "SOURCE.txt").write_text(
@@ -168,8 +266,10 @@ def stage_rootstock_payload(
         "name": "rootstock.bin",
         "license": "GPL-2.0-or-later OR LGPL-3.0-or-later",
         "adopted_license": "GPL-3.0-only",
+        "license_files": meta["license_files"],
         "version": version,
         "commit": commit,
         "source": source_text,
     })
-    return True, ["arm64-monitor"], components, meta
+    caps = ["arm64-monitor"] if binary_has_rootstock else []
+    return True, caps, components, meta

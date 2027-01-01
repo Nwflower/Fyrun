@@ -17,13 +17,18 @@ import check_licenses
 from fixture import TempRepoTestCase
 from workspace import Workspace
 
-SHA_UP = "40973d97b77df82c697debfa5941440446860b8a"
+SHA_UP = "5078370405c78cb8b994d14d507a5378e6e9f34a"
 SHA_LAB = "be8b8eec21cbe3b808b4ed57fe3445874d5d7dcc"
 
 GOOD_NOTICES = (
-    "fyrun-rootstock GPL-3.0-only steelbrain/rootstock "
+    "fyrun-rootstock GPL-3.0-only rootstock-lab "
     "Copyright (C) 2026 Anees Iqbal GPL-2.0-or-later OR LGPL-3.0-or-later "
-    "steelbrain/qemu-reims-vgpu accel/rootstock\n"
+    "accel/rootstock\n"
+)
+GOOD_GPLV3 = (
+    "GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n"
+    + ("GPLv3 body text.\n" * 2000)
+    + "END OF TERMS AND CONDITIONS\n"
 )
 
 
@@ -44,6 +49,7 @@ class LicenseGateTests(TempRepoTestCase):
         super().setUp()
         self.git("init", "-q")
         self.write("THIRD_PARTY_NOTICES.md", GOOD_NOTICES)
+        self.write("crates/fyrun-rootstock/LICENSE", GOOD_GPLV3)
         self.write(
             "crates/fyrun-rootstock/Cargo.toml",
             '[package]\nname = "fyrun-rootstock"\nlicense = "GPL-3.0-only"\npublish = false\n',
@@ -60,8 +66,9 @@ class LicenseGateTests(TempRepoTestCase):
         self._write_provenance([
             (
                 "`crates/fyrun-rootstock/src/abi.rs`",
-                "`https://github.com/steelbrain/rootstock :: crates/abi/include/monitor_abi.h`",
+                "`rootstock (0.1.0-beta.7) :: include/monitor_abi.h`",
                 f"`{SHA_UP}`",
+                "`GPL-2.0-or-later OR LGPL-3.0-or-later`",
                 "`GPL-2.0-or-later OR LGPL-3.0-or-later`",
                 "`GPL-3.0-only`",
                 "改写",
@@ -71,7 +78,8 @@ class LicenseGateTests(TempRepoTestCase):
                 "`crates/fyrun-rootstock/src/lib.rs`",
                 "`rootstock-lab :: host/src/main.rs`",
                 f"`{SHA_LAB}`",
-                "`GPL-2.0-or-later`",
+                "`AGPL-3.0-only`",
+                "`GPL-2.0-or-later`（提交未核实）",
                 "`GPL-3.0-only`",
                 "改写",
                 "Minimal Monitor API",
@@ -86,6 +94,11 @@ class LicenseGateTests(TempRepoTestCase):
 
     def test_valid_rootstock_crate_passes_license_gate(self):
         self.assertEqual(list(check_licenses.check(Workspace(self.root))), [])
+
+    def test_rejects_missing_or_truncated_gplv3_license_text(self):
+        self.write("crates/fyrun-rootstock/LICENSE", "stub GPL text\n")
+        issues = list(check_licenses.check(Workspace(self.root)))
+        self.assertTrue(any("verbatim GNU GPLv3" in item for item in issues), issues)
 
     def test_rejects_bad_manifests_outside_gpl_and_c_files(self):
         self.write(
@@ -112,13 +125,13 @@ class LicenseGateTests(TempRepoTestCase):
         self.assertTrue(any("C/C++ source files" in item for item in issues), issues)
 
     def test_rejects_bad_provenance_headers_and_notices(self):
-        # Missing row for extra source file, short commit, forbidden GPL-2.0-only, QEMU upstream.
         self.write("crates/fyrun-rootstock/src/extra.rs", "// no header\n")
         self._write_provenance([
             (
                 "`crates/fyrun-rootstock/src/abi.rs`",
                 "`https://github.com/steelbrain/qemu-reims-vgpu :: accel/rootstock/host.c`",
                 "`shortsha`",
+                "`GPL-2.0-only`",
                 "`GPL-2.0-only`",
                 "`AGPL-3.0-only`",
                 "引入",
@@ -128,6 +141,7 @@ class LicenseGateTests(TempRepoTestCase):
                 "`crates/fyrun-rootstock/src/lib.rs`",
                 "`rootstock-lab :: host/src/main.rs`",
                 f"`{SHA_LAB}`",
+                "`AGPL-3.0-only`",
                 "`GPL-2.0-or-later`",
                 "`GPL-3.0-only`",
                 "改写",
@@ -138,7 +152,8 @@ class LicenseGateTests(TempRepoTestCase):
         issues = list(check_licenses.check(Workspace(self.root)))
         for needle in (
             "full 40-char",
-            "forbidden original SPDX",
+            "forbidden original license declaration",
+            "invalid reference accelerator license",
             "adopted license must be GPL-3.0-only",
             "direct QEMU upstream path",
             "missing provenance row",
@@ -152,13 +167,16 @@ class LicenseGateTests(TempRepoTestCase):
         issues = list(check_licenses.check(Workspace(self.root)))
         self.assertTrue(any("copyright notice" in item for item in issues), issues)
 
-        # Renamed monitor binary without .bin extension must still be blocked by check_assets.
-        payload = struct.pack("<8sQIIQ", b"\xeb\x1e" + b"\x90" * 6, 0x0072_6F74_696E_6F6D, 8, 0x2000, 4096)
+        payload = struct.pack(
+            "<8sQIIQ", b"\xeb\x1e" + b"\x90" * 6, 0x0072_6F74_696E_6F6D, 8, 0x2000, 4096
+        )
         path = self.root / "tools/disguised-monitor"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
         asset_issues = list(check_assets.check(Workspace(self.root)))
-        self.assertTrue(any("Rootstock monitor binary magic" in item for item in asset_issues), asset_issues)
+        self.assertTrue(
+            any("Rootstock monitor binary magic" in item for item in asset_issues), asset_issues
+        )
 
     def test_cli_arch_scan_forbids_rootstock_in_shared_and_x86(self):
         aliases = [{"name": "fyrun-rootstock", "rename": "mon_backend"}]

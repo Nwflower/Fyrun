@@ -28,22 +28,25 @@ excluded from FyRun's CLA relicensing scope.
   `fyrun` CLI only on Windows x86-64 when the `rootstock` Cargo feature is
   enabled (enabled by default on Windows x86-64; disable with
   `--no-default-features` to build and run pure `AGPL-3.0-only` binaries
-  without `fyrun-rootstock`). Any binary built with the `rootstock` feature is
-  distributed under the combined mixed license **`AGPL-3.0-only AND GPL-3.0-only`**
-  and is excluded from CLA relicensing.
+  without `fyrun-rootstock`). Full GNU GPLv3 text is stored in
+  [crates/fyrun-rootstock/LICENSE](crates/fyrun-rootstock/LICENSE). Any binary
+  built with the `rootstock` feature is distributed under the combined mixed
+  license **`AGPL-3.0-only AND GPL-3.0-only`** and is excluded from CLA
+  relicensing.
 - **Rootstock ABI Definition**: `crates/fyrun-rootstock/src/abi.rs` is derived
-  from Rootstock (`https://github.com/steelbrain/rootstock`,
-  `crates/abi/include/monitor_abi.h`, ABI v8, commit
-  `40973d97b77df82c697debfa5941440446860b8a`), `Copyright (C) 2026 Anees Iqbal`,
+  from Rootstock `0.1.0-beta.7` (`include/monitor_abi.h`, ABI v8, commit
+  `5078370405c78cb8b994d14d507a5378e6e9f34a`), `Copyright (C) 2026 Anees Iqbal`,
   originally dual-licensed under `GPL-2.0-or-later OR LGPL-3.0-or-later` and
   adopted here under `GPL-3.0-only`.
-- **Reference Accelerator Provenance**: The Windows WHP host wiring in
-  `crates/fyrun-rootstock` was implemented in Rust by FyRun without copying
-  QEMU source code. Because the initial lab prototype consulted the reference
-  accelerator in `https://github.com/steelbrain/qemu-reims-vgpu`
-  (`accel/rootstock`, commit `c1e550be190bddbf69fcaed5217f54ed2223f513`,
-  `GPL-2.0-or-later`), the entire crate is isolated under `GPL-3.0-only` and
-  tracked file-by-file in `crates/fyrun-rootstock/PROVENANCE.md`.
+- **Lab & Reference Accelerator Provenance**: The Windows WHP host wiring in
+  `crates/fyrun-rootstock` was adapted from project-owned lab code
+  (`rootstock-lab`, commit `be8b8eec21cbe3b808b4ed57fe3445874d5d7dcc`, package
+  license originally declared `AGPL-3.0-only`) and placed into this crate under
+  `GPL-3.0-only` without copying QEMU source code. Because the initial lab
+  prototype consulted local `accel/rootstock` reference files licensed under
+  `GPL-2.0-or-later` (upstream commit unverified offline / 未核实), the entire
+  crate is isolated under `GPL-3.0-only` and tracked file-by-file in
+  `crates/fyrun-rootstock/PROVENANCE.md`.
 - **External Monitor Binary (`rootstock.bin`)**: No `rootstock.bin` binary is
   committed to this repository. Users supply a trusted binary at runtime via
   `--monitor <path>` or via runtime bundles packaged with license, version, and

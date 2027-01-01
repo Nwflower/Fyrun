@@ -1,29 +1,35 @@
-"""Enforce crate license isolation, Rootstock PROVENANCE.md table, headers, and notices."""
+"""Enforce crate license isolation, Rootstock PROVENANCE.md table, GPLv3 text, and notices."""
 import re
 import tomllib
 from pathlib import PurePosixPath
 
 ROOTSTOCK_DIR = "crates/fyrun-rootstock"
 ROOTSTOCK_SRC = f"{ROOTSTOCK_DIR}/src/"
+ROOTSTOCK_LICENSE = f"{ROOTSTOCK_DIR}/LICENSE"
 PROVENANCE_PATH = f"{ROOTSTOCK_DIR}/PROVENANCE.md"
 NOTICES_PATH = "THIRD_PARTY_NOTICES.md"
 
 REQUIRED_COLUMNS = (
     "本地路径",
-    "上游仓库/路径",
+    "来源仓库/路径",
     "完整提交",
-    "原 SPDX",
-    "采用许可",
+    "实验代码原始声明",
+    "参考加速器许可",
+    "本次采用许可",
     "状态",
     "改动或独立实现证据",
 )
 ALLOWED_STATUS = {"引入", "改写", "已独立重写"}
-ALLOWED_ORIGIN_SPDX = {
+ALLOWED_DECL_TOKENS = (
+    "AGPL-3.0-only",
+    "GPL-2.0-or-later OR LGPL-3.0-or-later",
+    "N/A",
+)
+ALLOWED_REF_TOKENS = (
     "GPL-2.0-or-later OR LGPL-3.0-or-later",
     "GPL-2.0-or-later",
-    "AGPL-3.0-only",
-    "N/A",
-}
+    "无",
+)
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 FORBIDDEN_SPDX = re.compile(
     r"SPDX-License-Identifier:\s*(?:GPL-2\.0-only|LGPL-2\.[01]-only|APSL)",
@@ -41,11 +47,15 @@ FORBIDDEN_QEMU_MARKERS = (
 REQUIRED_NOTICE_TOKENS = (
     "fyrun-rootstock",
     "GPL-3.0-only",
-    "steelbrain/rootstock",
     "Copyright (C) 2026 Anees Iqbal",
     "GPL-2.0-or-later OR LGPL-3.0-or-later",
-    "steelbrain/qemu-reims-vgpu",
     "accel/rootstock",
+    "rootstock-lab",
+)
+GPLV3_REQUIRED_MARKERS = (
+    "GNU GENERAL PUBLIC LICENSE",
+    "Version 3, 29 June 2007",
+    "END OF TERMS AND CONDITIONS",
 )
 
 
@@ -91,7 +101,7 @@ def _check_manifests(ws):
         lic = pkg.get("license")
         if crate == "fyrun-rootstock":
             if lic != "GPL-3.0-only":
-                yield f"{name}: fyrun-rootstock must declare license = \"GPL-3.0-only\""
+                yield f'{name}: fyrun-rootstock must declare license = "GPL-3.0-only"'
             if pkg.get("publish") is not False:
                 yield f"{name}: fyrun-rootstock must declare publish = false"
         elif lic is not None and lic != "AGPL-3.0-only" and lic != {"workspace": True}:
@@ -110,6 +120,16 @@ def _check_outside_sources(ws):
             yield f"{name}: GPL/LGPL SPDX header is forbidden outside {ROOTSTOCK_DIR}"
 
 
+def _check_rootstock_license_file(ws):
+    lic_disk = ws.root / ROOTSTOCK_LICENSE
+    if ROOTSTOCK_LICENSE not in ws.files or not lic_disk.is_file():
+        yield f"{ROOTSTOCK_LICENSE}: missing full GPLv3 license text for {ROOTSTOCK_DIR}"
+        return
+    text = lic_disk.read_text(encoding="utf-8-sig")
+    if len(text) < 30000 or not all(marker in text for marker in GPLV3_REQUIRED_MARKERS):
+        yield f"{ROOTSTOCK_LICENSE}: must contain complete verbatim GNU GPLv3 license text"
+
+
 def _check_rootstock_provenance(ws):
     rootstock_files = [
         name for name in ws.files
@@ -117,6 +137,8 @@ def _check_rootstock_provenance(ws):
     ]
     if not rootstock_files:
         return
+
+    yield from _check_rootstock_license_file(ws)
 
     for name in rootstock_files:
         if name.lower().endswith((".c", ".h", ".cc", ".cpp")):
@@ -141,7 +163,7 @@ def _check_rootstock_provenance(ws):
         if len(cells) != len(REQUIRED_COLUMNS):
             yield f"{PROVENANCE_PATH}:{lineno}: expected {len(REQUIRED_COLUMNS)} columns"
             continue
-        local, upstream, commit, orig_spdx, adopted, status, evidence = (
+        local, upstream, commit, orig_decl, ref_lic, adopted, status, evidence = (
             _strip_ticks(cell) for cell in cells
         )
         if not local.startswith(ROOTSTOCK_SRC) or not local.endswith(".rs"):
@@ -149,11 +171,15 @@ def _check_rootstock_provenance(ws):
         elif local in seen:
             yield f"{PROVENANCE_PATH}:{lineno}: duplicate provenance entry for {local}"
         else:
-            seen[local] = (upstream, orig_spdx, status)
+            seen[local] = (upstream, orig_decl, status)
         if not HEX40.match(commit):
             yield f"{PROVENANCE_PATH}:{lineno}: commit must be a full 40-char lowercase hex SHA"
-        if orig_spdx not in ALLOWED_ORIGIN_SPDX:
-            yield f"{PROVENANCE_PATH}:{lineno}: forbidden original SPDX {orig_spdx!r}"
+        if "GPL-2.0-only" in orig_decl or "LGPL-2.1-only" in orig_decl:
+            yield f"{PROVENANCE_PATH}:{lineno}: forbidden original license declaration {orig_decl!r}"
+        if not any(token in orig_decl for token in ALLOWED_DECL_TOKENS):
+            yield f"{PROVENANCE_PATH}:{lineno}: unrecognized original license declaration {orig_decl!r}"
+        if "GPL-2.0-only" in ref_lic or not any(token in ref_lic for token in ALLOWED_REF_TOKENS):
+            yield f"{PROVENANCE_PATH}:{lineno}: invalid reference accelerator license {ref_lic!r}"
         if adopted != "GPL-3.0-only":
             yield f"{PROVENANCE_PATH}:{lineno}: adopted license must be GPL-3.0-only"
         if status not in ALLOWED_STATUS:
@@ -164,10 +190,10 @@ def _check_rootstock_provenance(ws):
         if "qemu" in lower_up or "accel/rootstock" in lower_up:
             yield f"{PROVENANCE_PATH}:{lineno}: direct QEMU upstream path is forbidden ({upstream})"
         if status == "引入":
-            if "steelbrain/rootstock" not in lower_up or orig_spdx != "GPL-2.0-or-later OR LGPL-3.0-or-later":
+            if "monitor_abi.h" not in lower_up or "GPL-2.0-or-later OR LGPL-3.0-or-later" not in orig_decl:
                 yield (
                     f"{PROVENANCE_PATH}:{lineno}: imported files must come from dual-licensed "
-                    "steelbrain/rootstock only"
+                    "Rootstock only"
                 )
 
     for missing in sorted(set(src_files) - set(seen)):
@@ -186,7 +212,7 @@ def _check_rootstock_provenance(ws):
             if marker in text:
                 yield f"{name}: forbidden QEMU source marker {marker!r}"
         info = seen.get(name)
-        if info and "steelbrain/rootstock" in info[0].lower():
+        if info and "monitor_abi.h" in info[0].lower():
             if "Copyright (C) 2026 Anees Iqbal" not in head:
                 yield f"{name}: must preserve upstream Rootstock copyright notice in header"
             if "GPL-2.0-or-later OR LGPL-3.0-or-later" not in head:

@@ -21,6 +21,7 @@ if str(HERE) not in sys.path:
 
 from rootstock_bundle import (
     MIXED_LICENSE_EXPR,
+    check_agpl_only_source_tree,
     detect_mixed_license_binary,
     stage_rootstock_payload,
 )
@@ -224,6 +225,8 @@ def package_runtime(
         raise FileNotFoundError(f"missing compiled binary: {binary}")
     if fmt not in {"zip", "tar.zst"}:
         raise ValueError(f"unsupported archive format: {fmt}")
+    if require_agpl_only and include_source:
+        check_agpl_only_source_tree(repo_root)
     if not commit or not full_commit:
         short_sha, full_sha = git_commit(repo_root)
         commit = commit or short_sha
@@ -295,13 +298,14 @@ def package_runtime(
             "mixed_license": mixed_license,
             "publisher": "FyRun",
             "origin": "official",
-            "source_package": source_name,
             "capabilities": list(DEFAULT_CAPS) + extra_caps,
             "file_count": len(sha_map),
             "dll_count": dll_count,
             "raw_bytes": raw_bytes,
             "sha256": sha_map,
         }
+        if include_source:
+            manifest["source_package"] = source_name
         if license_components:
             manifest["license_components"] = license_components
         if rootstock_meta is not None:

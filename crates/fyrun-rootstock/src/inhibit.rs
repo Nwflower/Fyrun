@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// FyRun Rootstock Monitor host wiring (adapted from local lab commit
-// be8b8eec21cbe3b808b4ed57fe3445874d5d7dcc; lab prototype referenced
-// qemu-reims-vgpu accel/rootstock commit c1e550be190bddbf69fcaed5217f54ed2223f513,
-// original SPDX: GPL-2.0-or-later; no QEMU source copied).
+// FyRun Rootstock Monitor host wiring (adapted from project-owned lab commit
+// be8b8eec21cbe3b808b4ed57fe3445874d5d7dcc, originally marked AGPL-3.0-only;
+// lab prototype consulted GPL-2.0-or-later accel/rootstock reference files without copying QEMU source).
 
 //! OS-agnostic vCPU entry/inhibition gate with timeout and permanent halt on cancel failure.
 
