@@ -122,3 +122,121 @@ fn guest_memory_layouts_translation_and_shared_pool_lease_drain() {
     assert!(unmap_done.load(Ordering::SeqCst));
     assert!(backing.upgrade().is_none());
 }
+
+#[derive(Default)]
+struct Mirror {
+    pins: std::sync::Mutex<Vec<RegionLease>>,
+    commits: std::sync::atomic::AtomicUsize,
+    stopped: AtomicBool,
+    reject: AtomicBool,
+}
+
+struct Change<'a>(&'a Mirror, bool);
+
+impl MappingObserver for Mirror {
+    fn begin(&self) -> Result<Box<dyn MappingTransaction + '_>, fyrun_types::VmmError> {
+        Ok(Box::new(Change(self, false)))
+    }
+}
+
+impl MappingTransaction for Change<'_> {
+    fn apply(
+        &mut self,
+        removed: &[RegionId],
+        added: Vec<(fyrun_types::AddressRangeKind, RegionLease)>,
+    ) -> Result<(), fyrun_types::VmmError> {
+        let mut pins = self.0.pins.lock().unwrap();
+        pins.retain(|r| !removed.contains(&r.region_id()));
+        if self.0.reject.load(Ordering::SeqCst) {
+            return Err(fyrun_types::VmmError::MemoryMap("injected failure".into()));
+        }
+        pins.extend(added.into_iter().map(|(_, lease)| lease));
+        Ok(())
+    }
+    fn commit(mut self: Box<Self>) {
+        self.0.commits.fetch_add(1, Ordering::SeqCst);
+        self.1 = true;
+    }
+}
+
+impl Drop for Change<'_> {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.stopped.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+#[test]
+fn mapping_replay_and_retirement_are_exactly_once() {
+    let mem = GuestMemoryManager::new_ram(MemoryLayout::vmapple_arm64(), 65536).unwrap();
+    let obs = Arc::new(Mirror::default());
+    mem.set_mapping_observer(obs.clone()).unwrap();
+    assert!(mem.set_mapping_observer(obs.clone()).is_err());
+    assert_eq!(obs.pins.lock().unwrap()[0].len(), 65536);
+    let gpa = Gpa(0x8000_0000);
+    let backing = Arc::new(AlignedBacking::allocate(4096).unwrap());
+    let weak = Arc::downgrade(&backing);
+    let id = mem
+        .map_region_slice(
+            gpa,
+            backing,
+            0,
+            4096,
+            fyrun_types::AddressRangeKind::PciMmio32,
+            MemoryProt::RW,
+            false,
+        )
+        .unwrap();
+    assert_eq!(obs.pins.lock().unwrap()[1].region_id(), id);
+    let dma = mem.acquire_lease(gpa, 1).unwrap();
+    assert!(mem.unmap_region_and_wait(id, Duration::ZERO).is_err());
+    assert_eq!(obs.pins.lock().unwrap().len(), 1);
+    assert!(mem.acquire_lease(gpa, 1).is_err());
+    assert!(weak.upgrade().is_some());
+    drop(dma);
+    mem.unmap_region_and_wait(id, Duration::ZERO).unwrap();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(obs.commits.load(Ordering::SeqCst), 3);
+    assert!(!obs.stopped.load(Ordering::SeqCst));
+}
+
+#[test]
+fn partial_external_move_aborts_without_publishing() {
+    let mem = GuestMemoryManager::empty(MemoryLayout::vmapple_arm64()).unwrap();
+    let old = Gpa(0x8000_0000);
+    let new = Gpa(0x9000_0000);
+    let backing = Arc::new(AlignedBacking::allocate(4096).unwrap());
+    let id = mem
+        .map_region_slice(
+            old,
+            backing.clone(),
+            0,
+            4096,
+            fyrun_types::AddressRangeKind::PciMmio32,
+            MemoryProt::RW,
+            false,
+        )
+        .unwrap();
+    let obs = Arc::new(Mirror::default());
+    obs.reject.store(true, Ordering::SeqCst);
+    assert!(mem.set_mapping_observer(obs.clone()).is_err());
+    assert!(obs.stopped.load(Ordering::SeqCst));
+    let obs = Arc::new(Mirror::default());
+    mem.set_mapping_observer(obs.clone()).unwrap();
+    obs.reject.store(true, Ordering::SeqCst);
+    let result = mem.with_bar_update(|batch| {
+        let batch = batch.unwrap();
+        batch.remove(id)?;
+        assert!(!batch.overlaps(old, 1));
+        batch.map(new, backing, false)?;
+        assert!(batch.overlaps(new, 1));
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(obs.pins.lock().unwrap().is_empty());
+    assert!(obs.stopped.load(Ordering::SeqCst));
+    assert_eq!(mem.acquire_lease(old, 1).unwrap().region_id(), id);
+    assert!(mem.acquire_lease(new, 1).is_err());
+    assert_eq!(obs.commits.load(Ordering::SeqCst), 1);
+}

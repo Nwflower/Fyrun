@@ -394,3 +394,69 @@ fn b5_scanouts_follow_backend_decode_and_reset() {
     assert!(!open());
     assert!(!r.mock.scanouts_open());
 }
+
+#[test]
+fn observed_bar_move_publishes_one_complete_snapshot() {
+    use fyrun_memory::{
+        GuestMemoryManager, MappingObserver, MappingTransaction, RegionId, RegionLease,
+    };
+    use fyrun_types::{AddressRangeKind, VmmError};
+    use std::sync::{Mutex, Weak};
+
+    type Event = (usize, Vec<Gpa>, Vec<Gpa>);
+    struct Observer(Weak<GuestMemoryManager>, Mutex<Vec<Event>>);
+    impl Observer {
+        fn visible(&self) -> Vec<Gpa> {
+            self.0
+                .upgrade()
+                .unwrap()
+                .host_mappings()
+                .unwrap()
+                .iter()
+                .map(|m| m.1)
+                .collect()
+        }
+    }
+    impl MappingObserver for Observer {
+        fn begin(&self) -> Result<Box<dyn MappingTransaction + '_>, VmmError> {
+            Ok(Box::new(self))
+        }
+    }
+    impl MappingTransaction for &Observer {
+        fn apply(
+            &mut self,
+            removed: &[RegionId],
+            added: Vec<(AddressRangeKind, RegionLease)>,
+        ) -> Result<(), VmmError> {
+            let mut events = self.1.lock().unwrap();
+            events.push((
+                removed.len(),
+                added.iter().map(|(_, l)| l.gpa()).collect(),
+                self.visible(),
+            ));
+            Ok(())
+        }
+        fn commit(self: Box<Self>) {
+            let mut events = self.1.lock().unwrap();
+            events.push((0, vec![], self.visible()));
+        }
+    }
+    let r = Rig::new();
+    r.enable();
+    let old = Gpa(REGION);
+    let new = Gpa(0x8000_0000);
+    let pinned = r.mem.acquire_lease(old, 1).unwrap();
+    let observer = Arc::new(Observer(Arc::downgrade(&r.mem), Mutex::default()));
+    r.mem.set_mapping_observer(observer.clone()).unwrap();
+    observer.1.lock().unwrap().clear();
+    r.gpu.config_write(0x18, 4, new.0 as u32).unwrap();
+    assert_eq!(
+        *observer.1.lock().unwrap(),
+        [(1, vec![new], vec![old]), (0, vec![], vec![new])]
+    );
+    assert_eq!(
+        pinned.host_va(),
+        r.mem.acquire_lease(new, 1).unwrap().host_va()
+    );
+    assert!(r.mem.acquire_lease(old, 1).is_err());
+}

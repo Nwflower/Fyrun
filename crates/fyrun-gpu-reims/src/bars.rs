@@ -2,12 +2,12 @@ use super::{
     Host, Layout, Live, ScanoutBar,
     doorbell::Bells,
     error,
-    mapping::Mapping,
+    mapping::{Mapping, Target},
     mmio::Handler,
     pci::{Pci, ROM, Targets},
 };
 use fyrun_core::bus::{BusRegionId, DeviceBus};
-use fyrun_memory::GuestMemoryManager;
+use fyrun_memory::{BarUpdate, GuestMemoryManager};
 use fyrun_types::{Gpa, MappingToken, VmmError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,7 +56,13 @@ impl Bars {
         .and_then(|m| m.token)
     }
 
-    fn move_io(&mut self, host: &Host, live: &Live, targets: &Targets) -> Result<(), VmmError> {
+    fn move_io(
+        &mut self,
+        host: &Host,
+        live: &Live,
+        targets: &Targets,
+        batch: Option<&BarUpdate<'_>>,
+    ) -> Result<(), VmmError> {
         // A restore may swap apertures. Vacate every changed range first.
         for (bar, slot) in [
             (0, &mut self.registers),
@@ -84,12 +90,15 @@ impl Bars {
             if slot.is_some() {
                 continue;
             }
-            if live
-                .mem
-                .host_mappings()?
-                .iter()
-                .any(|(_, g, m)| g.0 < base.0 + size && base.0 < g.0 + m.byte_len)
-            {
+            let overlaps = if let Some(batch) = batch {
+                batch.overlaps(base, size)
+            } else {
+                live.mem
+                    .host_mappings()?
+                    .iter()
+                    .any(|(_, g, m)| g.0 < base.0 + size && base.0 < g.0 + m.byte_len)
+            };
+            if overlaps {
                 return Err(error("GPU MMIO overlaps mapped guest memory"));
             }
             let handler = Arc::new(Handler {
@@ -124,7 +133,9 @@ impl Bars {
         // both miss the other's store. scanouts_open is only an acquire load.
         live.bar5_changing.store(true, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
-        let result = self.apply_targets(host, live, pci);
+        let result = live
+            .mem
+            .with_bar_update(|batch| self.apply_targets(host, live, pci, batch));
         live.bar5_mapped.store(
             self.token(ScanoutBar::Scanouts).is_some(),
             Ordering::Release,
@@ -133,7 +144,13 @@ impl Bars {
         result
     }
 
-    fn apply_targets(&mut self, host: &Host, live: &Live, pci: &Pci) -> Result<(), VmmError> {
+    fn apply_targets(
+        &mut self,
+        host: &Host,
+        live: &Live,
+        pci: &Pci,
+        mut batch: Option<&mut BarUpdate<'_>>,
+    ) -> Result<(), VmmError> {
         let mut targets = pci.targets(live)?;
         if live.scanouts.is_none() || !live.backend.scanouts_open() {
             targets[5] = None;
@@ -143,11 +160,11 @@ impl Bars {
                 .as_ref()
                 .is_some_and(|m| Some(m.gpa) != targets[index] || m.token.is_none())
             {
-                Mapping::remove(slot, host, &live.mem, false)?;
+                Mapping::remove(slot, host, &live.mem, Target::Bar(batch.as_deref_mut()))?;
                 host.watch.invalidate_bar(index);
             }
         }
-        self.move_io(host, live, &targets)?;
+        self.move_io(host, live, &targets, batch.as_deref())?;
         for (slot, index, span) in [
             (&mut self.region, 2, Some(live.region)),
             (&mut self.scanouts, 5, live.scanouts),
@@ -165,7 +182,15 @@ impl Bars {
                 {
                     return Err(error("GPU memory BAR overlaps bus MMIO"));
                 }
-                Mapping::install(slot, host, &live.mem, &live.backend, base, span, false)?;
+                Mapping::install(
+                    slot,
+                    host,
+                    &live.mem,
+                    &live.backend,
+                    base,
+                    span,
+                    Target::Bar(batch.as_deref_mut()),
+                )?;
                 host.watch.invalidate_bar(index);
             }
         }
@@ -182,11 +207,11 @@ impl Bars {
         result
     }
     pub fn retire(&mut self, host: &Host, mem: &GuestMemoryManager) -> Result<(), VmmError> {
-        Mapping::remove(&mut self.scanouts, host, mem, false).and(Mapping::remove(
+        Mapping::remove(&mut self.scanouts, host, mem, Target::Bar(None)).and(Mapping::remove(
             &mut self.region,
             host,
             mem,
-            false,
+            Target::Bar(None),
         ))
     }
 }

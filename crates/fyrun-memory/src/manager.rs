@@ -7,7 +7,10 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+
+mod observer;
+pub use observer::{BarUpdate, MappingObserver, MappingTransaction};
 use std::time::Duration;
 
 use fyrun_types::guest_mem_ops::{guest_load_u16_acquire, guest_store_u16_release};
@@ -162,6 +165,7 @@ pub struct GuestMemoryManager {
     layout: MemoryLayout,
     next_id: AtomicU64,
     writer_lock: Mutex<()>,
+    observer: OnceLock<Arc<dyn MappingObserver>>,
     snapshot: RwLock<Arc<MemorySnapshot>>,
     retiring: Mutex<HashMap<RegionId, Arc<ManagedRegion>>>,
 }
@@ -173,6 +177,7 @@ impl GuestMemoryManager {
             layout,
             next_id: AtomicU64::new(1),
             writer_lock: Mutex::new(()),
+            observer: OnceLock::new(),
             snapshot: RwLock::new(Arc::new(MemorySnapshot {
                 regions: Vec::new(),
                 total_ram_bytes: 0,
@@ -228,21 +233,42 @@ impl GuestMemoryManager {
             .map_err(|_| map_err("memory snapshot lock poisoned"))
     }
 
-    fn publish_regions(&self, mut regions: Vec<Arc<ManagedRegion>>) -> Result<(), VmmError> {
+    fn publish_regions(
+        &self,
+        mut regions: Vec<Arc<ManagedRegion>>,
+        removed: &[RegionId],
+        added: &[Arc<ManagedRegion>],
+        transaction: Option<Box<dyn MappingTransaction + '_>>,
+    ) -> Result<(), VmmError> {
         regions.sort_by_key(|r| r.gpa.0);
         let total_ram_bytes = regions
             .iter()
             .filter(|r| r.kind == AddressRangeKind::Ram)
             .map(|r| r.len)
             .sum();
+        let mut transaction = transaction;
+        if let Some(tx) = &mut transaction {
+            tx.apply(removed, observer::pin(added)?)?;
+        }
         let mut slot = self
             .snapshot
             .write()
             .map_err(|_| map_err("memory snapshot lock poisoned"))?;
+        if !removed.is_empty() {
+            for r in &slot.regions {
+                if removed.contains(&r.id) {
+                    r.retired.store(true, Ordering::SeqCst);
+                }
+            }
+        }
         *slot = Arc::new(MemorySnapshot {
             regions,
             total_ram_bytes,
         });
+        drop(slot);
+        if let Some(tx) = transaction {
+            tx.commit();
+        }
         Ok(())
     }
 
@@ -258,6 +284,40 @@ impl GuestMemoryManager {
         prot: MemoryProt,
         track_dirty: bool,
     ) -> Result<RegionId, VmmError> {
+        let _writer = self
+            .writer_lock
+            .lock()
+            .map_err(|_| map_err("memory writer lock poisoned"))?;
+        let current = self.load_snapshot()?;
+        let region = self.build_region(
+            &current.regions,
+            gpa,
+            backing,
+            backing_slice_offset,
+            len,
+            kind,
+            prot,
+            track_dirty,
+        )?;
+        let id = region.id;
+        let mut regions = current.regions.clone();
+        regions.push(region.clone());
+        self.publish_regions(regions, &[], &[region], self.begin_update()?)?;
+        Ok(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_region(
+        &self,
+        existing: &[Arc<ManagedRegion>],
+        gpa: Gpa,
+        backing: Arc<dyn MemoryBacking>,
+        backing_slice_offset: usize,
+        len: u64,
+        kind: AddressRangeKind,
+        prot: MemoryProt,
+        track_dirty: bool,
+    ) -> Result<Arc<ManagedRegion>, VmmError> {
         if len == 0 {
             return Err(map_err("cannot map zero-sized region"));
         }
@@ -272,15 +332,10 @@ impl GuestMemoryManager {
             )));
         }
 
-        let _writer = self
-            .writer_lock
-            .lock()
-            .map_err(|_| map_err("memory writer lock poisoned"))?;
-        let current = self.load_snapshot()?;
-        validate_against_layout(&self.layout, &current.regions, gpa, len, kind)?;
+        validate_against_layout(&self.layout, existing, gpa, len, kind)?;
 
         let id = RegionId(self.next_id.fetch_add(1, Ordering::Relaxed));
-        let region = Arc::new(ManagedRegion {
+        Ok(Arc::new(ManagedRegion {
             id,
             gpa,
             len,
@@ -293,12 +348,7 @@ impl GuestMemoryManager {
             retired: AtomicBool::new(false),
             drain_lock: Mutex::new(()),
             drain_cv: Condvar::new(),
-        });
-
-        let mut regions = current.regions.clone();
-        regions.push(region);
-        self.publish_regions(regions)?;
-        Ok(id)
+        }))
     }
 
     /// Maps a validated 2 MiB-aligned `reims-graphics-pci` Shared Pool slice.
@@ -350,11 +400,12 @@ impl GuestMemoryManager {
                     .ok_or_else(|| map_err(format!("unknown region {}", id.0)))?;
                 let mut regions = current.regions.clone();
                 let removed = regions.remove(pos);
-                self.retiring
+                let mut retiring = self
+                    .retiring
                     .lock()
-                    .map_err(|_| map_err("retiring map lock poisoned"))?
-                    .insert(id, Arc::clone(&removed));
-                self.publish_regions(regions)?;
+                    .map_err(|_| map_err("retiring map lock poisoned"))?;
+                self.publish_regions(regions, &[id], &[], self.begin_update()?)?;
+                retiring.insert(id, Arc::clone(&removed));
                 removed
             }
         };

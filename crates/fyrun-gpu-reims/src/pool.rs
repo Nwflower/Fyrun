@@ -1,5 +1,8 @@
 //! Only this FIFO owns the piece table. Native callbacks enqueue and return.
-use super::{Host, HostSpan, ReimsGpuBackend, error, lock, mapping::Mapping};
+use super::{
+    Host, HostSpan, ReimsGpuBackend, error, lock,
+    mapping::{Mapping, Target},
+};
 use fyrun_memory::GuestMemoryManager;
 use fyrun_types::{Gpa, SharedPoolSlice, VmmError};
 use std::collections::BTreeMap;
@@ -197,10 +200,10 @@ impl Pool {
             &self.backend,
             gpa,
             span,
-            true,
+            Target::Pool,
         )?;
         if let Err(e) = self.backend.pool_added(gpa) {
-            Mapping::remove(&mut piece.mapping, &self.host, &self.mem, true)
+            Mapping::remove(&mut piece.mapping, &self.host, &self.mem, Target::Pool)
                 .map_err(|undo| error(format!("{e}, pool rollback: {undo}")))?;
             return Err(e);
         }
@@ -222,7 +225,7 @@ impl Pool {
         if piece.len != len {
             return Err(error("GPU pool remove length mismatch"));
         }
-        Mapping::remove(&mut piece.mapping, &self.host, &self.mem, true)?;
+        Mapping::remove(&mut piece.mapping, &self.host, &self.mem, Target::Pool)?;
         self.pieces.remove(&gpa);
         self.backend.pool_removed(gpa)
     }

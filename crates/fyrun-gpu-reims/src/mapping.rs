@@ -1,6 +1,6 @@
 //! Shared rollback and lifetime rules for BAR and pool mappings.
 use super::{Host, HostSpan, ReimsGpuBackend, error};
-use fyrun_memory::{GuestMemoryManager, MemoryBacking, RegionId};
+use fyrun_memory::{BarUpdate, GuestMemoryManager, MemoryBacking, RegionId};
 use fyrun_types::{
     AddressRangeKind, Gpa, HostMapping, HostRegionKind, MappingToken, MemoryProt, SharedPoolSlice,
     VmmError,
@@ -26,6 +26,11 @@ unsafe impl MemoryBacking for Backing {
     fn host_region_kind(&self) -> HostRegionKind {
         HostRegionKind::Anonymous
     }
+}
+
+pub(super) enum Target<'a, 'm> {
+    Pool,
+    Bar(Option<&'a mut BarUpdate<'m>>),
 }
 
 pub(super) struct Mapping {
@@ -60,8 +65,9 @@ impl Mapping {
         backend: &Arc<dyn ReimsGpuBackend>,
         gpa: Gpa,
         span: HostSpan,
-        pool: bool,
+        mut target: Target<'_, '_>,
     ) -> Result<(), VmmError> {
+        let pool = matches!(target, Target::Pool);
         span.validate()?;
         if slot.is_some() {
             return Err(error("GPU mapping still occupied"));
@@ -72,7 +78,9 @@ impl Mapping {
             _owner: backend.clone(),
         });
         let weak = Arc::downgrade(&backing);
-        let id = if pool {
+        let id = if let Target::Bar(Some(batch)) = &mut target {
+            batch.map(gpa, backing, track_dirty)?
+        } else if pool {
             mem.map_shared_pool_slice(
                 SharedPoolSlice {
                     gpa,
@@ -120,7 +128,7 @@ impl Mapping {
                 Ok(())
             }
             Err(e) => {
-                Self::remove(slot, host, mem, pool)
+                Self::remove(slot, host, mem, target)
                     .map_err(|rollback| error(format!("{e}, rollback: {rollback}")))?;
                 Err(e)
             }
@@ -131,8 +139,9 @@ impl Mapping {
         slot: &mut Option<Self>,
         host: &Host,
         mem: &GuestMemoryManager,
-        pool: bool,
+        target: Target<'_, '_>,
     ) -> Result<(), VmmError> {
+        let pool = matches!(target, Target::Pool);
         let Some(m) = slot else {
             return Ok(());
         };
@@ -140,8 +149,11 @@ impl Mapping {
             host.hv.unmap_region(token)?;
             m.token = None;
         }
-        let interval = Duration::from_millis(50);
-        if let Some(id) = m.id {
+        if let (Target::Bar(Some(batch)), Some(id)) = (target, m.id) {
+            batch.remove(id)?;
+            m.id = None;
+        } else if let Some(id) = m.id {
+            let interval = Duration::from_millis(50);
             loop {
                 match mem.unmap_region_and_wait(id, interval) {
                     Ok(()) => {

@@ -5,7 +5,7 @@ mod manager;
 
 pub use backing::{AlignedBacking, MemoryBacking, PAGE_SIZE, RamGpaTranslator, RegionId};
 pub use lease::RegionLease;
-pub use manager::GuestMemoryManager;
+pub use manager::{BarUpdate, GuestMemoryManager, MappingObserver, MappingTransaction};
 
 #[cfg(test)]
 mod tests;
