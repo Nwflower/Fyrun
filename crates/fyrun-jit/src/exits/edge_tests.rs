@@ -105,6 +105,13 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
         }
         code.leave();
         code.emit_exits();
+        if !code.up_probe_sites.is_empty() {
+            let probe = code.label();
+            code.up_probe_leaf()?;
+            for site in std::mem::take(&mut code.up_probe_sites) {
+                code.patch(site, probe)?;
+            }
+        }
         for (site, target) in std::mem::take(&mut code.cold_sites) {
             code.patch(site, target)?;
         }
@@ -124,7 +131,7 @@ fn native_edges_stamp_before_cleanup_and_release_only_owned_slots() -> Result<()
             ATOMIC as u8
         };
         let mut gate = [0u64; 8];
-        gate[0] = u64::from(edge == StoreLineReserved);
+        gate[0] = u64::from(matches!(edge, StoreLineReserved | UpExclActive));
         gate[1] = u64::from(edge == StoreLineBusy);
         let resident = AtomicU32::new(u32::from(edge == ResidentBusy));
         let mut ctx = JitContext::empty();

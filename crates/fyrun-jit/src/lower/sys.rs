@@ -297,7 +297,7 @@ impl Encoder {
         let mut misses = crate::exits::Misses::default();
         self.get(Ax, rt, false);
         self.immediate(Alu::And, Ax, -(DCZ_BYTES as i32));
-        self.fast_address_guarded(1, false, WRITE, layout, guard, &mut misses)?;
+        self.fast_address_guarded(DCZ_BYTES as u8, false, WRITE, layout, guard, &mut misses)?;
         self.record_access(misses, pc, word);
         if self.simd.avx2 {
             // VEX.128 VPXOR clears YMM0[255:128]; VMOVDQU stores 64 bytes in

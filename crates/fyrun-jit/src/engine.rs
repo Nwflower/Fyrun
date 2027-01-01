@@ -159,8 +159,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         })
     }
 
-    /// Retained for API compatibility; CSEL/CSINC/CSINV/CSNEG are enabled by default.
-    pub fn enable_conditional_select(&mut self) {}
     /// Apply the platform's negotiated TuningProfile ceiling before running.
     pub fn set_host_simd_cap(&mut self, cap: fyrun_types::HostSimdCap) {
         let simd = Simd::detect(cap);

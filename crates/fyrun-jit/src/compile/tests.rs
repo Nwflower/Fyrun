@@ -20,6 +20,7 @@ fn scratch_survives_mixed_blocks_and_preserves_fresh_encoding() -> Result<(), Vm
             code.cold_sites.capacity(),
             code.pc_leave_sites.capacity(),
             code.ibtc_miss_sites.capacity(),
+            code.up_probe_sites.capacity(),
             s.block.edges.capacity(),
             s.block.loop_body.capacity(),
         ]
@@ -206,14 +207,14 @@ fn short_budget_publication_and_smp_transition() -> Result<(), VmmError> {
 
 #[test]
 fn scalar_fast_tlb_hot_size() -> Result<(), VmmError> {
-    // Measured on the direct-mapped 1024-entry layout. Each compiled
-    // block has two five-byte stat updates when counters are enabled.
+    // Includes the 19-byte cold second-way probe per access and 27-byte
+    // cold UP probe per store. Neither changes the original hot sizes.
     let stats = cfg!(any(debug_assertions, feature = "jit-stats"));
     let layout = super::Layout::new(&fyrun_arm64::CpuState::default(), 1024);
     for (words, hot, cold) in [
-        (&[0xf940_0024][..], 86, 43),
-        (&[0xf900_0044], 100, 53),
-        (&[0xf940_0024, 0xf900_0044], 153, 89),
+        (&[0xf940_0024][..], 86, 62),
+        (&[0xf900_0044], 100, 99),
+        (&[0xf940_0024, 0xf900_0044], 153, 154),
     ] {
         let block = super::compile(
             0,
@@ -228,7 +229,7 @@ fn scalar_fast_tlb_hot_size() -> Result<(), VmmError> {
         assert_eq!(block.hot_len, hot - if stats { 0 } else { 10 });
         assert_eq!(
             cold_len,
-            cold + 19 * words.len() - if !stats && words.len() == 2 { 5 } else { 0 }
+            cold - if !stats && words.len() == 2 { 5 } else { 0 }
         );
     }
     Ok(())

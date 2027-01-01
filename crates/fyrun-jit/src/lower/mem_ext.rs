@@ -258,7 +258,7 @@ impl Encoder {
                     .plain
                     .push(self.jump(Some(Cc::Above)), ExitEdge::DirectSlow);
             }
-            self.store_guard(Ax, 0, None, guard, &mut misses)?;
+            self.store_guard(total, None, guard, &mut misses);
         }
         self.host_address();
         self.record_access(misses, pc, word);

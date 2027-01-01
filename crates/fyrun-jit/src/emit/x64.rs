@@ -89,6 +89,7 @@ pub struct Encoder {
     pub(crate) exits: Vec<crate::exits::DeferredExit>,
     pub(crate) cold_sites: Vec<(Rel32, usize)>,
     pub(crate) ibtc_miss_sites: Vec<Rel32>,
+    pub(crate) up_probe_sites: Vec<Rel32>,
     pub(crate) pending: Option<bool>,
     pub(crate) staged: bool,
     /// Established by a successful SP guard on this fall-through path only.
@@ -443,6 +444,7 @@ impl Encoder {
         self.cold_sites.push((site, self.label()));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn relocate(
         &mut self,
         hot_len: usize,
@@ -451,6 +453,7 @@ impl Encoder {
         leave: usize,
         pc_leave: usize,
         retry_leave: usize,
+        up_probe: usize,
     ) -> Result<(), VmmError> {
         let total = self.bytes.len();
         let address = |offset: usize| {
@@ -485,6 +488,9 @@ impl Encoder {
         }
         for &site in &self.ibtc_miss_sites {
             relocate(site, pc_leave)?;
+        }
+        for &site in &self.up_probe_sites {
+            relocate(site, up_probe)?;
         }
         Ok(())
     }

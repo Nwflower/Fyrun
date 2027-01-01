@@ -45,6 +45,7 @@ impl CompileScratch {
         block.code.exits.reserve(128);
         block.code.cold_sites.reserve(512);
         block.code.ibtc_miss_sites.reserve(6);
+        block.code.up_probe_sites.reserve(64);
         block.code.pc_leave_sites.reserve(132);
         scratch
     }
@@ -66,6 +67,7 @@ impl Block {
                 exits: reuse(&mut code.exits),
                 cold_sites: reuse(&mut code.cold_sites),
                 ibtc_miss_sites: reuse(&mut code.ibtc_miss_sites),
+                up_probe_sites: reuse(&mut code.up_probe_sites),
                 leave_sites: reuse(&mut code.leave_sites),
                 pc_leave_sites: reuse(&mut code.pc_leave_sites),
                 collect_stats,

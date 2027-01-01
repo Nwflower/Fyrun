@@ -98,7 +98,7 @@ fn conditional_select_extension_and_strict_exit() {
                 state.pstate.nzcv = if eq { 4 } else { 0 };
                 state.x[1] = 0x123456789;
                 state.x[2] = 3;
-                let mut jit = plain(&[w], state.clone(), 1);
+                let jit = plain(&[w], state.clone(), 1);
                 let expected = if eq { state.x[1] } else { other };
                 assert_eq!(jit.state().pc, 4);
                 assert_eq!(jit.stats().native_retired, 1);
@@ -110,7 +110,6 @@ fn conditional_select_extension_and_strict_exit() {
                         expected & 0xffffffff
                     }
                 );
-                jit.enable_conditional_select();
             }
         }
     }

@@ -150,7 +150,6 @@ impl Arm64Machine {
                 standalone: true,
                 addr_map,
                 fw_lease,
-                fw_window: vmapple.is_some() && config.entry_pc < config.platform.ram_base.0,
                 ram_base: config.platform.ram_base.0,
                 ram_size: config.platform.ram_size,
                 vcpu_count: config.vcpu_count,

@@ -45,9 +45,6 @@ pub struct PlatformContext {
     pub(crate) wake: Arc<VcpuWake>,
     pub(crate) ram_lease: RegionLease,
     pub(super) fw_lease: Option<RegionLease>,
-    // Retained for machine.rs struct literal compatibility; dual-window JIT never switches windows.
-    #[allow(dead_code)]
-    pub(super) fw_window: bool,
 }
 
 impl PlatformContext {
@@ -93,7 +90,6 @@ impl PlatformContext {
             monitor: self.monitor.clone(),
             tlbi: self.tlbi.clone(),
             wake: self.wake.clone(),
-            fw_window: self.fw_window,
             fw_lease: self
                 .fw_lease
                 .as_ref()
