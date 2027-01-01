@@ -1,6 +1,6 @@
 //! Execution boundary for a native backend borrowing the reference CPU.
 //! Memory, live register state and translation results share a single entry lifetime.
-use crate::atomic::ExclusiveMonitor;
+use crate::atomic::{AtomicOp, ExclusiveMonitor};
 pub use crate::decode::{ones, ror, sign};
 pub use crate::exit_profile::TOP_SLOW;
 use crate::interp::Trap;
@@ -86,6 +86,33 @@ impl<P: Platform> Interpreter<P> {
 }
 
 impl ExclusiveMonitor {
+    /// Execute a translated CAS, SWP or LDADD, including reservation invalidation
+    /// on a failed comparison. Returns the zero-extended old value.
+    ///
+    /// # Safety
+    /// `ptr` must point to naturally aligned, pinned read/write RAM backing
+    /// `pa` for the entire call. The access must exclude code and be 4 or 8
+    /// bytes wide. The caller must have released its native resident slot.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub unsafe fn native_lse(
+        &self,
+        pa: u64,
+        ptr: *mut u8,
+        op: AtomicOp,
+        operand: u64,
+        compare: u64,
+        bytes: u8,
+    ) -> Result<u64, VmmError> {
+        debug_assert!(matches!(bytes, 4 | 8));
+        self.with_atomic_ram(pa, u64::from(bytes), || {
+            // SAFETY: The caller verified the pinned RAM access and width.
+            let old = unsafe { crate::atomic_ops::atomic_ram_op(ptr, op, operand, compare, bytes) };
+            Ok::<_, VmmError>(Some(old))
+        })??
+        .ok_or_else(|| VmmError::Device("native LSE returned no value".into()))
+    }
+
     /// Execute an already translated LDXR/STXR under the reservation gates.
     /// A load returns the value, a store returns its architectural status.
     ///

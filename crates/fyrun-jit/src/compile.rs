@@ -436,6 +436,7 @@ pub(super) fn lower(
             }
             Ok(Instruction::Branch { kind, offset }) => {
                 if let Some(next) = node.redirect {
+                    code.sp_aligned_16 = false;
                     if matches!(kind, Branch::Direct { link: true }) {
                         code.imm(Dx, pc.wrapping_add(4));
                         code.put(30, false, Dx);

@@ -182,42 +182,15 @@ impl Encoder {
             }
             Kind::Ld2(elem) => {
                 self.guard_fp(pc, word)?;
-                self.get(Ax, t.rn, true);
-                if t.rn == 31 && layout.check_sp {
-                    self.test_al(15);
-                    misses
-                        .plain
-                        .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
-                }
-                let total = t.bytes * 2;
-                if t.index == Index::Post {
-                    self.lea(R11, Ax, i32::from(total));
-                }
-                // Prove full 2 * bytes page containment without restricting to a 64B cache line.
-                let align = if layout.check_alignment { elem } else { 1 };
-                self.lookup_span(
-                    FAST,
-                    align,
-                    (total > align).then_some(total - align),
-                    a.permission(),
-                    layout,
-                    &mut misses.plain,
-                );
+                self.lookup_structure(a, elem, 2 * t.bytes, layout, &mut misses);
                 self.host_address();
                 self.record_access(misses, pc, word);
                 self.deinterleave_ld2(t.rt, t.bytes, elem);
-                if t.index == Index::Post {
-                    self.put(t.rn, true, R11);
-                }
+                self.writeback(t);
                 return Ok(());
             }
         };
-        if t.rn == 31 && layout.check_sp {
-            self.test_al(15);
-            misses
-                .plain
-                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
-        }
+        self.guard_sp(t.rn, layout, &mut misses);
         let Operand::Immediate(offset) = t.offset else {
             return Err(VmmError::Unsupported("extended memory register offset"));
         };
@@ -232,10 +205,33 @@ impl Encoder {
         self.fast_address_guarded(align, false, a.permission(), layout, guard, &mut misses)?;
         self.record_access(misses, pc, word);
         self.transfer_data(a, 0, guard);
-        if t.index != Index::Offset {
-            self.put(t.rn, true, R11);
-        }
+        self.writeback(t);
         Ok(())
+    }
+
+    fn lookup_structure(
+        &mut self,
+        a: Access,
+        elem: u8,
+        total: u8,
+        layout: Layout,
+        misses: &mut crate::exits::Misses,
+    ) {
+        let t = a.transfer;
+        self.get(Ax, t.rn, true);
+        self.guard_sp(t.rn, layout, misses);
+        if t.index == Index::Post {
+            self.lea(R11, Ax, i32::from(total));
+        }
+        // Structures always start at the old base. Use the full register
+        // count here, since a single Transfer may describe up to 64 bytes.
+        let (align, last) = if t.rn == 31 && layout.check_sp && total <= 16 {
+            (1, None)
+        } else {
+            let align = if layout.check_alignment { elem } else { 1 };
+            (align, (total > align).then_some(total - align))
+        };
+        self.lookup_span(FAST, align, last, a.permission(), layout, &mut misses.plain);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -252,29 +248,8 @@ impl Encoder {
         let t = a.transfer;
         let mut misses = crate::exits::Misses::default();
         self.guard_fp(pc, word)?;
-        self.get(Ax, t.rn, true);
-        if t.rn == 31 && layout.check_sp {
-            self.test_al(15);
-            misses
-                .plain
-                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
-        }
         let total = count * t.bytes;
-        if t.index == Index::Post {
-            self.lea(R11, Ax, i32::from(total));
-        }
-        // MMU-off accesses require element alignment. Translated device
-        // pages have no fast permissions. Normal RAM follows SCTLR.A.
-        let align = if layout.check_alignment { elem } else { 1 };
-        let last = (total > align).then_some(total - align);
-        self.lookup_span(
-            crate::abi::FAST,
-            align,
-            last,
-            a.permission(),
-            layout,
-            &mut misses.plain,
-        );
+        self.lookup_structure(a, elem, total, layout, &mut misses);
         if !t.load {
             // An SMP store guard locks one 64-byte physical line; multi-line
             // writes fall back so every covered reservation is invalidated.
@@ -298,9 +273,7 @@ impl Encoder {
         if !t.load && guard == StoreGuard::Smp {
             self.unlock_line();
         }
-        if t.index != Index::Offset {
-            self.put(t.rn, true, R11);
-        }
+        self.writeback(t);
         Ok(())
     }
 

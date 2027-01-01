@@ -88,7 +88,13 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run fast Linux unit tests on pull requests
         if: github.event_name == 'pull_request'
-        run: cargo test --locked --workspace --lib
+        run: |
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            cargo test --locked --workspace --lib
+          else
+            cargo test --locked --workspace --lib -- \
+              --skip cancel::tests::teardown_waits_for_tgkill_and_late_cancel_sends_nothing
+          fi
       - name: Test full Linux workspace on main or manual dispatch
         if: github.event_name != 'pull_request'
         run: |

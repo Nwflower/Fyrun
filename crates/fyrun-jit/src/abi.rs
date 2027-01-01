@@ -92,15 +92,23 @@ pub(super) fn slow_touches_v(insn: Option<Instruction>) -> bool {
 static ZERO_EXCL_LINES: AtomicU64 = AtomicU64::new(0);
 pub(super) static ZERO_IRQ_FLAG: AtomicU32 = AtomicU32::new(0);
 pub(super) static ZERO_EPOCH_FLAG: AtomicU64 = AtomicU64::new(0);
-pub(super) const IBTC_LEN: usize = 4096;
+pub const IBTC_LEN: usize = 4096;
+pub const IBTC_WAYS: usize = 2;
+pub const IBTC_SETS: usize = IBTC_LEN / IBTC_WAYS;
+pub const IBTC_SET_SHIFT: u8 = 32 - IBTC_SETS.trailing_zeros() as u8;
 pub(super) static EMPTY_IBTC: [IbtcEntry; IBTC_LEN] = [IbtcEntry::EMPTY; IBTC_LEN];
 pub(super) const IBTC_MULT: u32 = 0x9e37_79b1;
-pub(super) const IBTC_SHIFT: u8 = 32 - IBTC_LEN.trailing_zeros() as u8;
-const _: () = assert!(IBTC_LEN.is_power_of_two());
+const _: () = assert!(IBTC_SETS.is_power_of_two() && IBTC_WAYS == 2);
 
 #[inline]
+pub(crate) fn ibtc_set(pc: u64) -> usize {
+    (((pc >> 2) as u32).wrapping_mul(IBTC_MULT) >> IBTC_SET_SHIFT) as usize
+}
+
+/// Flat slot index of Way 0, also used to index the per-entry bitmaps.
+#[inline]
 pub(super) fn ibtc_slot(pc: u64) -> usize {
-    (((pc >> 2) as u32).wrapping_mul(IBTC_MULT) >> IBTC_SHIFT) as usize
+    ibtc_set(pc) * IBTC_WAYS
 }
 
 // R10 stays live across direct jumps and IBTC dispatches.
@@ -120,6 +128,14 @@ pub struct IbtcEntry {
     pub pc: u64,
     pub target: u64,
 }
+
+// Align each bank so a pair never straddles a 64-byte cache line.
+#[repr(align(32))]
+pub(super) struct IbtcTable {
+    pub entries: [IbtcEntry; IBTC_LEN],
+}
+const _: () = assert!(size_of::<IbtcEntry>() * IBTC_WAYS == 32);
+const _: () = assert!(size_of::<IbtcTable>() == 64 * 1024);
 
 impl IbtcEntry {
     pub const EMPTY: Self = Self {
@@ -205,6 +221,8 @@ pub struct JitContext {
     pub trap_fn: *const (),
     pub entry: *const u8,
     pub fast_el0: *const Entry,
+    // Append to preserve existing offsets in the other store modes.
+    pub lse_fn: extern "C" fn(*mut JitContext, u64, u32) -> u32,
 }
 
 macro_rules! ctx_off {
@@ -222,7 +240,7 @@ ctx_off!(
     PAN_BIT => pan_bit, CNTVCT_FN => cntvct_fn, SYS_FAILED => sys_failed, PC => pc,
     NZCV => nzcv, STAGED_NZCV => staged_nzcv, FAST => fast, HITS => hits, BLOCKS => blocks,
     SLOW => slow, EXIT_EDGE => exit_edge, IRQ_PENDING => irq_pending, ISR_PENDING => isr_pending, RESIDENTS => residents, EXCL_LINES => excl_lines,
-    EXCLUSIVE_FN => exclusive_fn, TLBI_EPOCH_PTR => tlbi_epoch_ptr, TLBI_SEEN => tlbi_seen,
+    EXCLUSIVE_FN => exclusive_fn, LSE_FN => lse_fn, TLBI_EPOCH_PTR => tlbi_epoch_ptr, TLBI_SEEN => tlbi_seen,
     IRQ_ENABLED => irq_enabled, FPCR => fpcr, SAVED => saved_mxcsr, CLEAN => clean_mxcsr,
     STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY => eligibility,
     FP_ENABLED => fp_enabled, PAUTH_FN => pauth_fn, CRYPTO_FN => crypto_fn, NEON_FN => neon_fn,
@@ -300,6 +318,7 @@ impl JitContext {
             residents: std::ptr::null(),
             monitor: std::ptr::null(),
             exclusive_fn: super::lower::excl::exclusive as *const (),
+            lse_fn: super::lower::lse::lse_guarded,
             vcpu: 0,
             exclusive_error: None,
             tlbi_epoch_ptr: &ZERO_EPOCH_FLAG as *const AtomicU64 as *const u64,
@@ -453,6 +472,7 @@ impl Encoder {
             let dst = self.allocate(r, true);
             self.mov(dst, s, true);
         } else if sp {
+            self.sp_aligned_16 = false;
             self.mov(SP_REG, s, true);
         }
     }
@@ -474,19 +494,19 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn ibtc_fibonacci_hash_has_zero_collisions_on_cross_and_same_page_calls() {
+    fn ibtc_fibonacci_hash_fits_cross_and_same_page_calls_without_eviction() {
         for base in [0x1_0000u64, 0x4000_0000, 0xffff_8000_0000_0000] {
-            let mut cross = HashSet::with_capacity(512);
+            let mut cross = [0usize; IBTC_SETS];
             for i in 0..256u64 {
                 let page = base.wrapping_add(i * 4096);
-                assert!(cross.insert(ibtc_slot(page)));
-                assert!(cross.insert(ibtc_slot(page + 12)));
+                cross[ibtc_set(page)] += 1;
+                cross[ibtc_set(page + 12)] += 1;
             }
-            assert_eq!(cross.len(), 512);
+            assert!(cross.iter().all(|&count| count <= IBTC_WAYS));
 
             let mut same = HashSet::with_capacity(512);
             for i in 0..512u64 {
-                assert!(same.insert(ibtc_slot(base.wrapping_add(i * 4))));
+                assert!(same.insert(ibtc_set(base.wrapping_add(i * 4))));
             }
             assert_eq!(same.len(), 512);
         }

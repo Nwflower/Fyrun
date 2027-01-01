@@ -91,6 +91,8 @@ pub struct Encoder {
     pub(crate) ibtc_miss_sites: Vec<Rel32>,
     pub(crate) pending: Option<bool>,
     pub(crate) staged: bool,
+    /// Established by a successful SP guard on this fall-through path only.
+    pub(crate) sp_aligned_16: bool,
     pub(crate) checked_fp: bool,
     pub(crate) checked_fpcr: bool,
     pub(crate) vectors: crate::xmm_cache::Vectors,
@@ -356,6 +358,7 @@ impl Encoder {
     }
     pub fn call(&mut self, r: Reg) {
         debug_assert!(self.volatile_gprs_empty());
+        self.sp_aligned_16 = false;
         self.rr(false, &[0xff], 2, r, false);
     }
     pub fn jmp_reg(&mut self, r: Reg) {

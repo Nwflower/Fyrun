@@ -227,6 +227,8 @@ impl Encoder {
                     } else if flags {
                         Ax
                     } else {
+                        // This immediate form updates the pinned SP without put().
+                        self.sp_aligned_16 &= wide && rn == 31 && n & 15 == 0;
                         SP_REG
                     };
                     if dst != src {

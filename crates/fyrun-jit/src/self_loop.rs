@@ -376,6 +376,7 @@ impl Block {
             None
         };
         let head = code.label();
+        code.sp_aligned_16 = false;
         let mut exits = [None; 12];
         for n in 1..=copies {
             code.pending = None;
@@ -448,6 +449,8 @@ impl Block {
         }
         let code = &mut self.code;
         code.prefix = 0;
+        // The short-budget entry bypasses the whole batch, including its guards.
+        code.sp_aligned_16 = false;
         code.loop_blocks = 0;
         code.hits = 0;
         code.regs = Default::default();

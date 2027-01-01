@@ -1,5 +1,5 @@
 use crate::ExitEdge;
-use crate::abi::{CTX, EXCL_ACTIVE, EXCL_LINES, FAST, FAST_EL0};
+use crate::abi::{CTX, EXCL_ACTIVE, EXCL_LINES, FAST, FAST_EL0, SP_REG};
 use crate::emit::sse::Xmm::X0;
 use crate::emit::x64::{Alu::*, Cc, Encoder, Reg, Reg::*, Shift::*};
 use crate::exits::{ExitAction, Misses, Release};
@@ -82,6 +82,28 @@ impl Access {
         if self.transfer.load { READ } else { WRITE }
     }
 
+    // Called after guarding SP. A naturally aligned power-of-two span of at
+    // most 16 bytes can neither straddle a translation granule nor wrap.
+    fn proven_no_page_cross(self, layout: Layout) -> bool {
+        let t = self.transfer;
+        let total = u64::from(t.bytes) * if t.second.is_some() { 2 } else { 1 };
+        if let Some(va) = self.literal {
+            let shift = layout.shift(va);
+            return (!layout.check_alignment || va.is_multiple_of(u64::from(t.bytes)))
+                && va
+                    .checked_add(total - 1)
+                    .is_some_and(|end| end >> shift == va >> shift);
+        }
+        t.rn == 31
+            && layout.check_sp
+            && total <= 16
+            && match (t.index, t.offset) {
+                (Index::Post, _) => true,
+                (Index::Offset | Index::Pre, Operand::Immediate(off)) => off.is_multiple_of(total),
+                _ => false,
+            }
+    }
+
     pub(crate) fn fixed(self) -> Option<i32> {
         let t = self.transfer;
         if self.literal.is_some() || t.vector || t.index != Index::Offset {
@@ -95,6 +117,28 @@ impl Access {
 }
 
 impl Encoder {
+    /// AX holds the base. Only the fall-through path can reuse this proof.
+    pub(super) fn guard_sp(&mut self, rn: u8, layout: Layout, misses: &mut Misses) {
+        if rn == 31 && layout.check_sp && !self.sp_aligned_16 {
+            self.test_al(15);
+            misses
+                .plain
+                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
+            self.sp_aligned_16 = true;
+        }
+    }
+
+    pub(super) fn writeback(&mut self, t: Transfer) {
+        if t.index != Index::Offset {
+            let aligned =
+                self.sp_aligned_16 && matches!(t.offset, Operand::Immediate(off) if off & 15 == 0);
+            self.put(t.rn, true, R11);
+            if t.rn == 31 {
+                self.sp_aligned_16 = aligned;
+            }
+        }
+    }
+
     pub(crate) fn grouped_memory(
         &mut self,
         node: &crate::ir::IrNode,
@@ -143,37 +187,33 @@ impl Encoder {
         let t = a.transfer;
         let mut misses = Misses::default();
         let mut first_only = crate::exits::Sites::default();
-        self.get(Ax, t.rn, true);
         let sp = t.rn == 31 && layout.check_sp;
-        let align = if sp {
-            16
-        } else if layout.check_alignment {
-            span.align
+        if sp && self.sp_aligned_16 && off != 0 {
+            self.lea(Ax, SP_REG, off);
         } else {
-            1
-        };
-        if align > 1 {
-            self.test_al(align - 1);
-            misses.plain.push(
-                self.jump(Some(Cc::NotEqual)),
-                if sp {
-                    ExitEdge::SpUnaligned
-                } else {
-                    ExitEdge::TlbTagOrAlign
-                },
-            );
+            self.get(Ax, t.rn, true);
+            if sp {
+                self.guard_sp(t.rn, layout, &mut misses);
+            } else if layout.check_alignment && span.align > 1 {
+                self.test_al(span.align - 1);
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
+            }
+            if off != 0 {
+                self.lea(Ax, Ax, off);
+            }
         }
         // Validate the first transfer itself before any exit can retire it.
         // In particular a pair or legal unaligned access may straddle a page.
         let size = t.bytes * if t.second.is_some() { 2 } else { 1 };
-        let last = if align == 1 && size > 1 {
+        let last = if a.proven_no_page_cross(layout) {
+            None
+        } else if !sp && !layout.check_alignment && size > 1 {
             Some(size - 1)
         } else {
             t.second.map(|_| t.bytes)
         };
-        if off != 0 {
-            self.lea(Ax, Ax, off);
-        }
         self.lookup_span(FAST, 1, last, span.permission, layout, &mut misses.plain);
         if span.permission == WRITE {
             debug_assert!(guard != StoreGuard::Smp);
@@ -243,11 +283,11 @@ impl Encoder {
             self.imm(Ax, va);
         } else if let Operand::Immediate(off) = t.offset
             && t.index == Index::Offset
-            && (t.rn != 31 || !layout.check_sp)
+            && (t.rn != 31 || !layout.check_sp || self.sp_aligned_16)
             && off != 0
         {
             let base = if t.rn == 31 {
-                crate::abi::SP_REG
+                SP_REG
             } else {
                 self.allocate(t.rn, false)
             };
@@ -258,12 +298,7 @@ impl Encoder {
             if !matches!(t.offset, Operand::Immediate(_)) {
                 self.operand(t.offset, true);
             }
-            if t.rn == 31 && layout.check_sp {
-                self.test_al(15);
-                misses
-                    .plain
-                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
-            }
+            self.guard_sp(t.rn, layout, &mut misses);
             match t.offset {
                 Operand::Immediate(off) => match t.index {
                     Index::Offset if off == 0 => {}
@@ -285,13 +320,12 @@ impl Encoder {
             layout,
             guard,
             policy,
+            access.proven_no_page_cross(layout),
             &mut misses,
         )?;
         self.record_access(misses, pc, word);
         self.transfer_data(access, 0, guard);
-        if t.index != Index::Offset {
-            self.put(t.rn, true, R11);
-        }
+        self.writeback(t);
         Ok(())
     }
 
@@ -343,12 +377,13 @@ impl Encoder {
             layout,
             guard,
             AddrPolicy::ALIGNED,
+            false,
             misses,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fast_address_with(
+    fn fast_address_with(
         &mut self,
         bytes: u8,
         pair: bool,
@@ -356,6 +391,7 @@ impl Encoder {
         layout: Layout,
         guard: StoreGuard,
         policy: AddrPolicy,
+        proven_no_page_cross: bool,
         misses: &mut Misses,
     ) -> Result<(), VmmError> {
         let total = bytes * if pair { 2 } else { 1 };
@@ -364,7 +400,9 @@ impl Encoder {
             && permission & (ATOMIC | EXCLUSIVE) == 0
             && !(permission & WRITE != 0 && guard == StoreGuard::Smp)
             && total > 1;
-        let (align, last) = if unaligned {
+        let (align, last) = if proven_no_page_cross {
+            (1, None)
+        } else if unaligned {
             (1, Some(total - 1))
         } else {
             (bytes, pair.then_some(bytes))

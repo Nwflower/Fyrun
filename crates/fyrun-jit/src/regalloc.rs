@@ -217,6 +217,7 @@ impl Encoder {
     }
 
     pub(super) fn load_pins(&mut self) {
+        self.sp_aligned_16 = false;
         self.load(SP_REG, CTX, slot(31), 8, false);
         self.load(X0_REG, CTX, slot(0), 8, false);
     }

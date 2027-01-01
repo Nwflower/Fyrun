@@ -256,14 +256,18 @@ mod tests {
             assert_eq!(jit.stats().compiled_blocks, compiled);
             assert_eq!(jit.exit_profile().guarded_source_counts, [0, 2, 1]);
             // The second LDXR left a reservation. LDADD must enter guarded.
+            let before = jit.stats();
             assert_eq!(jit.run(1)?.retired, 1);
+            assert_eq!(jit.stats().slow_steps, before.slow_steps);
+            assert_eq!(jit.stats().native_entries, before.native_entries + 1);
+            assert_eq!(m.monitor().excl_reservations(), 0);
             let p = jit.exit_profile();
             assert_eq!(p.guarded_source_counts, [1, 2, 1]);
             assert_eq!(jit.stats().smp_guarded_entries, 3);
             assert_eq!(p.edge_counts.iter().sum::<u64>(), p.total());
             assert_eq!(p.atomic_mode_counts, [0, p.total()]);
             assert_eq!(p.atomic_edge_counts[ExitEdge::TlbEligibility as usize], 1);
-            assert_eq!(p.atomic_edge_counts[ExitEdge::GateOrReserved as usize], 1);
+            assert_eq!(p.atomic_edge_counts[ExitEdge::GateOrReserved as usize], 0);
             // A different page forces a lock-free LDADD refill.
             let state = jit.vm.native_entry().cpu;
             state.pc = pc + 4;
