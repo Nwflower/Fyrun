@@ -1,7 +1,7 @@
 pub(super) use super::abi::IbtcContext;
 use super::abi::{JitContext, slow_touches_v};
 use super::cache::{Cache, CacheCursor, CacheRef, CodeCache, Key, SharedCodeCache};
-use super::probe::{Invalidation, Simd};
+use super::probe::{Invalidation, MissCompiler, Simd};
 use super::ram::{CodeWindows, JitPlatform, RamExt, Window};
 use super::tlb::Layout;
 use super::tlb::banks::{FastTlbBanks, fetch_page_attrs};
@@ -56,6 +56,8 @@ pub struct Tier1JitEngine<P> {
     pub(super) scratch: super::compile::CompileScratch,
     fetch_words: Vec<u32>,
     pub(super) validation_words: Vec<u32>,
+    // Compilation can inspect watch PCs while native_entry borrows the interpreter.
+    trace: Option<Arc<fyrun_arm64::El0Trace>>,
     qarma: fyrun_arm64::pauth_fast::Qarma5Cache,
     cached_tcr_el1: Option<u64>,
     pub(super) pauth_layouts: [fyrun_arm64::native::PauthLayout; 4],
@@ -131,6 +133,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             scratch: super::compile::CompileScratch::for_engine(),
             fetch_words: Vec::with_capacity(1088),
             validation_words: Vec::new(),
+            trace: None,
             qarma: fyrun_arm64::pauth_fast::Qarma5Cache::with_ssse3(simd.ssse3),
             cached_tcr_el1: None,
             pauth_layouts: super::abi::pauth_layouts_for_tcr(0),
@@ -157,6 +160,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
     }
     /// Set the per-vCPU trace sink before entering native execution.
     pub fn set_el0_trace(&mut self, trace: Option<Arc<fyrun_arm64::El0Trace>>) {
+        self.trace.clone_from(&trace);
         self.vm.set_el0_trace(trace);
     }
     pub fn has_private_cache(&self) -> bool {
@@ -343,37 +347,76 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 self.fetch_words = fetch.words;
                 return Ok(None);
             }
-            let result = self.resolve_miss::<WATCH>(&fetch, key, protected, &mut timer);
-            self.fetch_words = fetch.words;
-            let key = result?;
-            borrow = self.vm.native_entry();
-            let (Some(mut r2), mut fw2) = (borrow.platform.ram(), borrow.platform.firmware_ram())
-            else {
-                return Ok(None);
-            };
-            let (w2, f2, s2) = (
-                CodeWindows::new(&r2, fw2.as_ref()),
-                r2.extra_code_pointer(fw2.as_mut()),
-                borrow.platform.is_smp(),
-            );
-            if s2 != smp_mode
-                || self.window != Some(w2.primary)
-                || self.fw_window != w2.secondary
-                || self.fw_ptr != f2
-                || !w2.contains_fetch(pa)
-            {
-                self.reset_changed_context();
-                (self.window, self.fw_window, self.fw_ptr) = (Some(w2.primary), w2.secondary, f2);
-                return Ok(None);
+            let pinned = matches!(self.cache, CodeCache::Private(_)).then_some((ram, fw));
+            let result = MissCompiler {
+                cache: &mut self.cache,
+                fast: &mut self.fast,
+                stats: &mut self.stats,
+                scratch: &mut self.scratch,
+                validation_words: &mut self.validation_words,
+                capacity: self.capacity,
+                simd: self.simd,
+                policy,
+                trace: WATCH.then_some(self.trace.as_deref()).flatten(),
             }
-            self.fast
-                .bind(borrow.cpu, smp_mode, &mut r2, &mut self.stats);
-            (ram, fw) = (r2, fw2);
-            // Publication released the writer. Re-resolve under the execution
-            // guard: a peer may already have recycled the entire arena.
-            guard = self.cache.read()?;
-            let (key, Some(entry)) = guard.lookup_budget(key) else {
-                return Ok(None);
+            .resolve_miss(
+                &fetch,
+                key,
+                protected,
+                &mut timer,
+                (borrow.cpu, borrow.platform),
+            );
+            self.fetch_words = fetch.words;
+            let (key, published) = result?;
+            let (key, entry) = if let Some(pinned) = pinned {
+                let Some(entry) = published else {
+                    return Ok(None);
+                };
+                if borrow.platform.is_smp() != smp_mode {
+                    self.reset_changed_context();
+                    return Ok(None);
+                }
+                // RAM stays pinned through native return. Publishing evicts writable
+                // translations; recycling the arena clears jump targets only.
+                let CodeCache::Private(cache) = &self.cache else {
+                    unreachable!()
+                };
+                guard = CacheRef::Private(cache);
+                (ram, fw) = pinned;
+                (key, entry)
+            } else {
+                borrow = self.vm.native_entry();
+                let (Some(mut r2), mut fw2) =
+                    (borrow.platform.ram(), borrow.platform.firmware_ram())
+                else {
+                    return Ok(None);
+                };
+                let (w2, f2, s2) = (
+                    CodeWindows::new(&r2, fw2.as_ref()),
+                    r2.extra_code_pointer(fw2.as_mut()),
+                    borrow.platform.is_smp(),
+                );
+                if s2 != smp_mode
+                    || self.window != Some(w2.primary)
+                    || self.fw_window != w2.secondary
+                    || self.fw_ptr != f2
+                    || !w2.contains_fetch(pa)
+                {
+                    self.reset_changed_context();
+                    (self.window, self.fw_window, self.fw_ptr) =
+                        (Some(w2.primary), w2.secondary, f2);
+                    return Ok(None);
+                }
+                self.fast
+                    .bind(borrow.cpu, smp_mode, &mut r2, &mut self.stats);
+                (ram, fw) = (r2, fw2);
+                // Publication released the writer. Re-resolve under the execution
+                // guard: a peer may already have recycled the entire arena.
+                guard = self.cache.read()?;
+                let (key, Some(entry)) = guard.lookup_budget(key) else {
+                    return Ok(None);
+                };
+                (key, entry)
             };
             fast_guard = key
                 .context

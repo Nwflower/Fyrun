@@ -429,7 +429,7 @@ pub(super) mod tests {
                 assert_eq!(check(&mut j, &mut v, 600)?, 0);
                 assert_eq!(j.state().sys.esr_el1, 0x5600_0000);
                 let trace = Arc::new(El0Trace::new(32)?);
-                j.vm.set_el0_trace(Some(trace.clone()));
+                j.set_el0_trace(Some(trace.clone()));
                 assert!(check(&mut j, &mut v, 24)? >= 8);
                 let summary = trace.snapshot().0;
                 assert_eq!((summary.svc_total, summary.eret_el0_total), (4, 4));

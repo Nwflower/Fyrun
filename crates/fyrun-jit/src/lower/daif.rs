@@ -394,7 +394,7 @@ mod tests {
             v.replace_state(s)?;
             let trace = Arc::new(El0Trace::with_watch_pcs(8, vec![leaf + 4])?);
             if watch {
-                j.vm.set_el0_trace(Some(trace.clone()));
+                j.set_el0_trace(Some(trace.clone()));
             }
             let stack = |bus: &Arm64Machine| -> Result<_, VmmError> {
                 let mut bytes = [0; 16];

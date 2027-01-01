@@ -1,12 +1,14 @@
 //! Shared JIT coherence/publication helpers and guarded GPR/XMM ABI probe.
 use super::abi::IbtcContext;
-use super::cache::{CacheMut, CacheRef, Key};
-use super::compile::{BlockInput, CompileConfig, compile_until};
+use super::cache::{CacheMut, CacheRef, CodeCache, EntryPoint, Key};
+use super::compile::{BlockInput, CompileConfig, CompileScratch, compile_until};
 use super::engine::Tier1JitEngine;
+use super::inline_block::Fetch;
 use super::lower::sys::make_exec_ctx;
 use super::ram::{CodeWindows, JitPlatform, RamExt};
+use super::tlb::banks::FastTlbBanks;
 use super::trampoline::{self, TrampolineArgs};
-use fyrun_arm64::Invalidate;
+use fyrun_arm64::{CpuState, El0Trace, Invalidate, PauthPolicy};
 use fyrun_types::VmmError;
 
 pub(super) use super::abi::EncoderFeatures as Simd;
@@ -185,38 +187,76 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 .load(std::sync::atomic::Ordering::SeqCst)
         }
     }
+}
 
-    pub(super) fn resolve_miss<const WATCH: bool>(
+pub(super) struct MissCompiler<'a> {
+    pub cache: &'a mut CodeCache,
+    pub fast: &'a mut FastTlbBanks,
+    pub stats: &'a mut super::JitStats,
+    pub scratch: &'a mut CompileScratch,
+    pub validation_words: &'a mut Vec<u32>,
+    pub capacity: usize,
+    pub simd: Simd,
+    pub policy: PauthPolicy,
+    pub trace: Option<&'a El0Trace>,
+}
+
+impl MissCompiler<'_> {
+    pub(super) fn resolve_miss<P: JitPlatform>(
         &mut self,
-        fetch: &super::inline_block::Fetch,
+        fetch: &Fetch,
         mut key: Key,
         protected: Option<u64>,
         timer: &mut Option<std::sync::Arc<dyn fyrun_arm64::CounterSource>>,
-    ) -> Result<Key, VmmError> {
-        let words = fetch.tail();
-        let exclusive_head = words[0] & (1 << 23) == 0
+        (cpu, platform): (&CpuState, &P),
+    ) -> Result<(Key, Option<EntryPoint>), VmmError> {
+        let private = matches!(self.cache, CodeCache::Private(_));
+        let head = fetch.tail()[0];
+        if key.context.mode.lockfree_smp_store
+            && head & (1 << 23) == 0
             && matches!(
-                fyrun_arm64::decode(words[0]),
+                fyrun_arm64::decode(head),
                 Ok(fyrun_arm64::Instruction::Exclusive(_))
-            );
-        if key.context.mode.lockfree_smp_store && exclusive_head {
+            )
+        {
             // Only a change of execution context invalidates dispatch's negative lookup.
-            (key.context, *timer) =
-                self.exec_ctx(key.context.layout, key.context.smp, false, WATCH);
-            if self.cache.read()?.lookup_budget(key).1.is_some() {
-                return Ok(key);
+            (key.context, *timer) = make_exec_ctx(
+                cpu,
+                key.context.layout,
+                self.policy,
+                key.context.smp,
+                platform.cntvct_fast_path(),
+                false,
+                key.context.watch,
+                (
+                    key.context.mode.check_irq,
+                    key.context.mode.check_tlbi,
+                    P::INLINE_CORE_REGS,
+                ),
+            );
+            let (found_key, entry) = self.cache.read()?.lookup_budget(key);
+            if entry.is_some() {
+                return Ok(if private {
+                    (found_key, entry)
+                } else {
+                    (key, None)
+                });
             }
         }
-        self.compile_miss::<WATCH>(fetch, key, protected)?;
-        Ok(key)
+        let slice = self.compile_miss(fetch, key)?;
+        let (pa, input) = match fetch.page() {
+            Some(page) => (key.physical_page, page),
+            None => (key.physical_page | (key.pc & 4095), slice),
+        };
+        let published = self.publish_block(platform, key, pa, input, protected)?;
+        Ok(if private {
+            published.map_or((key, None), |(key, entry)| (key, Some(entry)))
+        } else {
+            (key, None)
+        })
     }
 
-    fn compile_miss<const WATCH: bool>(
-        &mut self,
-        fetch: &super::inline_block::Fetch,
-        key: Key,
-        protected: Option<u64>,
-    ) -> Result<(), VmmError> {
+    fn compile_miss<'a>(&mut self, fetch: &'a Fetch, key: Key) -> Result<&'a [u32], VmmError> {
         let (pc, layout, smp_mode) = (key.pc, key.context.layout, key.context.smp);
         let words = fetch.tail();
         let mut slice = &words[..words.len().min(key.limit as usize)];
@@ -225,7 +265,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         } else {
             12
         };
-        let trace = WATCH.then_some(self.vm.trace_sink()).flatten();
         let start = self.collecting_stats().then(std::time::Instant::now);
         let compile_slice =
             |scratch: &mut super::compile::CompileScratch, input: &[u32], page, variable| {
@@ -234,14 +273,14 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                     BlockInput {
                         pc,
                         words: input,
-                        trace,
+                        trace: self.trace,
                         page,
                         variable,
                     },
                     CompileConfig {
                         layout,
                         chain_shift,
-                        policy: self.vm.pauth_policy(),
+                        policy: self.policy,
                         simd: self.simd,
                         sys: key.context.mode,
                         physical_page: key.physical_page,
@@ -249,7 +288,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                     smp_mode,
                 )
             };
-        compile_slice(&mut self.scratch, slice, fetch.page(), false)?;
+        compile_slice(self.scratch, slice, fetch.page(), false)?;
         // Keep a one-off prefix cheap. Only a second distinct truncation at
         // this PC justifies guards for every possible short budget.
         if key.limit < 64
@@ -257,46 +296,47 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && self.cache.read()?.prefix(key).is_some()
         {
             let extended = &words[..words.len().min(63)];
-            compile_slice(&mut self.scratch, extended, None, true)?;
+            compile_slice(self.scratch, extended, None, true)?;
             // Extra checkpoints alone should never force an arena reset.
             if self.cache.read()?.fits(self.scratch.block.code.bytes.len()) {
                 slice = extended;
             } else {
-                compile_slice(&mut self.scratch, slice, None, false)?;
+                compile_slice(self.scratch, slice, None, false)?;
             }
         }
         if self.scratch.block.code.bytes.len() > self.capacity {
-            compile_slice(&mut self.scratch, &slice[..1], None, false)?;
+            compile_slice(self.scratch, &slice[..1], None, false)?;
         }
         if let Some(start) = start {
             self.stats.compile_ns += start.elapsed().as_nanos() as u64;
         }
-        let (pa, input) = match fetch.page() {
-            Some(page) => (key.physical_page, page),
-            None => (key.physical_page | (pc & 4095), slice),
-        };
-        self.publish_block(key, pa, input, protected)
+        Ok(slice)
     }
 
-    fn publish_block(
+    fn collecting_stats(&self) -> bool {
+        cfg!(feature = "jit-stats") || self.scratch.telemetry_enabled
+    }
+
+    fn publish_block<P: JitPlatform>(
         &mut self,
+        platform: &P,
         mut key: Key,
         pa: u64,
         input: &[u32],
         protected: Option<u64>,
-    ) -> Result<(), VmmError> {
+    ) -> Result<Option<(Key, EntryPoint)>, VmmError> {
         // A formerly uncompiled page may still be writable via peer fast TLBs.
         // Pin RAM before locking, then validate that first publication against
         // the original fetch while native writers are excluded.
         let shared = self.cache.has_peers();
-        let ram = shared.then(|| self.vm.platform().ram()).flatten();
-        let fw = shared.then(|| self.vm.platform().firmware_ram()).flatten();
+        let ram = shared.then(|| platform.ram()).flatten();
+        let fw = shared.then(|| platform.firmware_ram()).flatten();
         let mut cache = self.cache.write()?;
         key.epoch = cache.epoch;
         if (matches!(cache, CacheMut::Shared(_)) || key.probe)
             && cache.lookup_budget(key).1.is_some()
         {
-            return Ok(());
+            return Ok(None);
         }
         // A shorter terminal path can serve subsequent chains even when an
         // inlined path was too long. Variable prefixes must stay unlinked.
@@ -306,28 +346,28 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         }
         if shared && protected != Some(cache.evict_seq) {
             let Some(ref ram) = ram else {
-                return Ok(());
+                return Ok(None);
             };
             self.validation_words.clear();
-            ram.fetch_words(fw.as_ref(), pa, input.len(), &mut self.validation_words)?;
-            if self.validation_words != input {
-                return Ok(());
+            ram.fetch_words(fw.as_ref(), pa, input.len(), self.validation_words)?;
+            if self.validation_words.as_slice() != input {
+                return Ok(None);
             }
         }
         let total = self.scratch.block.code.bytes.len();
         if !cache.fits(total) {
-            cache.reset(&mut self.stats);
-            cache.invalidate_targets(&mut self.fast);
+            cache.reset(self.stats);
+            cache.invalidate_targets(self.fast);
             self.stats.arena_resets += 1;
             key.epoch = cache.epoch;
         }
-        if let Err(error) = cache.publish_and_protect(key, &mut self.scratch.block, &mut self.fast)
-        {
-            // A failed rel32 patch may have partially modified the arena.
-            cache.reset(&mut self.stats);
-            cache.invalidate_targets(&mut self.fast);
-            return Err(error);
-        }
+        let entry = cache
+            .publish_and_protect(key, &mut self.scratch.block, self.fast)
+            .inspect_err(|_| {
+                // A failed rel32 patch may have partially modified the arena.
+                cache.reset(self.stats);
+                cache.invalidate_targets(self.fast);
+            })?;
         drop(cache);
         self.stats.compiled_blocks += 1;
         if self.collecting_stats() {
@@ -336,9 +376,11 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             self.stats.emitted_hot_bytes += hot as u64;
             self.stats.emitted_cold_bytes += (total - hot) as u64;
         }
-        Ok(())
+        Ok(Some((key, entry)))
     }
+}
 
+impl<P: JitPlatform> Tier1JitEngine<P> {
     /// Executes the current block through a sound single-`asm!` wrapper that verifies
     /// nonvolatile GPRs and `XMM6..XMM15` across a raw native entry. SysV has no
     /// nonvolatile vector registers.
@@ -449,7 +491,18 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             probe: true,
             limit,
         };
-        self.publish_block(key, pa, &words, None)?;
+        MissCompiler {
+            cache: &mut self.cache,
+            fast: &mut self.fast,
+            stats: &mut self.stats,
+            scratch: &mut self.scratch,
+            validation_words: &mut self.validation_words,
+            capacity: self.capacity,
+            simd: self.simd,
+            policy,
+            trace: None,
+        }
+        .publish_block(self.vm.platform(), key, pa, &words, None)?;
         self.refresh_pauth_layouts();
         let borrow = self.vm.native_entry();
         let mut ram = borrow

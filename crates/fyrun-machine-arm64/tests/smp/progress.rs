@@ -49,8 +49,8 @@ fn r3_04_sustained_late_broadcasts_make_bounded_progress() {
     impl JitPlatform for StormBus {
         fn ram(&self) -> Option<Ram<'_>> {
             let n = self.ram_calls.fetch_add(1, Ordering::AcqRel) + 1;
-            // Inject the late broadcast on the final RAM borrow (just before native entry).
-            if n >= 2 {
+            // Inject the late broadcast during the RAM borrow preceding native entry.
+            if n >= 1 {
                 let prev = self.remaining.load(Ordering::Relaxed);
                 if prev > 0 {
                     self.remaining.store(prev - 1, Ordering::Relaxed);

@@ -6,7 +6,7 @@ use fyrun_arm64::atomic::{AtomicOp, ExclusiveMonitor};
 use fyrun_arm64::{
     CpuState, ExitReason, Interpreter, Platform, TranslationMode, default_macos_config,
 };
-use fyrun_jit::{JitPlatform, LeasedRam, Ram, Tier1JitEngine};
+use fyrun_jit::{JitPlatform, LeasedRam, Ram, SharedCodeCache, Tier1JitEngine};
 use fyrun_machine_arm64::{Arm64SmpRunner, SmpEngineKind};
 use fyrun_memory::{AlignedBacking, GuestMemoryManager};
 use fyrun_types::{AddressRangeKind, BusAccessResult, Gpa, MemoryLayout, MemoryProt, VmmError};
@@ -183,7 +183,7 @@ fn r4_02_unaligned_host_backing_rejected_without_tearing() {
 }
 
 #[test]
-fn r4_04_moving_ram_window_aborts_native_dispatch_and_xmm_probe() {
+fn r4_04_moving_ram_window_preserves_dispatch_and_probe_boundaries() {
     struct MovingRam {
         a: LeaseBus,
         b: LeaseBus,
@@ -220,8 +220,8 @@ fn r4_04_moving_ram_window_aborts_native_dispatch_and_xmm_probe() {
     let a = LeaseBus::from_bus(&bus_a);
     let b = LeaseBus::from_bus(&bus_b);
 
-    // 1) Ordinary dispatch: switch window on final ram() borrow (call #2).
-    let mut jit = Tier1JitEngine::with_arena(
+    // Shared dispatch rejects a different window on the final ram() borrow.
+    let mut jit = Tier1JitEngine::new_shared(
         default_macos_config(),
         MovingRam {
             a: a.clone(),
@@ -230,7 +230,7 @@ fn r4_04_moving_ram_window_aborts_native_dispatch_and_xmm_probe() {
             switch_at: 2,
         },
         0,
-        65536,
+        Arc::new(SharedCodeCache::new(65536).unwrap()),
     )
     .unwrap();
     let out = jit.run(1).unwrap();
@@ -238,7 +238,29 @@ fn r4_04_moving_ram_window_aborts_native_dispatch_and_xmm_probe() {
     assert_eq!(jit.state().x[0], 11, "stale window executed buffer b");
     assert_eq!(jit.stats().slow_steps, 1);
 
-    // 2) XMM probe: switch window on final ram() borrow (call #2) -> Err.
+    // Private dispatch keeps the original window pinned through compilation and execution.
+    let ram_calls = Arc::new(AtomicU64::new(0));
+    let mut private = Tier1JitEngine::with_arena(
+        default_macos_config(),
+        MovingRam {
+            a: a.clone(),
+            b: b.clone(),
+            ram_calls: ram_calls.clone(),
+            switch_at: 2,
+        },
+        0,
+        65536,
+    )
+    .unwrap();
+    assert_eq!(private.run(1).unwrap().retired, 1);
+    assert_eq!(private.state().x[0], 11);
+    assert_eq!(private.stats().slow_steps, 0);
+    assert_eq!(ram_calls.load(Ordering::Acquire), 1);
+    assert_eq!(private.run(1).unwrap().retired, 1);
+    assert_eq!(private.stats().slow_steps, 1);
+    assert_eq!(ram_calls.load(Ordering::Acquire), 2);
+
+    // The XMM probe retains its final window check.
     let mut jit2 = Tier1JitEngine::with_arena(
         default_macos_config(),
         MovingRam {
