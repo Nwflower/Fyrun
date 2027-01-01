@@ -45,3 +45,6 @@ def check(ws):
             if head.startswith(magic):
                 yield f"{name}: forbidden {label} magic header"
                 break
+        else:
+            if len(head) >= 16 and head[8:16] == b"monitor\0":
+                yield f"{name}: forbidden Rootstock monitor binary magic header"

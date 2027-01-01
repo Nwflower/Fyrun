@@ -15,6 +15,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from rootstock_bundle import (
+    MIXED_LICENSE_EXPR,
+    detect_mixed_license_binary,
+    stage_rootstock_payload,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_API = "1.0.0"
@@ -205,6 +214,11 @@ def package_runtime(
     arm64_restore_exe: Path | None = None,
     arm64_assets_dir: Path | None = None,
     arm64_graphics_elf: Path | None = None,
+    rootstock_bin: Path | None = None,
+    rootstock_license: Path | None = None,
+    rootstock_version: Path | None = None,
+    rootstock_source: str | None = None,
+    require_agpl_only: bool = False,
 ) -> dict:
     if not binary.is_file():
         raise FileNotFoundError(f"missing compiled binary: {binary}")
@@ -243,6 +257,17 @@ def package_runtime(
             arm64_assets_dir=arm64_assets_dir,
             arm64_graphics_elf=arm64_graphics_elf,
         )
+        mixed_license, rs_caps, license_components, rootstock_meta = stage_rootstock_payload(
+            stage,
+            repo_root,
+            binary_has_rootstock=detect_mixed_license_binary(binary),
+            require_agpl_only=require_agpl_only,
+            rootstock_bin=rootstock_bin,
+            rootstock_license=rootstock_license,
+            rootstock_version=rootstock_version,
+            rootstock_source=rootstock_source,
+        )
+        extra_caps.extend(rs_caps)
 
         sha_map = {}
         raw_bytes = 0
@@ -266,7 +291,8 @@ def package_runtime(
             "full_commit": full_commit,
             "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "channel": channel,
-            "license": "AGPL-3.0-only",
+            "license": MIXED_LICENSE_EXPR if mixed_license else "AGPL-3.0-only",
+            "mixed_license": mixed_license,
             "publisher": "FyRun",
             "origin": "official",
             "source_package": source_name,
@@ -276,6 +302,10 @@ def package_runtime(
             "raw_bytes": raw_bytes,
             "sha256": sha_map,
         }
+        if license_components:
+            manifest["license_components"] = license_components
+        if rootstock_meta is not None:
+            manifest["rootstock"] = rootstock_meta
         (stage / "manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=False) + "\n", encoding="utf-8"
         )
@@ -334,6 +364,29 @@ def main(argv=None) -> int:
         default=None,
         help="Optional override path to ReimsGraphics.elf when stored outside --arm64-assets-dir",
     )
+    parser.add_argument("--rootstock-bin", type=Path, default=None, help="Path to rootstock.bin image")
+    parser.add_argument(
+        "--rootstock-license",
+        type=Path,
+        default=None,
+        help="Rootstock LICENSE file or directory (required with --rootstock-bin)",
+    )
+    parser.add_argument(
+        "--rootstock-version",
+        type=Path,
+        default=None,
+        help="Rootstock VERSION file containing version and 40-char commit (required with --rootstock-bin)",
+    )
+    parser.add_argument(
+        "--rootstock-source",
+        default=None,
+        help="Corresponding source URL or archive reference for rootstock.bin (required with --rootstock-bin)",
+    )
+    parser.add_argument(
+        "--require-agpl-only",
+        action="store_true",
+        help="Refuse mixed-license binaries or Rootstock payloads",
+    )
     parser.add_argument("--no-source", action="store_true")
     args = parser.parse_args(argv)
     result = package_runtime(
@@ -350,6 +403,11 @@ def main(argv=None) -> int:
         arm64_restore_exe=args.arm64_restore_exe,
         arm64_assets_dir=args.arm64_assets_dir,
         arm64_graphics_elf=args.arm64_graphics_elf,
+        rootstock_bin=args.rootstock_bin,
+        rootstock_license=args.rootstock_license,
+        rootstock_version=args.rootstock_version,
+        rootstock_source=args.rootstock_source,
+        require_agpl_only=args.require_agpl_only,
     )
     print(json.dumps({"archive": result["archive"], "sha256": result["archive_sha256"]}))
     return 0

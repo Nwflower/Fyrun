@@ -1,12 +1,12 @@
 # Third-Party Notices
 
-**FyRun（符译）** (`fyrun`) is licensed under **`AGPL-3.0-only`** (see
-[LICENSE](LICENSE)) with contributor licensing governed by
+**FyRun（符译）** (`fyrun`) core engine is licensed under **`AGPL-3.0-only`**
+(see [LICENSE](LICENSE)) with contributor licensing governed by
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Direct Third-Party Rust Dependencies
 
-All direct third-party dependencies used by FyRun are permissive open-source
+All direct third-party crates depended on by FyRun are permissive open-source
 libraries:
 
 | Library | License | Purpose |
@@ -18,10 +18,40 @@ libraries:
 Exact versions and checksums for all transitive dependencies are pinned in the
 workspace lockfile.
 
+## Optional Rootstock Monitor Backend (`GPL-3.0-only` Exception)
+
+Under the narrow, temporary Rootstock exception in D006, the isolated workspace
+crate `crates/fyrun-rootstock` is licensed under **`GPL-3.0-only`** and is
+excluded from FyRun's CLA relicensing scope.
+
+- **Build & Licensing Boundary**: `crates/fyrun-rootstock` is linked into the
+  `fyrun` CLI only on Windows x86-64 when the `rootstock` Cargo feature is
+  enabled (enabled by default on Windows x86-64; disable with
+  `--no-default-features` to build and run pure `AGPL-3.0-only` binaries
+  without `fyrun-rootstock`). Any binary built with the `rootstock` feature is
+  distributed under the combined mixed license **`AGPL-3.0-only AND GPL-3.0-only`**
+  and is excluded from CLA relicensing.
+- **Rootstock ABI Definition**: `crates/fyrun-rootstock/src/abi.rs` is derived
+  from Rootstock (`https://github.com/steelbrain/rootstock`,
+  `crates/abi/include/monitor_abi.h`, ABI v8, commit
+  `40973d97b77df82c697debfa5941440446860b8a`), `Copyright (C) 2026 Anees Iqbal`,
+  originally dual-licensed under `GPL-2.0-or-later OR LGPL-3.0-or-later` and
+  adopted here under `GPL-3.0-only`.
+- **Reference Accelerator Provenance**: The Windows WHP host wiring in
+  `crates/fyrun-rootstock` was implemented in Rust by FyRun without copying
+  QEMU source code. Because the initial lab prototype consulted the reference
+  accelerator in `https://github.com/steelbrain/qemu-reims-vgpu`
+  (`accel/rootstock`, commit `c1e550be190bddbf69fcaed5217f54ed2223f513`,
+  `GPL-2.0-or-later`), the entire crate is isolated under `GPL-3.0-only` and
+  tracked file-by-file in `crates/fyrun-rootstock/PROVENANCE.md`.
+- **External Monitor Binary (`rootstock.bin`)**: No `rootstock.bin` binary is
+  committed to this repository. Users supply a trusted binary at runtime via
+  `--monitor <path>` or via runtime bundles packaged with license, version, and
+  corresponding source information.
+
 ## Optional Runtime Graphics Libraries (External ABI Boundary)
 
-FyRun contains no vendored third-party GPL, LGPL, APSL, or proprietary source
-code and does not statically link external GPU renderers. Optional host graphics
+FyRun does not statically link external GPU renderers. Optional host graphics
 acceleration libraries are loaded dynamically only when explicitly selected by
 the user at runtime:
 
@@ -34,7 +64,8 @@ the user at runtime:
 
 ## Clean-Room & External Extension Policy
 
-- Third-party GPL-only, AGPL-only, LGPL-only, APSL, proprietary, or unlicensed
-  source code may not be copied into FyRun.
+- Except for the narrow, audited `crates/fyrun-rootstock` crate documented
+  above, third-party GPL-only, AGPL-only, LGPL-only, APSL, proprietary, or
+  unlicensed source code may not be copied into FyRun.
 - Community hardware extensions integrate strictly out of process or through
   declarative JSON tuning profiles rather than in-process core plugins.

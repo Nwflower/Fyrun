@@ -78,3 +78,56 @@ class DependencyGraph(unittest.TestCase):
                 issues = check_dependencies.violations_from_metadata(metadata)
                 self.assertEqual(len(issues), 1)
                 self.assertIn(f"forbidden OS-specific dependency {name}", issues[0])
+
+    def test_rootstock_isolation_feature_target_and_reverse_refs(self):
+        target = check_dependencies.ROOTSTOCK_TARGET
+        dep = dict(name="fyrun-rootstock", optional=True, target=target)
+        cli = dict(
+            id="fyrun",
+            name="fyrun",
+            dependencies=[dep],
+            features={"default": ["rootstock"], "rootstock": ["dep:fyrun-rootstock"]},
+        )
+        rs = dict(
+            id="fyrun-rootstock",
+            name="fyrun-rootstock",
+            dependencies=[
+                dict(name="fyrun-machine-arm64"),
+                dict(name="fyrun-memory"),
+                dict(name="fyrun-types"),
+                dict(name="windows-sys", target=target),
+            ],
+        )
+        metadata = dict(packages=[cli, rs], workspace_members=["fyrun", "fyrun-rootstock"])
+        self.assertFalse(check_dependencies.violations_from_metadata(metadata))
+
+        # Must remain optional, Windows x64 target-gated, and owned exclusively by feature rootstock.
+        for mutate in (
+            lambda: dep.update(optional=False),
+            lambda: dep.update(target=None),
+            lambda: cli.update(features={"rootstock": []}),
+            lambda: cli.update(features={"rootstock": ["dep:fyrun-rootstock"], "extra": ["dep:fyrun-rootstock"]}),
+        ):
+            dep.update(optional=True, target=target)
+            cli["features"] = {"default": ["rootstock"], "rootstock": ["dep:fyrun-rootstock"]}
+            mutate()
+            self.assertTrue(check_dependencies.violations_from_metadata(metadata))
+        dep.update(optional=True, target=target)
+        cli["features"] = {"default": ["rootstock"], "rootstock": ["dep:fyrun-rootstock"]}
+
+        # fyrun-rootstock may not pull untargeted windows-sys, other external crates, or extra workspace crates.
+        for bad_dep in (
+            dict(name="windows-sys", target=None),
+            dict(name="serde", target=target),
+            dict(name="fyrun-host"),
+        ):
+            bad_rs = dict(rs, dependencies=[*rs["dependencies"][:-1], bad_dep])
+            meta = dict(packages=[cli, bad_rs], workspace_members=["fyrun", "fyrun-rootstock"])
+            self.assertTrue(check_dependencies.violations_from_metadata(meta), bad_dep)
+
+        # No other crate may depend on fyrun-rootstock in normal, dev, or build dependencies.
+        for consumer in ("fyrun-machine-arm64", "fyrun-memory", "fyrun-testkit"):
+            for kind in (None, "dev", "build"):
+                pkg = dict(id=consumer, name=consumer, dependencies=[dict(name="fyrun-rootstock", kind=kind)])
+                meta = dict(packages=[pkg, rs], workspace_members=[consumer, "fyrun-rootstock"])
+                self.assertTrue(check_dependencies.violations_from_metadata(meta), (consumer, kind))

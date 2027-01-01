@@ -16,6 +16,7 @@ import check_dependencies
 import check_encoding
 import check_errors
 import check_layout
+import check_licenses
 import check_naming
 import check_secrets
 import check_size
@@ -23,7 +24,10 @@ import check_stubs
 import check_test_targets
 from workspace import ROOT, Workspace, changed_paths, member_manifests
 
-GATES = (check_layout, check_naming, check_encoding, check_size, check_assets, check_errors, check_secrets)
+GATES = (
+    check_layout, check_naming, check_encoding, check_size,
+    check_assets, check_licenses, check_errors, check_secrets,
+)
 
 
 def check_cargo(root):

@@ -224,6 +224,122 @@ class PackageRuntimeTests(unittest.TestCase):
                     gpu_rom=rom,
                 )
 
+    def test_mixed_license_binary_and_rootstock_bundle_contract(self):
+        import struct
+
+        with tempfile.TemporaryDirectory(prefix="fyrun-pkg-rs-") as tmp:
+            root = Path(tmp)
+            mixed_bin = root / "fyrun.exe"
+            mixed_bin.write_bytes(
+                b"FAKE-PE" + b"FYRUN_LICENSE_COMPONENT=fyrun-rootstock:GPL-3.0-only\0" + b"END"
+            )
+            rs_bin = root / "rootstock.bin"
+            hdr = struct.pack("<8sQIIQ", b"\xeb\x1e" + b"\x90" * 6, 0x0072_6F74_696E_6F6D, 8, 0x2000, 4096)
+            rs_bin.write_bytes(hdr + b"\x00" * 32)
+            rs_lic = root / "rs-lic"
+            rs_lic.mkdir()
+            (rs_lic / "LICENSE").write_text("Copyright (C) 2026 Anees Iqbal\n", encoding="utf-8")
+            (rs_lic / "GPL-3.0-or-later.txt").write_text("GPL3\n", encoding="utf-8")
+            rs_ver = root / "VERSION"
+            rs_ver.write_text(
+                "version: 0.1.0-beta.6\ncommit: 40f99c31eac89fc92e4b417d3986c58cba22baa5\n",
+                encoding="utf-8",
+            )
+            source_url = "https://github.com/steelbrain/rootstock/releases/tag/v0.1.0-beta.6"
+            common = dict(
+                repo_root=package_runtime.ROOT,
+                plat="windows-x86_64",
+                commit="abc1234",
+                full_commit="a" * 40,
+                include_source=False,
+            )
+
+            # Mixed-license binary must declare mixed license and reject --require-agpl-only.
+            with self.assertRaisesRegex(ValueError, "require-agpl-only"):
+                package_runtime.package_runtime(mixed_bin, root / "d0", require_agpl_only=True, **common)
+
+            res = package_runtime.package_runtime(mixed_bin, root / "d1", **common)
+            self.assertEqual(res["manifest"]["license"], "AGPL-3.0-only AND GPL-3.0-only")
+            self.assertTrue(res["manifest"]["mixed_license"])
+            self.assertIn("share/rootstock/PROVENANCE.md", res["manifest"]["sha256"])
+
+            # Bundling rootstock.bin requires license, version, and corresponding source info.
+            for bad_kwargs in (
+                dict(rootstock_bin=rs_bin, rootstock_version=rs_ver, rootstock_source=source_url),
+                dict(rootstock_bin=rs_bin, rootstock_license=rs_lic, rootstock_source=source_url),
+                dict(rootstock_bin=rs_bin, rootstock_license=rs_lic, rootstock_version=rs_ver),
+                dict(rootstock_source=source_url),
+            ):
+                with self.assertRaises(ValueError):
+                    package_runtime.package_runtime(mixed_bin, root / "bad", **bad_kwargs, **common)
+
+            bad_bin = root / "bad-monitor.bin"
+            bad_bin.write_bytes(b"NOT-A-MONITOR" + b"\x00" * 32)
+            with self.assertRaisesRegex(ValueError, "magic"):
+                package_runtime.package_runtime(
+                    mixed_bin,
+                    root / "bad-magic",
+                    rootstock_bin=bad_bin,
+                    rootstock_license=rs_lic,
+                    rootstock_version=rs_ver,
+                    rootstock_source=source_url,
+                    **common,
+                )
+
+            bad_ver = root / "BAD_VERSION"
+            bad_ver.write_text("version: 0.1.0\ncommit: short\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "commit"):
+                package_runtime.package_runtime(
+                    mixed_bin,
+                    root / "bad-ver",
+                    rootstock_bin=rs_bin,
+                    rootstock_license=rs_lic,
+                    rootstock_version=bad_ver,
+                    rootstock_source=source_url,
+                    **common,
+                )
+
+            # Complete rootstock bundle succeeds and declares mixed license + capability.
+            bundled = package_runtime.package_runtime(
+                mixed_bin,
+                root / "d2",
+                rootstock_bin=rs_bin,
+                rootstock_license=rs_lic,
+                rootstock_version=rs_ver,
+                rootstock_source=source_url,
+                **common,
+            )
+            manifest = bundled["manifest"]
+            self.assertEqual(manifest["license"], "AGPL-3.0-only AND GPL-3.0-only")
+            self.assertTrue(manifest["mixed_license"])
+            self.assertIn("arm64-monitor", manifest["capabilities"])
+            self.assertEqual(manifest["rootstock"]["version"], "0.1.0-beta.6")
+            self.assertEqual(manifest["rootstock"]["source"], source_url)
+            for rel in (
+                "share/rootstock.bin",
+                "share/rootstock/LICENSE",
+                "share/rootstock/VERSION",
+                "share/rootstock/SOURCE.txt",
+                "share/rootstock/PROVENANCE.md",
+            ):
+                self.assertIn(rel, manifest["sha256"])
+
+            # Missing PROVENANCE.md in repo_root is refused for mixed-license binaries.
+            fake_repo = root / "fake-repo"
+            fake_repo.mkdir()
+            (fake_repo / "LICENSE").write_text("AGPL\n", encoding="utf-8")
+            (fake_repo / "THIRD_PARTY_NOTICES.md").write_text("no rootstock\n", encoding="utf-8")
+            with self.assertRaises(FileNotFoundError):
+                package_runtime.package_runtime(
+                    mixed_bin,
+                    root / "d3",
+                    repo_root=fake_repo,
+                    plat="windows-x86_64",
+                    commit="abc1234",
+                    full_commit="a" * 40,
+                    include_source=False,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

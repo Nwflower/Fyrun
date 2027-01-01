@@ -273,11 +273,11 @@ class Governance(TempRepoTestCase):
         with patch.object(run_static_gates.check_dependencies, "collect_violations", return_value=[]):
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(run_static_gates.main(args), 0, out.getvalue())
-            self.assertEqual(out.getvalue(), "EXECUTED=10\n")
+            self.assertEqual(out.getvalue(), "EXECUTED=11\n")
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(run_static_gates.main(args + ["--dev-feedback"]), 0, out.getvalue())
             output = out.getvalue()
-            self.assertEqual(len(re.findall(r"(?m)^TIMING \w+ [\d.]+ ms$", output)), 10)
+            self.assertEqual(len(re.findall(r"(?m)^TIMING \w+ [\d.]+ ms$", output)), 11)
             self.assertIn("CHANGED=4 IMPLEMENTATION_MODULES=3 PACKAGES=fyrun,fyrun-core", output)
             self.assertIn("cargo test --locked -p fyrun -p fyrun-core\n", output)
             self.write("crates/fyrun-core/src/io.rs", "\n" * 751)

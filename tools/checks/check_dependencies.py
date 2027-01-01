@@ -41,9 +41,11 @@ ALLOWLIST = {
     "fyrun-arm64": {"fyrun-types", "fyrun-memory"},
     "fyrun-jit": {"fyrun-types", "fyrun-host", "fyrun-arm64"},
     "fyrun-machine-arm64": BOARDS | CPU | {"fyrun-hypervisor-whp"},
+    "fyrun-rootstock": {"fyrun-machine-arm64", "fyrun-memory", "fyrun-types"},
     "fyrun-testkit": (BOARDS - {"fyrun-gpu-native", "fyrun-gpu-reims"}) | MACHINES | CPU | BACKENDS,
     "fyrun": {
         "fyrun-types", "fyrun-control", "fyrun-host", "fyrun-storage", "fyrun-devices",
+        "fyrun-rootstock",
     } | BACKENDS | MACHINES,
 }
 DEV_ALLOWLIST = {
@@ -64,8 +66,12 @@ FORBIDDEN_PATHS = {
     "fyrun-devices": {"fyrun-host"},
     "fyrun-host": {"fyrun-devices"},
 }
-OS_AGNOSTIC_CRATES = set(ALLOWLIST) - BACKENDS - {"fyrun-host", "fyrun-storage", "fyrun-gpu-native", "fyrun-testkit"}
+OS_AGNOSTIC_CRATES = (
+    set(ALLOWLIST) - BACKENDS - {"fyrun-host", "fyrun-storage", "fyrun-gpu-native", "fyrun-testkit",
+                                 "fyrun-rootstock"}
+)
 FORBIDDEN_PLATFORM_DEPS = {"windows-sys", "windows", "kvm", "kvm-ioctls", "kvm-bindings"}
+ROOTSTOCK_TARGET = 'cfg(all(windows, target_arch = "x86_64"))'
 
 # The CLI links both machines. Cargo metadata cannot enforce boundaries inside that crate.
 CLI_TOKENS = re.compile(
@@ -78,9 +84,10 @@ CLI_TOKENS = re.compile(
 
 def cli_arch_violations(root, dependencies=()):
     problems = []
-    aliases = {name.replace("-", "_"): name for name in MACHINES | CPU}
+    tracked = MACHINES | CPU | {"fyrun-rootstock"}
+    aliases = {name.replace("-", "_"): name for name in tracked}
     for dep in dependencies:
-        if dep.get("rename") and dep["name"] in MACHINES | CPU:
+        if dep.get("rename") and dep["name"] in tracked:
             aliases[dep["rename"].replace("-", "_")] = dep["name"]
     src = root / "crates/fyrun/src"
     if not src.is_dir():
@@ -88,15 +95,15 @@ def cli_arch_violations(root, dependencies=()):
     for path in sorted(src.rglob("*.rs")):
         dirs = path.relative_to(src).parts[:-1]
         if "shared" in dirs:
-            forbidden = MACHINES | CPU
+            forbidden = tracked
         elif "arm64" in dirs:
             forbidden = {"fyrun-machine-x86"}
         elif "x86" in dirs:
-            forbidden = {"fyrun-machine-arm64"} | CPU
+            forbidden = {"fyrun-machine-arm64", "fyrun-rootstock"} | CPU
         elif path.name.startswith("arm64"):
             forbidden = {"fyrun-machine-x86"}
         elif path.name.startswith(("q35", "boot", "x86")):
-            forbidden = {"fyrun-machine-arm64"} | CPU
+            forbidden = {"fyrun-machine-arm64", "fyrun-rootstock"} | CPU
         else:
             continue
         source = path.read_text(encoding="utf-8-sig")
@@ -162,6 +169,11 @@ def violations_from_metadata(metadata):
             kind = dep.get("kind") or "normal"
             if name in OS_AGNOSTIC_CRATES and target.replace("_", "-") in FORBIDDEN_PLATFORM_DEPS:
                 problems.append(f"{name}: forbidden OS-specific dependency {target}")
+            if name == "fyrun-rootstock" and target not in members and target not in ALLOWLIST:
+                if target != "windows-sys" or kind != "normal" or dep.get("target") != ROOTSTOCK_TARGET:
+                    problems.append(
+                        f"fyrun-rootstock: external dependency {target} must be Windows x64 windows-sys only"
+                    )
             if target not in members and target not in ALLOWLIST:
                 continue
             if kind == "normal":
@@ -173,6 +185,18 @@ def violations_from_metadata(metadata):
                     owners = {flag for flag, values in features.items() if key in values}
                     if not dep.get("optional") or owners != {"server"} or "server" in default_features(features):
                         problems.append("fyrun-control: host transport requires opt-in via server")
+                if name == "fyrun" and target == "fyrun-rootstock":
+                    features = members[name].get("features", {})
+                    key = "dep:" + (dep.get("rename") or target)
+                    owners = {flag for flag, values in features.items() if key in values}
+                    if (
+                        not dep.get("optional")
+                        or dep.get("target") != ROOTSTOCK_TARGET
+                        or owners != {"rootstock"}
+                    ):
+                        problems.append(
+                            "fyrun: fyrun-rootstock must be an optional Windows x64 dep via rootstock feature"
+                        )
             elif kind == "dev":
                 allowed = DEV_ALLOWLIST.get(name, set())
                 if target == "fyrun-testkit":

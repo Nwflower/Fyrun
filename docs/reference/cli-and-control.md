@@ -48,9 +48,10 @@
 
 - **引导与平台**：`--image`（别名 `--kernel`）、`--machine-profile <linux-virt|vmapple>`、`--firmware`、`--load-addr`、`--entry`、`--initrd`、`--cmdline`、`--dtb-out`、`--load-blob <路径>@<物理地址>`。
 - **Apple 兼容平台专用**：`--vmapple-aux <路径>[,ro]`、`--ecid <十六进制>`、`--serial <字符串>`、`--xnu-boot`、`--xnu-ramdisk`、`--xnu-trustcache`、`--boot-fb-ppm`。
-- **执行与调度**支持 `--cpus`（1–64，兼容平台上限 32）、`--memory-mib`（至少 16）、`--engine <jit|interp|whp>`、`--pauth <full|impdef|null>`、`--slice-budget`、`--budget`、`--realtime`。
+- **执行与调度**支持 `--cpus`（1–64，兼容平台上限 32）、`--memory-mib`（至少 16）、`--engine <auto|jit|interp|whp|monitor>`、`--monitor <路径>`、`--pauth <full|impdef|null>`、`--slice-budget`、`--budget`、`--realtime`。
   省略 `--slice-budget` 时使用机型默认值。使用 `--control` 或 `--vsock-socket` 会启用实时时钟等待。未指定 `--budget` 时，只有 `--timeout-secs` 或 `--control` 会解除默认总步数限制。
-  冷启动和恢复快照时，显式指定的执行器不可用会报错退出。省略 `--engine` 时按平台和配置自动选择。例如，在支持 AVX2 的宿主上使用 SSE2 上限会自动选择解释器。标准错误输出记录请求和选择结果，最终运行摘要中的 `engine` 表示实际执行器。
+  冷启动和恢复快照时，显式指定的执行器不可用会报错退出。省略 `--engine` 或指定 `--engine auto` 时按宿主机能力、可用镜像与选项兼容性自动选择，并在标准错误输出中打印请求引擎、选中引擎与选择原因。
+  在启用 `rootstock` 特性的 Windows x64 宿主上，可通过 `--engine monitor`（或搭配受信任的 `rootstock.bin` 镜像）使用 Rootstock Monitor 后端，支持 Linux 与 VMApple 平台以及控制通道、窗口键鼠输入、截图、暂停/恢复、网络和声音。默认按可执行文件旁的 `../share/rootstock.bin`、`rootstock.bin` 顺序查找镜像，也可用 `--monitor <路径>` 显式指定；显式指定 `--engine monitor` 时不会静默回退。Monitor 后端当前不支持快照恢复与保存：`auto` 遇到 `--load-state` 或调试/步数选项时会选择 JIT 并说明，Monitor 运行中收到 `vm.snapshot.save` 时返回 `E_UNSUPPORTED` 且不在能力列表中声明 `vm.load_state`。
   实验选项 `--engine whp` 仅支持已启用 Windows Hypervisor Platform 的 Windows x64 宿主、`--machine-profile linux-virt` 和 `--cpus 1`。自动选择不会启用 WHP。分区创建失败、硬件执行失败或全程没有硬件执行的客体指令时，命令返回非零退出码。
   验证时检查 `actual_engine=whp` 和 `hardware_retired`。后者只统计硬件完成的 ARM64 指令。`hardware_pct` 是它占已完成客体指令总数 `guest_retired` 的百分比。`blocks` 统计完成的翻译块，`refills`、`loads`、`stores` 统计影子页填充和硬件访存，`slow_steps` 统计解释器步数，包括异常步骤。每块都要返回宿主，当前以正确性验证为主。
 - **存储、网络与图形**：`--nvme <路径>[,ro]`、`--virtio-blk <路径>[,ro]`、`--net-nat`、`--net-mac`、`--vsock-cid`、`--vsock-socket`、`--window`、`--native-fullscreen`、`--exit-hotkey`、`--display <宽x高>`、`--display-width`、`--display-height`。

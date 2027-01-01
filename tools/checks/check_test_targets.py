@@ -38,6 +38,7 @@ LIMITS = {
     "crates/fyrun": 4,
     "crates/fyrun-arm64": 1,
     "crates/fyrun-machine-arm64": 5,
+    "crates/fyrun-rootstock": 0,
     "crates/fyrun-jit": 2,
     "crates/fyrun-types": 0,
     "crates/fyrun-core": 3,
