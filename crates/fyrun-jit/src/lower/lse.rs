@@ -1,29 +1,122 @@
 //! Naturally aligned RAM only. Locked x86 operations also order acquire/release forms.
-use crate::abi::{CTX, EXCL_LINES, RESIDENTS};
-use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
+use super::mem::StoreGuard;
+use crate::ExitEdge;
+use crate::abi::{CTX, EXCL_LINES, JitContext, LSE_FN, RESIDENTS};
+use crate::emit::x64::{Alu, Cc, Encoder, Reg, Reg::*, Rel32, Shift};
 use crate::exits::{Misses, Release};
 use crate::tlb::{ATOMIC, Layout, WRITE};
 use fyrun_arm64::atomic::{AtomicInsn, AtomicOp};
-use fyrun_arm64::{Instruction, IsaExt, MemExt, decode};
+use fyrun_arm64::{Instruction, IsaExt, MemExt, Pair, PairKind, decode};
 use fyrun_types::VmmError;
 
 pub(crate) fn supported(t: AtomicInsn) -> bool {
-    matches!(t.bytes, 4 | 8) && matches!(t.op, AtomicOp::Cas | AtomicOp::Swp | AtomicOp::LdAdd)
+    matches!(t.bytes, 1 | 2 | 4 | 8)
+        && matches!(t.op, AtomicOp::Cas | AtomicOp::Swp | AtomicOp::LdAdd)
+}
+
+#[allow(unsafe_code)]
+pub(crate) extern "C" fn lse_guarded(ctx: *mut JitContext, pa: u64, word: u32) -> u32 {
+    // SAFETY: The trampoline lends this vCPU context exclusively to generated
+    // code and pins its shared monitor for the whole native entry.
+    let ctx = unsafe { &mut *ctx };
+    let monitor = unsafe { &*ctx.monitor };
+    let ptr = ctx.ram.wrapping_add(pa as usize);
+    let reg = |r: u8| ctx.x.get(r as usize).copied().unwrap_or(0);
+    // Use the original instruction so the helper agrees with the lowerer on
+    // register pairs, widths and operation without a second opcode mapping.
+    // SAFETY: prepare_lse checked aligned, pinned, non-code ATOMIC | WRITE
+    // RAM for this instruction. CASP also checked host alignment and CX16.
+    // The busy branch dropped its resident before entering the monitor.
+    let result = match decode(word) {
+        Ok(Instruction::Atomic(t)) => {
+            let (operand, compare, dst) = if t.op == AtomicOp::Cas {
+                (reg(t.rt), reg(t.rs), t.rs)
+            } else {
+                (reg(t.rs), 0, t.rt)
+            };
+            unsafe { monitor.native_lse(pa, ptr, t.op, operand, compare, t.bytes) }
+                .map(|old| (dst, old, None))
+        }
+        Ok(Instruction::MemExt(MemExt::IsaExt(IsaExt::AtomicExtrema {
+            rs,
+            rt,
+            bytes,
+            signed,
+            min,
+            ..
+        }))) => unsafe { monitor.native_extrema(pa, ptr, reg(rs), bytes, signed, min) }
+            .map(|old| (rt, old, None)),
+        Ok(Instruction::AtomicPair(p)) if p.kind == PairKind::Cas => {
+            let bits = p.bytes * 4;
+            let mask = fyrun_arm64::native::ones(bits);
+            let pair = |r| u128::from(reg(r) & mask) | (u128::from(reg(r + 1) & mask) << bits);
+            unsafe { monitor.native_casp(pa, ptr, pair(p.rs), pair(p.rt), p.bytes) }
+                .map(|old| (p.rs, old as u64 & mask, Some((old >> bits) as u64)))
+        }
+        _ => unreachable!(),
+    };
+    match result {
+        Ok((dst, old, high)) => {
+            if dst != 31 {
+                ctx.x[dst as usize] = old;
+            }
+            if let Some(value) = high
+                && dst + 1 != 31
+            {
+                ctx.x[dst as usize + 1] = value;
+            }
+            ctx.refresh_reservations(monitor);
+            0
+        }
+        Err(err) => {
+            ctx.exclusive_error = Some(err);
+            1
+        }
+    }
 }
 
 impl Encoder {
+    fn begin_lse(&mut self, guard: StoreGuard) {
+        if guard == StoreGuard::Smp {
+            self.materialize();
+            self.flush_vectors();
+            // The flush reset the allocator, including prepare_gprs' scratch mask.
+            self.reserve_gprs(crate::regalloc::VOLATILE);
+        }
+    }
+
+    fn finish_guarded_lse(&mut self, busy: Rel32, pc: u64, word: u32) -> Result<(), VmmError> {
+        self.release_resident();
+        // Both paths rejoin with empty caches and the current pinned X0.
+        self.flush_registers();
+        let done = self.jump(None);
+        self.patch(busy, self.label())?;
+        // The monitor drains residents, including ours. AX and R8 still
+        // hold the original VA and the checked TLB entry on this branch.
+        self.release_resident();
+        self.physical_address(Ax);
+        self.call_monitor(LSE_FN, u64::from(word));
+        self.slow_exit(Some(Cc::NotEqual), pc, word);
+        self.patch(done, self.label())
+    }
+
     pub(crate) fn lse(
         &mut self,
         pc: u64,
         words: &[u32],
         t: AtomicInsn,
         layout: Layout,
-        smp: bool,
+        guard: StoreGuard,
     ) -> Result<usize, VmmError> {
-        let misses = self.prepare_lse(t.rn, t.bytes, layout, smp)?;
+        self.begin_lse(guard);
+        let (misses, busy) = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
         self.record_access(misses, pc, words[0]);
         self.rmw(t);
-        // Extend the pin only across consecutive, infallible operations
+        if let Some(busy) = busy {
+            self.finish_guarded_lse(busy, pc, words[0])?;
+            return Ok(1);
+        }
+        // Reuse the lookup only across consecutive, infallible operations
         // with exactly the same address and width. Other native RMWs can
         // still interleave. A changed base needs a fresh lookup and guard.
         let mut count = 1;
@@ -51,9 +144,6 @@ impl Encoder {
             last = next;
             count += 1;
         }
-        if smp {
-            self.release_resident();
-        }
         Ok(count)
     }
 
@@ -62,15 +152,12 @@ impl Encoder {
         rn: u8,
         bytes: u8,
         layout: Layout,
-        smp: bool,
-    ) -> Result<Misses, VmmError> {
+        guard: StoreGuard,
+    ) -> Result<(Misses, Option<Rel32>), VmmError> {
         let mut misses = Misses::default();
         self.get(Ax, rn, true);
-        if rn == 31 && layout.check_sp {
-            self.test_al(15);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
-        }
-        if smp {
+        self.guard_sp(rn, layout, &mut misses);
+        if guard == StoreGuard::Smp {
             self.lookup(bytes, false, ATOMIC | WRITE, layout, &mut misses.plain);
             self.mov(R9, Ax, true);
             self.physical_address(R9);
@@ -83,43 +170,95 @@ impl Encoder {
             self.imm(Cx, 1);
             self.mem(false, &[0x87], Cx as u8, Dx, 0, false);
             self.test(Cx, Cx);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+            misses
+                .plain
+                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::ResidentBusy);
             self.load(Cx, R9, 8, 4, false);
             self.alu_mem(Alu::Or, Cx, R9, 0, true);
-            misses.release = Some(Release::Resident {
-                busy: self.jump(Some(Cc::NotEqual)),
-                exhausted: None,
-            });
+            let busy = self.jump(Some(Cc::NotEqual));
             self.host_address();
+            Ok((misses, Some(busy)))
         } else {
-            self.fast_address(bytes, false, ATOMIC | WRITE, layout, false, &mut misses)?;
+            // In lock-free SMP, reservation publication drains this native
+            // entry first. Slow hardware RMWs can interleave at host atomics.
+            self.fast_address_guarded(bytes, false, ATOMIC | WRITE, layout, guard, &mut misses)?;
+            Ok((misses, None))
         }
-        Ok(misses)
     }
 
     fn rmw(&mut self, t: AtomicInsn) {
-        let wide = t.bytes == 8;
         if t.op == AtomicOp::Cas {
             self.mov(R11, Ax, true);
             self.get(Ax, t.rs, false);
             self.get(R9, t.rt, false);
             self.locked_cmpxchg(R11, R9, t.bytes);
-            // A successful dword CMPXCHG need not write EAX.
-            if !wide {
-                self.mov(Ax, Ax, false);
-            }
+            // On success even a dword CMPXCHG need not write EAX.
+            self.zero_extend(Ax, t.bytes);
             self.put(t.rs, false, Ax);
         } else {
             self.get(R9, t.rs, false);
-            if t.op == AtomicOp::Swp {
-                self.mem(wide, &[0x87], R9 as u8, Ax, 0, false);
-            } else {
-                self.bytes.push(0xf0);
-                self.mem(wide, &[0x0f, 0xc1], R9 as u8, Ax, 0, false);
+            self.exchange(Ax, R9, t.bytes, t.op == AtomicOp::LdAdd);
+            if t.bytes < 4 {
+                self.zero_extend(R9, t.bytes);
             }
             self.put(t.rt, false, R9);
         }
     }
+
+    fn pack_words(&mut self, dst: Reg, first: u8) {
+        self.get(dst, first, false);
+        self.mov(dst, dst, false);
+        self.get(Cx, first + 1, false);
+        self.shift(Shift::Shl, Cx, 32, true);
+        self.alu(Alu::Or, dst, Cx, true);
+    }
+
+    pub(crate) fn casp(
+        &mut self,
+        pc: u64,
+        word: u32,
+        p: Pair,
+        layout: Layout,
+        guard: StoreGuard,
+    ) -> Result<(), VmmError> {
+        self.begin_lse(guard);
+        let (misses, busy) = self.prepare_lse(p.rn, p.bytes, layout, guard)?;
+        self.record_access(misses, pc, word);
+        self.mov(R11, Ax, true);
+        if p.bytes == 8 {
+            self.pack_words(Ax, p.rs);
+            self.pack_words(R9, p.rt);
+            self.locked_cmpxchg(R11, R9, 8);
+            self.mov(Cx, Ax, false);
+            self.shift(Shift::Shr, Ax, 32, true);
+            self.put(p.rs, false, Cx);
+            self.put(p.rs + 1, false, Ax);
+        } else {
+            // RDX:RAX = expected/old, RCX:RBX = desired. Preserve the resident
+            // in R8 and borrow the cache's RBX only after all allocating reads.
+            if busy.is_some() {
+                self.mov(R8, Dx, true);
+            }
+            self.get(Ax, p.rs, false);
+            self.get(Dx, p.rs + 1, false);
+            self.get(R9, p.rt, false);
+            self.get(Cx, p.rt2, false);
+            self.push(Bx);
+            self.mov(Bx, R9, true);
+            self.locked_cmpxchg16b(R11);
+            self.pop(Bx);
+            self.put(p.rs, false, Ax);
+            self.put(p.rs + 1, false, Dx);
+            if busy.is_some() {
+                self.mov(Dx, R8, true);
+            }
+        }
+        if let Some(busy) = busy {
+            self.finish_guarded_lse(busy, pc, word)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn release_resident(&mut self) {
         self.mem(false, &[0xc7], 0, Dx, 0, false);
         self.bytes.extend([0; 4]);
@@ -192,11 +331,12 @@ impl Encoder {
         word: u32,
         t: CasLoop,
         layout: Layout,
-        smp: bool,
+        guard: StoreGuard,
     ) -> Result<(), VmmError> {
+        self.begin_lse(guard);
         // Finish allocating reads before any guard. R11 survives lookup and resident publication.
         self.get(R11, t.rs, false);
-        let mut misses = self.prepare_lse(t.rn, t.bytes, layout, smp)?;
+        let (mut misses, busy) = self.prepare_lse(t.rn, t.bytes, layout, guard)?;
         self.mov(R9, R11, true);
         if matches!(t.update, Update::Logic(Alu::And)) {
             self.not(R9, true);
@@ -221,17 +361,17 @@ impl Encoder {
         let more = self.jump(Some(Cc::NotEqual));
         self.patch(more, retry)?;
         let failed = self.jump(None);
-        if let Some(Release::Resident { exhausted, .. }) = &mut misses.release {
-            *exhausted = Some(failed);
+        if busy.is_some() {
+            misses.release = Some(Release::Resident(failed));
         } else {
-            misses.plain.push(failed);
+            misses.plain.push(failed, ExitEdge::CasExhausted);
         }
         self.patch(committed, self.label())?;
-        if smp {
-            self.release_resident();
-        }
         self.record_access(misses, pc, word);
         self.put(t.rt, false, Ax);
+        if let Some(busy) = busy {
+            self.finish_guarded_lse(busy, pc, word)?;
+        }
         Ok(())
     }
 }

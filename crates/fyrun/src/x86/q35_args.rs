@@ -288,11 +288,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
                 if a.pool.is_some() {
                     return Err("duplicate --pool-mib or --gpu-pool-mib".into());
                 }
-                let n = number(flag, value()?, MemoryLayout::MIB)?;
-                if n > 64 << 30 || !n.is_multiple_of(2 << 20) {
-                    return Err("--pool-mib must be even and in 2..=65536".into());
-                }
-                a.pool = Some(n);
+                a.pool = Some(crate::shared::device_options::gpu_pool_size(value()?)?);
             }
             "--profile" => a.profile = Some(crate::shared::device_options::profile(value()?)?),
             "--port-forward" => forwards.push(PortForwardSpec::parse(value()?)?),

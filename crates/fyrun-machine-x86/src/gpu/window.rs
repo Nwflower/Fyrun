@@ -162,12 +162,14 @@ impl X86NativeWindow {
     }
 
     pub fn display_info(&self) -> Option<DisplayInfoSnapshot> {
-        self.lock().frame.map(|(width, height)| DisplayInfoSnapshot {
-            width,
-            height,
-            active: true,
-            frame_count: 1,
-        })
+        self.lock()
+            .frame
+            .map(|(width, height)| DisplayInfoSnapshot {
+                width,
+                height,
+                active: true,
+                frame_count: 1,
+            })
     }
 
     fn publish(&self, s: &State) {
@@ -433,9 +435,7 @@ unsafe extern "C" fn on_pointer(
 unsafe extern "C" fn on_key(ctx: Handle, usage: u16, down: bool) {
     guarded((), || {
         let Some(window) = lookup(ctx) else { return };
-        if down
-            && let Ok(mut cursor) = window.agent_cursor.try_lock()
-        {
+        if down && let Ok(mut cursor) = window.agent_cursor.try_lock() {
             cursor.record_user_action_if_newer(Instant::now());
         }
         window.input.push(UiInputEvent::Key {

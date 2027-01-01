@@ -1,10 +1,16 @@
+mod cursor;
+
+pub(super) use cursor::CacheCursor;
+
 use super::abi::{ARG, CTX, ENTRY, PC, SLOW};
 use super::compile::Block;
 use super::emit::x64::{Encoder, Reg, Rel32};
 use super::tlb::banks::FastTlbBanks;
 use fyrun_host::DualMappedCodeRegion;
 use fyrun_types::VmmError;
-use std::collections::{HashMap, HashSet};
+#[path = "cache_hash.rs"]
+mod cache_hash;
+use cache_hash::{FxMap, FxSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -97,8 +103,8 @@ impl CacheMut<'_> {
         key: Key,
         block: &mut Block,
         fast: &mut FastTlbBanks,
-    ) -> Result<(), VmmError> {
-        let (_, new_page) = self.publish(key, block)?;
+    ) -> Result<EntryPoint, VmmError> {
+        let (entry, new_page) = self.publish(key, block)?;
         if new_page {
             match self {
                 Self::Private(_) => fast.evict_physical_page_all(key.physical_page),
@@ -108,7 +114,7 @@ impl CacheMut<'_> {
                 Self::Shared(_) => {}
             }
         }
-        Ok(())
+        Ok(entry)
     }
 }
 
@@ -148,40 +154,17 @@ impl CodeCache {
             Err(_) => true,
         }
     }
-}
 
-#[derive(Default)]
-pub(super) struct CacheCursor {
-    seen_cache_epoch: u64,
-    seen_evict_seq: u64,
-    seen_pages: usize,
-    seen_tail: u64,
-}
-
-impl CacheCursor {
-    pub fn sync(&mut self, cache: &Cache, fast: &mut FastTlbBanks) {
-        if self.seen_cache_epoch != cache.epoch || self.seen_evict_seq != cache.evict_seq {
-            // Clearing context tags alone leaves the actual RX targets live.
-            fast.clear_all_ibtc();
-            fast.clear_all_ibtc_ctx();
-            if self.seen_cache_epoch != cache.epoch {
-                self.seen_pages = 0;
-            }
-            self.seen_cache_epoch = cache.epoch;
-            self.seen_evict_seq = cache.evict_seq;
-        }
-        // A peer may have published code over a writable data translation
-        // in any ASID bank since this CPU last entered native code.
-        for &page in &cache.published_pages[self.seen_pages..] {
-            fast.evict_physical_page_all(page);
-        }
-        self.seen_pages = cache.published_pages.len();
-        if self.seen_tail != cache.tail_seq {
-            if let Some(tail) = &cache.tail {
-                fast.evict_physical_page_all(tail.key.physical_page);
-            }
-            self.seen_tail = cache.tail_seq;
-        }
+    pub(super) fn data_page_state(&self, pa: u64, mask: u64, allow_ic: bool) -> (bool, bool) {
+        let Ok(cache) = self.read() else {
+            return (true, false);
+        };
+        let code = cache.has_code(pa, mask);
+        let ic_clean = allow_ic
+            && !code
+            && (cache.dirty_code_pages.is_empty()
+                || (0..=!mask >> 12).all(|i| !cache.dirty_code_pages.contains(&(pa + (i << 12)))));
+        (code, ic_clean)
     }
 }
 
@@ -200,8 +183,11 @@ pub struct Key {
 pub struct EntryPoint {
     pub body: usize,
     pub count: u32,
+    pub head_exclusive: bool,
     store_mode_independent: bool,
 }
+
+const _: () = assert!(size_of::<EntryPoint>() == 16);
 
 // One unlinked prefix in the free gap. Either allocation frontier may
 // overwrite it. No entries, direct edges or IBTC slots point here.
@@ -219,6 +205,7 @@ pub struct Cache {
     stub_end: usize,
     shared_ibtc_miss: usize,
     shared_retry: usize,
+    up_probe: usize,
     hot_used: usize,
     cold_used: usize,
     tail: Option<Tail>,
@@ -226,13 +213,13 @@ pub struct Cache {
     pub epoch: u64,
     pub evict_seq: u64,
     published_pages: Vec<u64>,
-    entries: HashMap<Key, EntryPoint>,
+    entries: FxMap<Key, EntryPoint>,
     // Most cold targets have one forward edge. Keep it inline until linked.
-    incoming: HashMap<Key, (Rel32, Vec<Rel32>)>,
-    granule_keys: HashMap<u64, Vec<Key>>,
-    granule_incoming: HashMap<u64, Vec<Key>>,
-    pages: HashSet<u64>,
-    dirty_code_pages: HashSet<u64>,
+    incoming: FxMap<Key, (Rel32, Vec<Rel32>)>,
+    granule_keys: FxMap<u64, Vec<Key>>,
+    granule_incoming: FxMap<u64, Vec<Key>>,
+    pages: FxSet<u64>,
+    dirty_code_pages: FxSet<u64>,
 }
 
 impl Cache {
@@ -258,6 +245,8 @@ impl Cache {
         stubs.store(CTX, PC, Reg::Ax, 8);
         let shared_leave = stubs.label();
         stubs.leave();
+        let up_probe = stubs.label();
+        stubs.up_probe_leaf()?;
         let stub_end = stubs.label();
         if size <= stub_end {
             return Err(VmmError::InvalidConfig(
@@ -273,6 +262,7 @@ impl Cache {
             stub_end,
             shared_ibtc_miss,
             shared_retry,
+            up_probe,
             hot_used: stub_end,
             cold_used: size,
             tail: None,
@@ -280,12 +270,12 @@ impl Cache {
             epoch: 0,
             evict_seq: 0,
             published_pages: Vec::new(),
-            entries: HashMap::new(),
-            incoming: HashMap::new(),
-            granule_keys: HashMap::new(),
-            granule_incoming: HashMap::new(),
-            pages: HashSet::new(),
-            dirty_code_pages: HashSet::new(),
+            entries: FxMap::default(),
+            incoming: FxMap::default(),
+            granule_keys: FxMap::default(),
+            granule_incoming: FxMap::default(),
+            pages: FxSet::default(),
+            dirty_code_pages: FxSet::default(),
         })
     }
     pub fn reset(&mut self, stats: &mut super::JitStats) {
@@ -436,13 +426,16 @@ impl Cache {
             self.shared_leave,
             self.shared_ibtc_miss,
             self.shared_retry,
+            self.up_probe,
         )?;
         let (hot, cold) = code.bytes.split_at(hot_len);
         self.arena.write_code(hot_start, hot)?;
         self.arena.write_code(cold_start, cold)?;
         let entry = EntryPoint {
             body: hot_start + block.body,
-            store_mode_independent: block.store_mode_independent,
+            head_exclusive: block.head_exclusive,
+            // A watchpoint at the head can leave the analyzed IR empty.
+            store_mode_independent: block.store_mode_independent && !block.head_exclusive,
             count: if block.variable {
                 1
             } else {
@@ -519,129 +512,5 @@ impl Cache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{compile::compile, tlb::Layout};
-
-    fn key(pc: u64, layout: Layout) -> Key {
-        let (context, _) = crate::lower::sys::make_exec_ctx(
-            &fyrun_arm64::CpuState::default(),
-            layout,
-            fyrun_arm64::PauthPolicy::NullCompat,
-            false,
-            crate::CntvctFastPath::Slow,
-            false,
-            false,
-            (false, false, false),
-        );
-        Key {
-            pc,
-            physical_page: pc & !4095,
-            context,
-            epoch: 0,
-            limit: 64,
-            baseline: false,
-            probe: false,
-        }
-    }
-
-    #[test]
-    fn exact_fill_rejects_one_more_block_then_resets() -> Result<(), VmmError> {
-        let layout = Layout::new(&fyrun_arm64::CpuState::default(), 1024);
-        let mut cache = Cache::new(4096)?;
-        let policy = fyrun_arm64::PauthPolicy::NullCompat;
-        let compile_one = || compile(0, &[0x1400_0400], layout, policy, false, Default::default());
-        let mut block = compile_one()?;
-        assert_eq!(block.code.ibtc_miss_sites.len(), 2);
-        // Pad only the unreachable end of the final cold stub to exact capacity.
-        block.code.bytes.resize(cache.capacity(), 0x90);
-        assert!(cache.fits(block.code.bytes.len()));
-        cache.publish(key(0, layout), &mut block)?;
-        assert_eq!(cache.hot_used, cache.cold_used);
-        assert!(!cache.fits(1));
-        assert!(cache.publish(key(0, layout), &mut compile_one()?).is_err());
-        let mut stats = crate::JitStats::default();
-        cache.reset(&mut stats);
-        assert_eq!(
-            (cache.hot_used, cache.cold_used),
-            (cache.stub_end, cache.arena.len())
-        );
-        assert_eq!(stats.cache_flushes, 1);
-        assert!(cache.lookup(key(0, layout)).is_none());
-        let (entry, _) = cache.publish(
-            Key {
-                epoch: cache.epoch,
-                ..key(0, layout)
-            },
-            &mut compile_one()?,
-        )?;
-        assert_eq!(entry.body, cache.stub_end);
-        Ok(())
-    }
-
-    #[test]
-    fn shared_leave_relocations_in_both_sections() -> Result<(), VmmError> {
-        let mut cache = Cache::new(4096)?;
-        let mut block = Block::default();
-        block.code.shared_leave = true;
-        block.code.leave();
-        block.hot_len = block.code.label();
-        block.code.leave();
-        assert_eq!(block.code.leave_sites.len(), 2);
-        let layout = Layout::new(&fyrun_arm64::CpuState::default(), 1024);
-        cache.publish(key(0, layout), &mut block)?;
-        let code = block.code;
-        for (&Rel32(site), start) in code
-            .leave_sites
-            .iter()
-            .zip([cache.stub_end, cache.cold_used])
-        {
-            assert_eq!(code.bytes[site - 1], 0xe9);
-            let delta = Rel32(start + 1).displacement(cache.shared_leave)?;
-            assert_eq!(code.bytes[site..site + 4], delta);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn call_stack_layout() -> Result<(), VmmError> {
-        let layout = Layout::new(&fyrun_arm64::CpuState::default(), 1024);
-        let mut cache = Cache::new(4096)?;
-        let mut hot = 0;
-        let mut total = 0;
-        for (pc, words) in [
-            (0, &[0xd100_43ff, 0x9100_0400, 0x1400_0006][..]), // SUB SP, ADD X0, B
-            (32, &[0xf900_03e0, 0xd63f_0120]),                 // STR X0,[SP], BLR X9
-            (4096, &[0xf940_03e0, 0x9100_0800, 0xd65f_03c0]),  // LDR, ADD, RET
-            (40, &[0x9100_43ff, 0x17ff_fff5]),                 // ADD SP, B
-        ] {
-            let policy = fyrun_arm64::PauthPolicy::NullCompat;
-            let mut block = compile(pc, words, layout, policy, false, Default::default())?;
-            assert_eq!(block.lowered_insns as usize, words.len());
-            assert!(block.hot_len < block.code.bytes.len());
-            let code = &block.code;
-            for (site, target) in &code.cold_sites {
-                assert!(site.0 + 4 <= block.hot_len && *target >= block.hot_len);
-            }
-            assert!(!code.pc_leave_sites.is_empty());
-            assert!(
-                code.pc_leave_sites
-                    .iter()
-                    .all(|(s, _)| s.0 >= block.hot_len)
-            );
-            assert_eq!(
-                block.code.ibtc_miss_sites.len(),
-                if pc == 32 || pc == 4096 { 2 } else { 0 }
-            );
-            let start = cache.hot_used;
-            hot += block.hot_len;
-            total += block.code.bytes.len();
-            let (entry, _) = cache.publish(key(pc, layout), &mut block)?;
-            assert_eq!(entry.body, start);
-            assert_eq!(cache.hot_used, cache.stub_end + hot);
-            assert_eq!(cache.cold_used, cache.arena.len() - (total - hot));
-        }
-        println!("call-stack hot={hot} total={total}");
-        Ok(())
-    }
-}
+#[path = "cache_tests.rs"]
+mod tests;

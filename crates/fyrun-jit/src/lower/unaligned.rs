@@ -38,6 +38,7 @@ mod tests {
         dev_rw_va: u64,
         dev_ro_va: u64,
         lower_va: u64,
+        l3_lo: u64,
         granule: u64,
     }
 
@@ -129,6 +130,7 @@ mod tests {
             dev_rw_va: kbase + 3 * g_up,
             dev_ro_va: kbase + 4 * g_up,
             lower_va,
+            l3_lo,
             granule: g_up,
         })
     }
@@ -163,6 +165,94 @@ mod tests {
         f.m.memory().read_gpa(Gpa(f.data0_pa), &mut vm_data)?;
         assert_eq!(jit_data, vm_data);
         Ok((jit.state().clone(), s_warm, s_hot))
+    }
+
+    // Map code at zero and one data granule immediately after it. Leave
+    // the following page unmapped so a missing tail guard cannot pass silently.
+    fn stack_fixture(lower_16k: bool, upper_16k: bool) -> Result<MmuFixture, VmmError> {
+        let mut f = setup_mmu(lower_16k, upper_16k, 1, false)?;
+        put_u64(&f.m, f.l3_lo, f.code_pa | NORMAL_RW)?;
+        put_u64(&f.m, f.l3_lo + 8, f.data0_pa | NORMAL_RW)?;
+        f.granule = if lower_16k { 0x4000 } else { 0x1000 };
+        seed_ram(&f.m, f.data0_pa, f.granule as usize)?;
+        f.cpu.pc = 0;
+        f.cpu.sys.sctlr_el1 |= 8;
+        f.cpu.x[2] = f.granule;
+        f.cpu.sp_el1 = 2 * f.granule - 16;
+        Ok(f)
+    }
+
+    const WARM: [u32; 2] = [0xf940_0044, 0xf940_0045]; // LDR X4/X5,[X2]
+    const LOAD_SP: u32 = 0xf940_03e0;
+
+    #[test]
+    fn warm_stack_and_literal_page_ends_match_interpreter() -> Result<(), VmmError> {
+        for (lo, hi) in [(false, false), (true, true), (false, true), (true, false)] {
+            let f = stack_fixture(lo, hi)?;
+            let end = f.granule * 2;
+            let literal = |va: u64| 0x5800_0000 | (((va - 8) as u32 / 4) << 5);
+            for (word, sp, sctlr, fault) in [
+                (LOAD_SP, f.granule + 8, 9, 0x26), // SPAlignment
+                (0xf840_43e0, end - 16, 9, 0),     // LDUR X0,[SP,#4]
+                (0xf840_c3e0, end - 16, 9, 0x25),  // LDUR X0,[SP,#12]
+                (0xa940_07e0, end - 8, 1, 0x25),   // LDP X0,X1,[SP], SA off
+                (literal(f.granule), end - 16, 9, 0),
+                (literal(f.granule + 4), end - 16, 9, 0),
+                (literal(f.granule + 4), end - 16, 11, 0x25), // SCTLR.A
+                (literal(end - 4), end - 16, 9, 0x25),
+            ] {
+                let mut cpu = f.cpu.clone();
+                (cpu.sp_el1, cpu.sys.sctlr_el1) = (sp, sctlr);
+                let (s, warm, hot) = run_parity(&f, cpu, &[WARM[0], WARM[1], word], 2, 1)?;
+                assert!(warm.fast_hits > 0);
+                assert_eq!(hot.fast_hits - warm.fast_hits, u64::from(fault == 0));
+                assert_eq!(s.sys.esr_el1 >> 26, fault, "{word:#x}");
+                if fault == 0x25 {
+                    if sctlr & 2 != 0 {
+                        assert_eq!(s.sys.esr_el1 & 63, 0x21);
+                    } else {
+                        assert_eq!((s.sys.esr_el1 & 63, s.sys.far_el1), (7, end));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changed_sp_faults_after_writeback_and_on_branch_join() -> Result<(), VmmError> {
+        let f = stack_fixture(false, false)?;
+        let sub = 0xd100_23ff; // SUB SP,SP,#8
+        for change in [sub, 0xf840_87e1, 0xf840_8fe1] {
+            // SUB, post #8, pre #8
+            let words = [WARM[0], WARM[1], LOAD_SP, change, LOAD_SP];
+            let (s, warm, hot) = run_parity(&f, f.cpu.clone(), &words, 2, 3)?;
+            assert!(hot.fast_hits > warm.fast_hits);
+            assert_eq!((s.sys.esr_el1 >> 26, s.sys.elr_el1), (0x26, 16));
+        }
+        // CBZ terminates the first block. Only the fall-through arm changes
+        // SP, then an inlined B redirects it to the common load.
+        let words = [
+            WARM[0],
+            WARM[1],
+            LOAD_SP,
+            0xb400_0083,
+            LOAD_SP,
+            sub,
+            0x1400_0002,
+            0xd503_201f,
+            LOAD_SP,
+        ];
+        for (x3, steps, fault) in [(0, 4, 0), (1, 6, 0x26)] {
+            let mut cpu = f.cpu.clone();
+            cpu.x[3] = x3;
+            let (s, _, _) = run_parity(&f, cpu, &words, 2, steps)?;
+            assert_eq!(s.sys.esr_el1 >> 26, fault);
+            if fault != 0 {
+                assert_eq!(s.sys.elr_el1, 32);
+            }
+        }
+        Ok(())
     }
 
     // Warm FastTLB on `warm_va` (asserting fast_hits >= 1), then verify `insn` on `test_va`.
@@ -323,6 +413,34 @@ mod tests {
         (c.x[1], c.x[2]) = (K4 + 1, 0x001c);
         let (st, _, _) = run_parity(&f, c, &prog, 6, 0)?;
         assert_eq!(st.x[0], 8);
+        Ok(())
+    }
+
+    #[test]
+    fn up_reservation_on_second_physical_line() -> Result<(), VmmError> {
+        // MMU-off accesses require alignment. Use Normal RAM, mixed
+        // granules and a VA whose stripe differs from the translated PA.
+        // A 4 KiB boundary within a 16 KiB page also rotates the stripe hash.
+        for (upper_16k, boundary) in [(false, 64), (true, 4096)] {
+            let f = setup_mmu(!upper_16k, upper_16k, 1, false)?;
+            for (store, before) in [
+                (0xf81f_81d0, 4), // STUR X16,[X14,#-8]
+                (0xa900_4182, 8), // STP X2,X16,[X12]
+            ] {
+                for hit in [false, true] {
+                    let mut cpu = f.cpu.clone();
+                    cpu.x[1] = f.data_va + boundary + if hit { 0 } else { 64 };
+                    cpu.x[12] = f.data_va + boundary - before;
+                    cpu.x[14] = cpu.x[12] + 8;
+                    cpu.x[16] = 0x1122_3344_5566_7788;
+                    // LDXR X0,[X1] warms the page. STXR W3,X2,[X1] consumes it.
+                    let words = [0xc85f_7c20, store, 0xc803_7c22];
+                    let (state, warm, hot) = run_parity(&f, cpu, &words, 1, 2)?;
+                    assert_eq!(state.x[3], u64::from(hit));
+                    assert_eq!(hot.slow_steps - warm.slow_steps, u64::from(hit));
+                }
+            }
+        }
         Ok(())
     }
 

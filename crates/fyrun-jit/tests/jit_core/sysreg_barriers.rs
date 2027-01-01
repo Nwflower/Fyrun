@@ -486,3 +486,219 @@ fn dc_zva_el0_dze_faults_mmio_smc_and_exclusive_monitor() {
         assert!(rv == rj && (!smp || same || jit.stats().slow_steps == 1));
     }
 }
+
+#[test]
+fn isr_el1_fast_path_handles_idle_irq_fiq_lpi_timer_el0_xzr_and_custom_platform() {
+    use fyrun_arm64::arch::{CNTP_CTL_EL0, CNTP_CVAL_EL0, CNTV_CTL_EL0, CNTV_CVAL_EL0};
+    use fyrun_machine_arm64::gic::sysreg::{ICC_IGRPEN0_EL1, ICC_IGRPEN1_EL1, ICC_PMR_EL1};
+    use fyrun_machine_arm64::platform::{GICD_BASE, GICR_BASE, RAM_BASE};
+    use fyrun_types::{GicV3InterruptSink, GicV3IrqKind};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering::Acquire};
+
+    const MRS_X11_ISR: u32 = 0xd538_c10b;
+    const MRS_XZR_ISR: u32 = 0xd538_c11f;
+    const MSR_ISR_X11: u32 = 0xd518_c10b;
+    let run_pair = |m: &fyrun_machine_arm64::Arm64Machine,
+                    cpu: CpuState,
+                    words: &[u32],
+                    n: u64|
+     -> (Tier1JitEngine<_>, Interpreter<_>) {
+        write_words(m.memory(), cpu.pc, words);
+        let cfg = m.config().exec_config;
+        let mut jit =
+            Tier1JitEngine::with_arena(cfg, m.vcpu_platform(0).unwrap(), 0, 65536).unwrap();
+        let mut vm = Interpreter::new(
+            cfg,
+            TranslationMode::SoftTlb,
+            m.vcpu_platform(0).unwrap(),
+            0,
+        )
+        .unwrap();
+        jit.replace_state(cpu.clone()).unwrap();
+        vm.replace_state(cpu).unwrap();
+        assert_eq!(jit.run(n).unwrap(), vm.run(n).unwrap());
+        assert_eq!(jit.state(), vm.state());
+        (jit, vm)
+    };
+    let setup_gic = |m: &mut fyrun_machine_arm64::Arm64Machine| {
+        m.write_u32(GICD_BASE, 3).unwrap();
+        m.write_u32(GICR_BASE + 0x14, 0).unwrap();
+        m.write_u32(GICD_BASE + 0x0104, 1 << 1).unwrap(); // SPI 33
+        m.write_u32(
+            GICR_BASE + 0x1_0100,
+            (1 << 5) | (1 << 27) | (1 << 29) | (1 << 30),
+        )
+        .unwrap();
+        m.gic().sysreg_write(0, ICC_PMR_EL1, 0xff).unwrap();
+        m.gic().sysreg_write(0, ICC_IGRPEN0_EL1, 1).unwrap();
+        m.gic().sysreg_write(0, ICC_IGRPEN1_EL1, 1).unwrap();
+    };
+    let base_cpu = |m: &fyrun_machine_arm64::Arm64Machine| {
+        let mut cpu = m.initial_cpu_state();
+        cpu.x[0] = 1;
+        cpu.x[11] = 0xdead_beef;
+        cpu.sp_el1 = RAM_BASE + 0x8000;
+        cpu.sys.vbar_el1 = RAM_BASE + 0x2_0000;
+        cpu
+    };
+
+    // 1. Idle (poll_flags == 0): 0 slow steps, returns 0, preserves live NZCV & XMM ABI.
+    let mut m = build_machine(TEST_RAM_MIB, 1);
+    setup_gic(&mut m);
+    let cpu = base_cpu(&m);
+    let idle_code = [SUBS, MRS_X11_ISR, MRS_XZR_ISR, 0x5400_0040]; // B.EQ +8
+    let (mut jit, _) = run_pair(&m, cpu.clone(), &idle_code, 4);
+    assert_eq!(
+        (
+            jit.stats().slow_steps,
+            jit.state().x[11],
+            jit.state().sp_el1
+        ),
+        (0, 0, cpu.sp_el1)
+    );
+    assert_eq!(jit.state().pc, cpu.pc + 20);
+    jit.replace_state(cpu.clone()).unwrap();
+    assert_eq!(jit.run_one_block_checking_xmm(4).unwrap(), (4, true));
+
+    // 2. Pending IRQ (SPI 33, SGI 5, PPI 29), FIQ (Group 0 PPI 29), and both IRQ+FIQ.
+    for (kind, id, fiq, want) in [
+        (GicV3IrqKind::Spi, 33, false, 0x80u64),
+        (GicV3IrqKind::Sgi, 5, false, 0x80),
+        (GicV3IrqKind::Ppi, 29, false, 0x80),
+        (GicV3IrqKind::Ppi, 29, true, 0x40),
+    ] {
+        let mut m = build_machine(TEST_RAM_MIB, 1);
+        setup_gic(&mut m);
+        if fiq {
+            m.write_u32(GICR_BASE + 0x1_0080, !(1 << id)).unwrap();
+        }
+        m.gic().set_irq(kind, id, Some(0), true).unwrap();
+        let (jit, _) = run_pair(&m, base_cpu(&m), &[MRS_X11_ISR, MRS_XZR_ISR], 2);
+        assert_eq!(
+            (
+                jit.stats().slow_steps,
+                jit.state().x[11],
+                jit.state().sp_el1
+            ),
+            (2, want, base_cpu(&m).sp_el1)
+        );
+    }
+    let mut m_both = build_machine(TEST_RAM_MIB, 1);
+    setup_gic(&mut m_both);
+    m_both.write_u32(GICR_BASE + 0x1_0080, !(1 << 29)).unwrap();
+    m_both
+        .gic()
+        .set_irq(GicV3IrqKind::Spi, 33, Some(0), true)
+        .unwrap();
+    m_both
+        .gic()
+        .set_irq(GicV3IrqKind::Ppi, 29, Some(0), true)
+        .unwrap();
+    let (jit, _) = run_pair(&m_both, base_cpu(&m_both), &[MRS_X11_ISR], 1);
+    assert_eq!((jit.stats().slow_steps, jit.state().x[11]), (1, 0xc0));
+
+    // 3. Pending LPI with irq_flags == 0 (FLAG_PENDING_LPI only): must slow-exit both when
+    //    disabled in RAM (0x80 -> 0) and after RAM-only enable (0x81 -> 0x80).
+    let mut m_lpi = build_machine(TEST_RAM_MIB, 1);
+    setup_gic(&mut m_lpi);
+    let (prop, pend) = (RAM_BASE + 0x4_0000, RAM_BASE + 0x5_0000);
+    m_lpi.memory().write_gpa(Gpa(prop), &[0x80]).unwrap();
+    m_lpi.write_u64(GICR_BASE + 0x0070, prop).unwrap();
+    m_lpi.write_u64(GICR_BASE + 0x0078, pend).unwrap();
+    m_lpi.write_u32(GICR_BASE, 1).unwrap();
+    m_lpi.gic().its_write(0, &1u32.to_le_bytes());
+    m_lpi.gic().map_msi_event(1, 0, 8192, 0).unwrap();
+    m_lpi.gic().deliver_msi(1, 0).unwrap();
+    assert_eq!(m_lpi.gic().irq_flag(0).unwrap().load(Acquire), 0);
+    assert_eq!(m_lpi.gic().isr_flag(0).unwrap().load(Acquire), 4);
+    let (jit, _) = run_pair(&m_lpi, base_cpu(&m_lpi), &[MRS_X11_ISR], 1);
+    assert_eq!((jit.stats().slow_steps, jit.state().x[11]), (1, 0));
+    m_lpi.memory().write_gpa(Gpa(prop), &[0x81]).unwrap();
+    assert_eq!(m_lpi.gic().irq_flag(0).unwrap().load(Acquire), 0);
+    let (jit, _) = run_pair(&m_lpi, base_cpu(&m_lpi), &[MRS_X11_ISR], 1);
+    assert_eq!((jit.stats().slow_steps, jit.state().x[11]), (1, 0x80));
+
+    // 4. Timer PPI (virtual PPI 27 & physical PPI 30): idle before sync, slow-exit after sync.
+    for (cval_id, ctl_id, fiq, want) in [
+        (CNTV_CVAL_EL0, CNTV_CTL_EL0, false, 0x80u64),
+        (CNTP_CVAL_EL0, CNTP_CTL_EL0, true, 0x40),
+    ] {
+        let mut m_tmr = build_machine(TEST_RAM_MIB, 1);
+        setup_gic(&mut m_tmr);
+        if fiq {
+            m_tmr.write_u32(GICR_BASE + 0x1_0080, !(1 << 30)).unwrap();
+        }
+        m_tmr.timer().write_sysreg(0, cval_id, 100).unwrap();
+        m_tmr.timer().write_sysreg(0, ctl_id, 1).unwrap();
+        let (jit, _) = run_pair(&m_tmr, base_cpu(&m_tmr), &[MRS_X11_ISR], 1);
+        assert_eq!((jit.stats().slow_steps, jit.state().x[11]), (0, 0));
+        m_tmr.advance_time(100).unwrap();
+        let (jit, _) = run_pair(&m_tmr, base_cpu(&m_tmr), &[MRS_X11_ISR], 1);
+        assert_eq!((jit.stats().slow_steps, jit.state().x[11]), (1, want));
+    }
+
+    // 5. EL0 MRS X11, ISR_EL1 and EL1 MSR ISR_EL1, X11 trap identically to Interpreter.
+    let mut el0 = base_cpu(&m);
+    (el0.pstate.el, el0.pstate.spsel) = (0, false);
+    let (jit, vm) = run_pair(&m, el0, &[MRS_X11_ISR], 1);
+    assert_eq!(
+        (jit.stats().slow_steps, jit.state().sys.esr_el1 >> 26),
+        (1, 0x18)
+    );
+    assert_eq!(jit.state().sys.elr_el1, vm.state().sys.elr_el1);
+    let (jit, _) = run_pair(&m, base_cpu(&m), &[MSR_ISR_X11], 1);
+    assert_eq!(jit.stats().slow_steps, 1);
+
+    // 6. Custom Platform forwarding irq_flag() without isr_flag() must slow-exit and honor isr_el1().
+    struct CustomIsr<P>(P, Arc<AtomicU32>, u64);
+    impl<P: Platform> Platform for CustomIsr<P> {
+        fn read(&mut self, pa: Gpa, b: &mut [u8]) -> Result<BusAccessResult, VmmError> {
+            self.0.read(pa, b)
+        }
+        fn write(&mut self, pa: Gpa, b: &[u8]) -> Result<BusAccessResult, VmmError> {
+            self.0.write(pa, b)
+        }
+        fn irq_flag(&self, _: u16) -> Option<Arc<AtomicU32>> {
+            Some(self.1.clone())
+        }
+        fn isr_el1(&mut self, _: u16) -> Result<u64, VmmError> {
+            Ok(self.2)
+        }
+    }
+    impl<P: JitPlatform> JitPlatform for CustomIsr<P> {
+        fn ram(&self) -> Option<Ram<'_>> {
+            self.0.ram()
+        }
+    }
+    let m_custom = build_machine(TEST_RAM_MIB, 1);
+    let cpu = base_cpu(&m_custom);
+    write_words(m_custom.memory(), cpu.pc, &[MRS_X11_ISR]);
+    let custom_flag = Arc::new(AtomicU32::new(0));
+    let mk_custom = || {
+        CustomIsr(
+            m_custom.vcpu_platform(0).unwrap(),
+            custom_flag.clone(),
+            0x1c0,
+        )
+    };
+    let cfg = m_custom.config().exec_config;
+    let shared = Arc::new(SharedCodeCache::new(65536).unwrap());
+    let mut j_fast =
+        Tier1JitEngine::new_shared(cfg, m_custom.vcpu_platform(0).unwrap(), 0, shared.clone())
+            .unwrap();
+    let mut j_custom = Tier1JitEngine::new_shared(cfg, mk_custom(), 0, shared).unwrap();
+    let mut vm_custom = Interpreter::new(cfg, TranslationMode::SoftTlb, mk_custom(), 0).unwrap();
+    j_fast.replace_state(cpu.clone()).unwrap();
+    j_custom.replace_state(cpu.clone()).unwrap();
+    vm_custom.replace_state(cpu).unwrap();
+    assert!(j_custom.platform().isr_flag(0).is_none());
+    j_fast.run(1).unwrap();
+    assert_eq!((j_fast.stats().slow_steps, j_fast.state().x[11]), (0, 0));
+    assert_eq!(j_custom.run(1).unwrap(), vm_custom.run(1).unwrap());
+    assert_eq!(j_custom.state(), vm_custom.state());
+    assert_eq!(
+        (j_custom.stats().slow_steps, j_custom.state().x[11]),
+        (1, 0x1c0)
+    );
+}

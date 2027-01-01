@@ -150,29 +150,27 @@ fn thirty_third_asid_evicts_the_least_recently_used_way() {
 }
 
 #[test]
-fn replacing_ttbr0_refreshes_the_same_way_and_unbanked_a1() {
+fn replacing_ttbr0_refreshes_same_way_for_a0_and_banks_distinct_roots_for_a1() {
     for a1 in [false, true] {
         let mut a = Asm::new();
         load(&mut a, 1);
         for i in [1, 2, 1] {
-            // PAN transitions flush the interpreter translations while preserving
-            // the PAN=0 FastTLB bank. TLBI here would hide a stale native hit.
             a.emit(0xd500_419f);
             a.emit(0xd500_409f);
             switch(&mut a, if a1 { i as u16 } else { 1 }, i);
             a.emit(LOAD);
         }
         let mut pair = Pair::new(a, 2, a1);
-        assert_eq!(pair.run(5), 1);
-        assert_eq!(
-            pair.run(7),
-            0,
-            "PAN round-trip alone retains the fast entry"
-        );
-        for i in [2, 1] {
-            assert_eq!(pair.run(7), 1);
-            assert_eq!(pair.vm.state().x[5], i);
+        // Keep the mapping identical across roots that share an ASID. Fast misses
+        // reveal whether the JIT refreshed or reused its bank on each root switch.
+        for m in [pair.vm.platform(), pair.jit.platform()] {
+            put(m, leaf(2), data(1) | 0xf03);
         }
+        assert_eq!(pair.run(5), 1);
+        assert_eq!(pair.run(7), 0, "PAN round-trip retains the bank");
+        assert_eq!(pair.run(7), 1);
+        assert_eq!(pair.run(7), u64::from(!a1));
+        assert_eq!(pair.vm.state().x[5], 1);
     }
 }
 
@@ -256,5 +254,244 @@ fn publishing_code_strips_inactive_writable_aliases_before_self_modification() {
         assert_eq!(pair.jit.stats().cache_flushes, before.cache_flushes + 1);
         pair.run(3);
         assert_eq!(pair.jit.state().x[0], 8);
+    }
+}
+
+fn kroot(i: u64) -> u64 {
+    RAM_BASE + ((16 + i) << 16)
+}
+
+fn build_kroot(m: &Arm64Machine, i: u64, code: &[u32], kdata_val: u64) {
+    let kr = kroot(i);
+    put(m, kr, (kr + 0x1000) | 3);
+    put(m, kr + 0x1000, (kr + 0x2000) | 3);
+    put(m, kr + 0x2000, (kr + 0x3000) | 0x703); // code at KBASE
+    put(m, kr + 0x2008, (kr + 0x4000) | 0xf03); // non-global kernel data at KBASE + 0x1000
+    write_words(m.memory(), kr + 0x3000, code);
+    put(m, kr + 0x4000, kdata_val);
+}
+
+fn a1_machine(code: &[u32], n_kroots: u64, n_uroots: u64) -> Arm64Machine {
+    let m = build_machine(8, 1);
+    for k in 0..n_kroots {
+        build_kroot(&m, k, code, 0xaa00 + k);
+    }
+    for u in 1..=n_uroots {
+        for level in 0..3 {
+            let table = root(u) + level * 4096;
+            put(&m, table, (table + 4096) | 3);
+        }
+        put(&m, leaf(u), data(u) | 0xf03);
+        put(&m, data(u), u);
+    }
+    m
+}
+
+fn a1_pair(
+    code: &[u32],
+    n_kroots: u64,
+    n_uroots: u64,
+    a1: bool,
+    ttbr1: u64,
+    ttbr0: u64,
+    init_x: &[(usize, u64)],
+) -> Pair {
+    let m_vm = a1_machine(code, n_kroots, n_uroots);
+    let m_jit = a1_machine(code, n_kroots, n_uroots);
+    let cfg = m_vm.config().exec_config;
+    let mut vm = Interpreter::new(cfg, TranslationMode::SoftTlb, m_vm, 0).unwrap();
+    let mut jit = Tier1JitEngine::new(cfg, m_jit, 0).unwrap();
+    let mut s = CpuState {
+        pc: KBASE,
+        ..Default::default()
+    };
+    (s.sys.sctlr_el1, s.sys.mair_el1) = (1, 0xff);
+    s.sys.tcr_el1 = (2 << 32) | (2 << 30) | (u64::from(a1) << 22) | (25 << 16) | 16;
+    (s.sys.ttbr1_el1, s.sys.ttbr0_el1) = (ttbr1, ttbr0);
+    (s.x[10], s.x[11]) = (VA, KBASE + 0x1000);
+    for &(r, v) in init_x {
+        s.x[r] = v;
+    }
+    jit.replace_state(s.clone()).unwrap();
+    vm.replace_state(s).unwrap();
+    Pair { vm, jit }
+}
+
+const LOAD_K: u32 = 0xf940_0166; // LDR X6,[X11]
+
+#[test]
+fn a1_kpti_ttbr1_alternation_preserves_banks_with_zero_invalidations() {
+    // Alternate (asid=2, swapper) <-> (asid=3, tramp) via MSR TTBR1_EL1, loading both VA and KBASE+0x1000.
+    let mut a = Asm::new();
+    a.label("loop");
+    a.msr(0xc101, 1);
+    a.emit(LOAD);
+    a.emit(LOAD_K);
+    a.msr(0xc101, 2);
+    a.emit(LOAD);
+    a.emit(LOAD_K);
+    a.b("loop");
+    let code = a.finish();
+    let (swapper, tramp) = ((2u64 << 48) | kroot(0), (3u64 << 48) | kroot(1));
+    let mut pair = a1_pair(
+        &code,
+        2,
+        1,
+        true,
+        swapper,
+        root(1),
+        &[(1, tramp), (2, swapper)],
+    );
+    let inv0 = pair.jit.stats().fast_invalidations;
+    // Cold pass warms both (2, U1, swapper) and (3, U1, tramp).
+    assert_eq!(pair.run(7), 4);
+    assert_eq!(pair.jit.stats().fast_invalidations, inv0);
+    // Warm passes must have 0 fast misses and 0 fast invalidations.
+    assert_eq!(pair.run(7 * 32), 0);
+    assert_eq!(pair.jit.stats().fast_invalidations, inv0);
+    assert_eq!((pair.jit.state().x[5], pair.jit.state().x[6]), (1, 0xaa00));
+}
+
+#[test]
+fn a1_cpu_do_switch_mm_preserves_both_processes() {
+    // Simulate Linux cpu_do_switch_mm:
+    //   MSR TTBR0, reserved -> MSR TTBR1, new_asid|swapper -> MSR TTBR0, new_user
+    let mut a = Asm::new();
+    a.label("loop");
+    a.msr(0xc100, 3); // reserved_pg_dir
+    a.msr(0xc101, 2); // new_asid | swapper
+    a.msr(0xc100, 4); // U2
+    a.emit(LOAD);
+    a.emit(LOAD_K);
+    a.msr(0xc100, 3); // reserved_pg_dir
+    a.msr(0xc101, 1); // old_asid | swapper
+    a.msr(0xc100, 7); // U1
+    a.emit(LOAD);
+    a.emit(LOAD_K);
+    a.b("loop");
+    let code = a.finish();
+    let (s1, s2) = ((2u64 << 48) | kroot(0), (4u64 << 48) | kroot(0));
+    let mut pair = a1_pair(
+        &code,
+        1,
+        3,
+        true,
+        s1,
+        root(1),
+        &[(1, s1), (2, s2), (3, root(3)), (4, root(2)), (7, root(1))],
+    );
+    let inv0 = pair.jit.stats().fast_invalidations;
+    // First pass warms (4, U2, s2) and (2, U1, s1) plus transient reserved ways.
+    assert_eq!(pair.run(11), 4);
+    assert_eq!(pair.jit.stats().fast_invalidations, inv0);
+    // Subsequent switches must hit BOTH processes' FastTLB with 0 misses and 0 invalidations.
+    assert_eq!(pair.run(11 * 16), 0);
+    assert_eq!(pair.jit.stats().fast_invalidations, inv0);
+    assert_eq!((pair.jit.state().x[5], pair.jit.state().x[6]), (1, 0xaa00));
+}
+
+#[test]
+fn ttbr1_same_value_is_noop_and_a0_change_flushes_upper() {
+    // Same-value MSR TTBR1_EL1 is a no-op for both A1=0 and A1=1.
+    for a1 in [false, true] {
+        let mut a = Asm::new();
+        a.emit(LOAD);
+        a.emit(LOAD_K);
+        a.msr(0xc101, 1); // same value as initial TTBR1_EL1
+        a.emit(LOAD);
+        a.emit(LOAD_K);
+        let code = a.finish();
+        let t1 = ((if a1 { 2u64 } else { 0 }) << 48) | kroot(0);
+        let mut pair = a1_pair(&code, 1, 1, a1, t1, root(1), &[(1, t1)]);
+        assert_eq!(pair.run(2), 2);
+        let before = pair.jit.stats();
+        assert_eq!(pair.run(3), 0);
+        assert_eq!(
+            pair.jit.stats().fast_invalidations,
+            before.fast_invalidations
+        );
+    }
+    // With A1=0, check the FastTLB flush at the root write. The guest issues
+    // TLBI before accessing the remapped VA under the same ASID.
+    let mut a = Asm::new();
+    a.emit(LOAD_K);
+    a.emit(0xd500_419f); // MSR PAN, #1
+    a.emit(0xd500_409f); // MSR PAN, #0
+    a.msr(0xc101, 1);
+    a.emit(0xd508_875f); // TLBI ASIDE1, XZR (ASID 0)
+    a.emit(LOAD_K);
+    let code = a.finish();
+    let mut pair = a1_pair(&code, 2, 1, false, kroot(0), root(1), &[(1, kroot(1))]);
+    assert_eq!(pair.run(1), 1);
+    assert_eq!(pair.jit.state().x[6], 0xaa00);
+    let inv0 = pair.jit.stats().fast_invalidations;
+    assert_eq!(pair.run(3), 0);
+    assert_eq!(pair.jit.stats().fast_invalidations, inv0 + 1);
+    assert_eq!(pair.run(2), 1);
+    assert_eq!(pair.jit.state().x[6], 0xaa01);
+}
+
+#[test]
+fn a1_lru_eviction_across_different_ttbr1_roots_never_leaks_upper_half() {
+    // Rotate through 33 distinct (asid, ttbr1) pairs sharing KBASE code but with distinct
+    // kernel data values at KBASE+0x1000. On eviction of way 0, upper-half data MUST reload.
+    const ROOTS: u64 = 33;
+    let mut a = Asm::new();
+    for k in (0..ROOTS).chain([0]) {
+        let kr = kroot(k);
+        a.movz64(1, (kr >> 16) as u16, 16);
+        a.movk64(1, (kr >> 32) as u16, 32);
+        a.movk64(1, (k + 1) as u16, 48);
+        a.msr(0xc101, 1);
+        a.emit(LOAD_K);
+    }
+    let code = a.finish();
+    let mut pair = a1_pair(&code, ROOTS, 1, true, (1u64 << 48) | kroot(0), root(1), &[]);
+    for k in 0..ROOTS {
+        assert_eq!(pair.run(5), 1, "root {k}");
+        assert_eq!(pair.jit.state().x[6], 0xaa00 + k);
+    }
+    // Root 0 was evicted by root 32; returning to root 0 must miss and read 0xaa00, not 0xaa20.
+    assert_eq!(pair.run(5), 1);
+    assert_eq!(pair.jit.state().x[6], 0xaa00);
+}
+
+#[test]
+fn a1_tlbi_invalidates_all_ways_sharing_same_asid() {
+    // Two ways share ASID=2 with different TTBR0 roots (U1 and U2, modeling user_pgd + reserved_pg_dir).
+    // Both TLBI ASIDE1 and TLBI VAE1 for ASID=2 must invalidate BOTH ways!
+    for (op, operand) in [
+        (0xd508_8742u32, 2u64 << 48),                // ASIDE1 X2
+        (0xd508_8722u32, (2u64 << 48) | (VA >> 12)), // VAE1 X2
+    ] {
+        let mut a = Asm::new();
+        a.emit(LOAD); // U1
+        a.msr(0xc100, 1); // -> U2 (same ASID=2!)
+        a.emit(LOAD); // U2
+        a.emit(op); // invalidate ASID=2
+        a.emit(LOAD); // U2 after remap
+        a.msr(0xc100, 3); // -> U1
+        a.emit(LOAD); // U1 after remap
+        let code = a.finish();
+        let t1 = (2u64 << 48) | kroot(0);
+        let mut pair = a1_pair(
+            &code,
+            1,
+            3,
+            true,
+            t1,
+            root(1),
+            &[(1, root(2)), (2, operand), (3, root(1))],
+        );
+        // Warm both (2, U1, t1) and (2, U2, t1).
+        assert_eq!(pair.run(3), 2);
+        // Remap both U1 and U2 leaves to data(3) (= 3).
+        for m in [pair.vm.platform(), pair.jit.platform()] {
+            put(m, leaf(1), data(3) | 0xf03);
+            put(m, leaf(2), data(3) | 0xf03);
+        }
+        // Execute TLBI + reload U2 + switch back to U1 + reload U1: BOTH ways MUST miss and read 3!
+        assert_eq!(pair.run(4), 2, "op={op:x}");
+        assert_eq!(pair.jit.state().x[5], 3);
     }
 }

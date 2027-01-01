@@ -1,6 +1,6 @@
 {
   "arch": "x86_64",
-  "run": "20261231T144746Z-f52f4fcd",
+  "run": "20270101T022147Z-c36e8d72",
   "status": "OK",
   "engine": "fyrun",
   "cores": 1,
@@ -9,14 +9,14 @@
   "noisy_samples": 0,
   "signature": "09dd0ed6a2bac7d3c50b3bfab0cd609e05d897acd847c7cc7b77daa3e2c6d5e2",
   "times": {
-    "boot": 754.3789,
-    "zstd_compress": 4.683,
-    "linux_faults": 1.9604,
-    "linux_cow": 4.2093,
-    "luajit_mandelbrot": 2.9057
+    "boot": 625.4333,
+    "zstd_compress": 4.7669,
+    "linux_faults": 1.839,
+    "linux_cow": 4.3457,
+    "luajit_mandelbrot": 3.559
   },
   "artifacts": {
-    "fyrun.exe": "35b9ed1d3c117f668f50c7ee47872d11af68725aa192b6092e7288c5a47c5cff"
+    "wave2-all10.exe": "c4baebb127bbd4558c88610addcefe6ccde59fb226863650c99f19f47d074b83"
   },
   "protocol": "fyrun-serial-1",
   "host": {
@@ -29,9 +29,9 @@
   "level": "quick",
   "rounds": 1,
   "warmup": false,
-  "preflight_cpu_pct": 13.86,
-  "peak_background_cpu_pct": 13.081,
-  "wall_ms": 845.2668,
+  "preflight_cpu_pct": 0.3,
+  "peak_background_cpu_pct": 0.546,
+  "wall_ms": 718.1668,
   "idle": null,
   "sources": {
     "boot": {

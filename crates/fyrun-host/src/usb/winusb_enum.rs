@@ -47,8 +47,7 @@ struct SpDevinfoData {
 }
 
 struct SetupApi {
-    get_class_devs:
-        unsafe extern "system" fn(*const Guid, *const u16, HANDLE, u32) -> HANDLE,
+    get_class_devs: unsafe extern "system" fn(*const Guid, *const u16, HANDLE, u32) -> HANDLE,
     destroy_list: unsafe extern "system" fn(HANDLE) -> i32,
     enum_interfaces: unsafe extern "system" fn(
         HANDLE,
@@ -107,7 +106,7 @@ impl SetupApi {
                 &mut required,
             );
         }
-        if required < 2 || required > 4096 {
+        if !(2..=4096).contains(&required) {
             return None;
         }
         let mut buf = vec![0u8; required as usize];
@@ -128,7 +127,9 @@ impl SetupApi {
             return None;
         }
         let units: Vec<u16> = buf
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&u| u != 0)
             .collect();
@@ -227,7 +228,7 @@ pub fn enumerate_usb_devices() -> Result<Vec<WinUsbDeviceInfo>, VmmError> {
                 ptr::null_mut(),
             );
         }
-        if required < 8 || required > 8192 {
+        if !(8..=8192).contains(&required) {
             continue;
         }
         let mut detail = vec![0u8; required as usize];
@@ -259,7 +260,9 @@ pub fn enumerate_usb_devices() -> Result<Vec<WinUsbDeviceInfo>, VmmError> {
             continue;
         }
         let units: Vec<u16> = detail[4..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&u| u != 0)
             .collect();

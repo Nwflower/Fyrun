@@ -1,9 +1,12 @@
 use super::abi::*;
 use super::emit::x64::{Alu, Cc, Encoder, Reg::*, Rel32};
-use super::ir::Ir;
+use super::ir::{Ir, IrNode};
 use super::lower::mem::StoreGuard;
+use super::lower::neon_fp_idx::IndexedFp;
 use super::tlb::Layout;
-use fyrun_arm64::{Branch, ExtOp, Instruction, IntExt, IntegerOp, IsaExt, MemExt, PauthPolicy};
+use fyrun_arm64::{
+    Branch, ExtOp, FloatOp, Instruction, IntExt, IntegerOp, IsaExt, MemExt, PauthPolicy,
+};
 use fyrun_types::VmmError;
 
 #[derive(Default)]
@@ -18,6 +21,7 @@ pub struct Block {
     pub lowered_insns: u32,
     pub terminal: bool,
     pub variable: bool,
+    pub head_exclusive: bool,
     pub store_mode_independent: bool,
 }
 
@@ -41,6 +45,7 @@ impl CompileScratch {
         block.code.exits.reserve(128);
         block.code.cold_sites.reserve(512);
         block.code.ibtc_miss_sites.reserve(6);
+        block.code.up_probe_sites.reserve(64);
         block.code.pc_leave_sites.reserve(132);
         scratch
     }
@@ -62,6 +67,7 @@ impl Block {
                 exits: reuse(&mut code.exits),
                 cold_sites: reuse(&mut code.cold_sites),
                 ibtc_miss_sites: reuse(&mut code.ibtc_miss_sites),
+                up_probe_sites: reuse(&mut code.up_probe_sites),
                 leave_sites: reuse(&mut code.leave_sites),
                 pc_leave_sites: reuse(&mut code.pc_leave_sites),
                 collect_stats,
@@ -75,6 +81,51 @@ impl Block {
 }
 
 impl Encoder {
+    fn try_indexed_fp_batch(&mut self, nodes: &[IrNode], smp: bool) -> Result<usize, VmmError> {
+        const MAX_BATCH_DESTS: usize = 8;
+        const _: () = assert!(MAX_BATCH_DESTS <= super::xmm_cache::FP_BATCH_SLOTS);
+
+        let Some(first) = IndexedFp::batch_op(&nodes[0], self.simd.fma) else {
+            return Ok(0);
+        };
+        let mut ops = [(0, first); MAX_BATCH_DESTS];
+        let mut len = 1;
+        let mut dests = 1 << first.insn.rd;
+        for (offset, node) in nodes.iter().enumerate().skip(1) {
+            if len == MAX_BATCH_DESTS {
+                break;
+            }
+            if matches!(node.insn, Ok(Instruction::Nop)) {
+                if smp && matches!(node.word, 0xd503_205f | 0xd503_203f) {
+                    break; // WFE and YIELD emit PAUSE in SMP mode.
+                }
+                continue;
+            }
+            let Some(op) = IndexedFp::batch_op(node, self.simd.fma) else {
+                break;
+            };
+            let i = op.insn;
+            let dest = 1 << i.rd;
+            let mut sources = (1 << i.rn) | (1 << i.rm);
+            if let FloatOp::Fused { ra, .. } = i.op {
+                sources |= 1 << ra;
+            }
+            if (i.bits, i.lanes) != (first.insn.bits, first.insn.lanes)
+                || dests & (dest | sources) != 0
+            {
+                break;
+            }
+            ops[len] = (offset, op);
+            len += 1;
+            dests |= dest;
+        }
+        if len < 2 {
+            return Ok(0);
+        }
+        self.lower_indexed_fp_batch(&nodes[0], &ops[..len], dests)?;
+        Ok(ops[len - 1].0 + 1)
+    }
+
     pub(super) fn copy_staged_flags(&mut self) {
         self.load(Ax, CTX, STAGED_NZCV, 4, false);
         self.store(CTX, NZCV, Ax, 4);
@@ -292,9 +343,24 @@ pub(super) fn lower(
         if block.variable && index != 0 {
             code.prefix_guard(pc);
         }
+        // Fixed blocks check the whole retirement count on entry. Reusable
+        // variable prefixes must still be able to stop at every boundary.
+        if !block.variable
+            && let n @ 1.. = code.try_indexed_fp_batch(&ir.nodes[index..], smp_mode)?
+        {
+            code.prefix += n as i8;
+            pc = pc.wrapping_add(4 * n as u64);
+            continue;
+        }
         let (word, insn, access, extended) = (node.word, node.insn, node.access, node.extended);
-        let native_ext =
-            matches!(insn, Ok(Instruction::IntExt(i)) if !matches!(i.op, ExtOp::Crc { .. }));
+        let native_ext = match insn {
+            Ok(Instruction::IntExt(IntExt {
+                op: ExtOp::Crc { castagnoli, .. },
+                ..
+            })) => castagnoli && code.simd.sse42,
+            Ok(Instruction::IntExt(_)) => true,
+            _ => false,
+        };
         let cas_loop = insn.ok().and_then(super::lower::lse::CasLoop::decode);
         let cache_zero =
             matches!(insn, Ok(Instruction::CacheZero { .. })) && sys.allow_cache_zero();
@@ -309,6 +375,7 @@ pub(super) fn lower(
                         | Instruction::Exclusive(_)
                         | Instruction::Clrex
                         | Instruction::Atomic(_)
+                        | Instruction::AtomicPair(_)
                         | Instruction::Crypto { .. }
                         | Instruction::Vector { .. }
                         | Instruction::Float(_)
@@ -378,6 +445,7 @@ pub(super) fn lower(
             }
             Ok(Instruction::Branch { kind, offset }) => {
                 if let Some(next) = node.redirect {
+                    code.sp_aligned_16 = false;
                     if matches!(kind, Branch::Direct { link: true }) {
                         code.imm(Dx, pc.wrapping_add(4));
                         code.put(30, false, Dx);
@@ -423,7 +491,7 @@ pub(super) fn lower(
             Ok(_) if let Some(ext) = extended => {
                 code.memory_ext(pc, word, ext, layout, (smp_mode, sys), store_guard, policy)?
             }
-            Ok(_) if let Some(t) = cas_loop => code.cas_loop(pc, word, t, layout, smp_mode)?,
+            Ok(_) if let Some(t) = cas_loop => code.cas_loop(pc, word, t, layout, store_guard)?,
             Ok(Instruction::Exclusive(t)) if word & (1 << 23) == 0 => {
                 if sys.lockfree_smp_store {
                     if code.prefix > 0 {
@@ -440,13 +508,19 @@ pub(super) fn lower(
                 code.exclusive_access(pc, word, Some(t), layout)?;
             }
             Ok(Instruction::Clrex) => code.exclusive_access(pc, word, None, layout)?,
+            Ok(Instruction::AtomicPair(p))
+                if p.kind == fyrun_arm64::PairKind::Cas
+                    && (p.bytes == 8 || code.simd.cmpxchg16b) =>
+            {
+                code.casp(pc, word, p, layout, store_guard)?;
+            }
             Ok(Instruction::Atomic(t)) if super::lower::lse::supported(t) => {
                 let from = page.map_or(index, |_| (pc as usize & 4095) / 4);
                 let input = &page.unwrap_or(words)[from..];
                 let remaining = ir.nodes.len() - index;
                 let limit = if block.variable { 1 } else { remaining };
                 let rest = &input[..input.len().min(limit)];
-                let n = code.lse(pc, rest, t, layout, smp_mode)?;
+                let n = code.lse(pc, rest, t, layout, store_guard)?;
                 code.prefix += n as i8;
                 pc = pc.wrapping_add(4 * n as u64);
                 continue;
@@ -480,10 +554,24 @@ pub(super) fn lower(
                     break;
                 }
             }
+            Ok(Instruction::Hvc(0)) if !sys.user && sys.fast_pac_hvc => code.pac_hvc(pc, word),
             Ok(Instruction::Barrier) => code.barrier(pc, word, smp_mode)?,
+            Ok(Instruction::Dc {
+                rt,
+                invalidate_only,
+            }) if sys.allow_data_cache(invalidate_only) => {
+                code.data_cache(pc, word, rt, invalidate_only, layout)
+            }
+            // The per-engine IC_CLEAN permission gates broadcast elision.
+            Ok(Instruction::Ic {
+                kind: fyrun_arm64::IcKind::Va,
+                rt,
+                shareable: true,
+            }) => code.ic_ivau(pc, word, rt, layout),
             Ok(Instruction::Daif { set, mask }) if !sys.user || sys.uma => {
                 code.daif_immediate(pc, set, mask)?;
             }
+            Ok(Instruction::SelectSp(value)) if !sys.user => code.select_sp(value)?,
             Ok(Instruction::CacheZero { rt }) if sys.allow_cache_zero() => {
                 code.cache_zero(pc, word, rt, layout, store_guard)?;
             }

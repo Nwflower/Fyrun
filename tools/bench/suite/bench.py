@@ -44,7 +44,7 @@ def check_artifacts(files):
         raise ValueError("binary changed during execution")
 
 
-def linux_run(e, folder, spec, directory, timeout, mask, r):
+def linux_run(e, folder, spec, directory, timeout, mask, r, jit_stats=False):
     x86 = spec.get("arch") == "x86_64"
     if x86 and e != "fyrun":
         r.update(status="UNSUPPORTED", error="x86_64 Linux requires FyRun WHP")
@@ -59,26 +59,38 @@ def linux_run(e, folder, spec, directory, timeout, mask, r):
         r.update(status="UNSUPPORTED", error="engine has no independent disk adapter")
         return
     r["artifacts"] = artifacts(e, True)
-    cmd = runner.command(e, spec, directory / "guest.cpio", timeout, kernel=kernel_for(spec))
+    cmd = runner.command(
+        e, spec, directory / "guest.cpio", timeout, kernel=kernel_for(spec), jit_stats=jit_stats
+    )
     if disk:
         path = runner.attach_disk(e, cmd, folder)
     runner.preflight(r)
     data = runner.execute(cmd, folder, timeout, mask)
     r.update(data, peak=data["noise"]["peak_net_background_cpu_pct"])
     check_artifacts(r["artifacts"])
+    stderr_text = (folder / "stderr.log").read_text("utf8")
+    r["execution"] = runner.execution(e, spec, cmd, stderr_text)
     if data["rc"] != 0:
-        err = (folder / "stderr.log").read_text("utf8")
-        if e == "rootstock" and "bits of address" in err:
+        if e == "rootstock" and "bits of address" in stderr_text:
             r.update(
                 status="UNSUPPORTED",
                 error="Rootstock refused the guest virtual address width. See stderr.log.",
             )
             return
-        raise ValueError("timeout" if data["rc"] is None else f"exit {data['rc']}: {err[-360:]}")
+        raise ValueError(
+            "timeout" if data["rc"] is None else f"exit {data['rc']}: {stderr_text[-360:]}"
+        )
     shutdown = "[fyrun] Q35 Shutdown" if x86 else "stop=guest"
-    if e == "fyrun" and shutdown not in (folder / "stderr.log").read_text("utf8"):
+    if e == "fyrun" and shutdown not in stderr_text:
         raise ValueError("missing clean guest shutdown")
     r["times"] = runner.validate(spec, data["events"])
+    cpu_times = runner.validate_cpu(spec, data.get("event_cpu_ms", []))
+    if cpu_times:
+        r["cpu_times"] = cpu_times
+    parsed_jit = runner.parse_jit_stats(stderr_text)
+    if parsed_jit:
+        r["jit_stats"] = parsed_jit
+        r["structural"] = runner.structural_metrics(parsed_jit, data.get("process_cpu_ms"))
     if disk:
         with path.open("rb") as f:
             payload = f.read(4 << 20)
@@ -91,11 +103,12 @@ def linux_run(e, folder, spec, directory, timeout, mask, r):
     r["status"] = results.quality(r["preflight"], data["noise"])
 
 
-def micro_run(e, folder, jobs, timeout, mask, r):
+def micro_run(e, folder, jobs, timeout, mask, r, jit_stats=False):
     r["artifacts"] = artifacts(e, False)
     runner.preflight(r)
-    r.update(rows=[], wall_ms=0, peak=0, skips={})
+    r.update(rows=[], wall_ms=0, process_cpu_ms=0, peak=0, skips={})
     times = {}
+    cpu_times = {}
     for job in jobs:
         n = job["name"]
         img = job["images"]
@@ -106,16 +119,21 @@ def micro_run(e, folder, jobs, timeout, mask, r):
         kernel = DEBUG / "oracle" / info["path"]
         if digest(kernel) != info["sha256"]:
             raise ValueError("image mismatch " + n)
-        cmd = runner.command(e, dict(job, memory_mib=512), None, timeout, kernel)
+        cmd = runner.command(e, dict(job, memory_mib=512), None, timeout, kernel, jit_stats=jit_stats)
         data = runner.execute(cmd, folder / n, timeout, mask)
         r["rows"].append(dict(name=n, **data))
         r["wall_ms"] += data["wall_ms"]
+        r["process_cpu_ms"] = round(r["process_cpu_ms"] + data.get("process_cpu_ms", 0.0), 4)
         r["peak"] = max(r["peak"], data["noise"]["peak_net_background_cpu_pct"])
         if data["rc"] != 0 or digest(folder / n / "serial.log") != job["expected"]:
             raise ValueError("exit or checksum mismatch: " + n)
         times[n] = data["wall_ms"]
+        if "process_cpu_ms" in data:
+            cpu_times[n] = data["process_cpu_ms"]
     check_artifacts(r["artifacts"])
     r["times"] = times
+    if cpu_times:
+        r["cpu_times"] = cpu_times
     r["status"] = (
         (
             "NOISY"
@@ -181,8 +199,13 @@ def parser():
         help="wait for 10 consecutive quiet seconds before launch, never repeat a benchmark",
     )
     p.add_argument("--timeout", type=int, help="positive seconds per external launch")
-    p.add_argument("--run", help="archived run ID for pin/compare")
+    p.add_argument("--run", nargs="+", help="one archived run to pin, one or more to compare")
     p.add_argument("--plan", action="store_true", help="prepare and inspect without executing")
+    p.add_argument(
+        "--jit-stats",
+        action="store_true",
+        help="enable FyRun ARM64 --emit-jit-stats to record noise-free normalized structural metrics",
+    )
     return p
 
 
@@ -218,17 +241,20 @@ def validate_request(args):
 
 def archived_run(args, engines):
     a = args.action
-    if not args.run or not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", args.run):
+    if not args.run or any(not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", v) for v in args.run):
         raise ValueError("provide --run ID")
-    d = results.RUNS / args.run
+    if len(args.run) > 1:
+        if a == "pin":
+            raise ValueError("pin accepts exactly one run")
+        return results.compare_runs(args.run)
+    d = results.RUNS / args.run[0]
     record = load(d / "result.json")
     if a == "pin":
         for e in engines:
             if e not in record["engines"] or record["engines"][e]["status"] != "OK":
                 raise ValueError("only a quiet completed run can be pinned: " + e)
-        for e in engines:
-            results.promote(record, e)
-        print("Pinned", args.run, *engines)
+        results.promote(record, *engines)
+        print("Pinned", args.run[0], *engines)
     else:
         results.comparisons(record)
         target = d / "comparison"
@@ -366,8 +392,9 @@ def execute(args):
         rounds=1,
         prepare_s=round(time.monotonic() - start, 3),
     )
-    if isinstance(spec, dict) and spec.get("arch") == "x86_64":
-        record["arch"] = "x86_64"
+    if prepared.directory is not None:
+        record["arch"] = spec.get("arch", "arm64")
+        record["guest"] = results.guest_identity(spec)
     timeout = (
         args.timeout
         or {"quick": 150, "standard": 900, "full": 7200, "micro": 90, "macos": 540}[level]
@@ -379,13 +406,15 @@ def execute(args):
         try:
             r["quiet_limit_s"] = args.wait_quiet
             if a == "micro":
-                micro_run(e, folder, spec, timeout, mask, r)
+                micro_run(e, folder, spec, timeout, mask, r, jit_stats=args.jit_stats)
             elif a == "macos":
                 import macos
 
                 macos.run(folder, spec, timeout, mask, r)
             else:
-                linux_run(e, folder, spec, prepared.directory, timeout, mask, r)
+                linux_run(
+                    e, folder, spec, prepared.directory, timeout, mask, r, jit_stats=args.jit_stats
+                )
         except Exception as ex:
             r.update(status="FAILED", error=str(ex), times={})
         finally:

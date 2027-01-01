@@ -145,7 +145,8 @@ impl Shard {
             .map_err(|_| VmmError::Device("exclusive monitor lock poisoned".into()))
     }
 }
-/// RAII token proving `excl_reservations == 0` while this vCPU runs lock-free SMP stores.
+/// RAII token covering lock-free SMP stores. Pending barriers must wait for it
+/// to drop before accessing RAM or publishing a reservation.
 pub struct FastNativeGuard<'a> {
     flag: &'a AtomicU32,
 }
@@ -475,6 +476,26 @@ impl ExclusiveMonitor {
         }
         Ok(result)
     }
+    /// Run a hardware RMW under the same gates as reservation loads and stores.
+    /// A callback returning `Ok(None)` must leave guest RAM unchanged. Its caller may
+    /// then start a software RMW with `with_atomic` after these gates are released.
+    pub(crate) fn with_atomic_ram<R, E>(
+        &self,
+        pa: u64,
+        size: u64,
+        op: impl FnOnce() -> Result<Option<R>, E>,
+    ) -> Result<Result<Option<R>, E>, VmmError> {
+        let lines = self.lines(pa, size);
+        let result = op();
+        // A completed CAS invalidates even if the comparison failed. Keep
+        // conservative invalidation on errors, as with a software RMW.
+        if !matches!(result, Ok(None)) {
+            self.invalidate(&lines, pa, size)?;
+        }
+        Ok(result)
+    }
+
+    /// Run a software RMW after draining lock-free native stores and atomics.
     pub fn with_atomic<R, E>(
         &self,
         pa: u64,
@@ -489,6 +510,21 @@ impl ExclusiveMonitor {
         Ok(result)
     }
 }
+pub(crate) fn extrema_update(
+    operand: u64,
+    bytes: u8,
+    signed: bool,
+    min: bool,
+) -> impl Fn(u64) -> u64 {
+    let operand = operand & crate::decode::ones(bytes * 8);
+    // Flipping the sign bit maps signed order to unsigned order at this width.
+    let bias = u64::from(signed) << (bytes * 8 - 1);
+    move |current| {
+        let smaller = (operand ^ bias) < (current ^ bias);
+        if smaller == min { operand } else { current }
+    }
+}
+
 /// Pure scalar LSE computation returning `(old_value, new_value)`.
 pub fn compute_lse(op: AtomicOp, old: u64, operand: u64, bytes: u8) -> (u64, u64) {
     let mask = if bytes == 8 {

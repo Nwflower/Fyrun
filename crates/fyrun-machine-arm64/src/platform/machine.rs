@@ -150,7 +150,6 @@ impl Arm64Machine {
                 standalone: true,
                 addr_map,
                 fw_lease,
-                fw_window: vmapple.is_some() && config.entry_pc < config.platform.ram_base.0,
                 ram_base: config.platform.ram_base.0,
                 ram_size: config.platform.ram_size,
                 vcpu_count: config.vcpu_count,
@@ -241,6 +240,9 @@ impl Arm64Machine {
         self.devices.virtio_input_tablet.injector()
     }
     pub fn gpu_display(&self, index: u32) -> Result<fyrun_devices::virtio::GpuDisplay, VmmError> {
+        if let Some(frame) = self.devices.gpu.native_display(index) {
+            return frame;
+        }
         self.devices.virtio_gpu.gpu_display(index)
     }
     pub fn push_rx_bytes(&self, bytes: &[u8]) -> Result<(), VmmError> {
@@ -419,6 +421,9 @@ impl Platform for Arm64Machine {
     fn irq_flag(&self, vcpu: u16) -> Option<Arc<std::sync::atomic::AtomicU32>> {
         self.context.irq_flag(vcpu)
     }
+    fn isr_flag(&self, vcpu: u16) -> Option<Arc<std::sync::atomic::AtomicU32>> {
+        self.context.isr_flag(vcpu)
+    }
     fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
         self.context.exclusive_monitor()
     }
@@ -467,6 +472,10 @@ impl Platform for Arm64Machine {
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 impl fyrun_jit::JitPlatform for Arm64Machine {
     const INLINE_CORE_REGS: bool = true;
+
+    fn pac_hvc_fast(&self) -> Option<Arc<dyn fyrun_arm64::native::PacHvcFast>> {
+        self.context.pac_hvc_fast()
+    }
 
     fn ram(&self) -> Option<fyrun_jit::Ram<'_>> {
         self.context.ram()

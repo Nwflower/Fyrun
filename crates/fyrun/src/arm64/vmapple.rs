@@ -1,11 +1,14 @@
 //! vmapple identity and media options, and raw boot payloads for either board.
 use crate::shared::device_options::Disk;
 use fyrun_machine_arm64::platform::Arm64MachineProfile;
+use fyrun_machine_arm64::platform::session::WindowOptions;
 use std::{collections::VecDeque, path::Path, time::Duration};
 
 #[derive(Default)]
 pub(crate) struct BootOptions<'a> {
     pub ppm: Option<&'a Path>,
+    pub screenshot: Option<&'a Path>,
+    pub title: Option<&'a str>,
     pub rx: RxOptions,
     pub watch_pcs: Vec<u64>,
     pub trace_el0_svc: Option<usize>,
@@ -20,6 +23,14 @@ pub(crate) struct BootOptions<'a> {
 }
 
 impl<'a> BootOptions<'a> {
+    pub fn take_window(&mut self) -> Option<WindowOptions> {
+        self.window.requested().then(|| WindowOptions {
+            title: self.title.map(str::to_owned),
+            fullscreen: self.window.fullscreen,
+            hotkey: self.window.hotkey.take(),
+        })
+    }
+
     pub fn add_watch_pcs(&mut self, raw: &str) -> Result<(), String> {
         use fyrun_machine_arm64::trace::MAX_WATCH_PCS;
         for value in raw.split(',') {
@@ -106,6 +117,9 @@ impl<'a> BootOptions<'a> {
         }
         if self.ppm.is_some() && !xnu {
             return Err("--boot-fb-ppm requires --xnu-boot".into());
+        }
+        if self.title.is_some() && !self.window.requested() {
+            return Err("--window-title requires --window or --native-fullscreen".into());
         }
         if xnu && self.needs_video(native) && board != Arm64MachineProfile::Vmapple {
             return Err("XNU boot video requires --machine-profile vmapple".into());

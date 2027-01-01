@@ -81,11 +81,7 @@ impl<P: Platform> Interpreter<P> {
         self.cpu_profile = profile;
     }
     pub(crate) fn set_pan(&mut self, value: bool) {
-        if self.cpu.pan != value {
-            self.cpu.pan = value;
-            self.invalidate_all();
-            self.stats.tlb_invalidations += 1;
-        }
+        self.cpu.pan = value;
     }
     pub fn state(&self) -> &CpuState {
         &self.cpu
@@ -417,8 +413,6 @@ impl<P: Platform> Interpreter<P> {
             next = self
                 .cpu
                 .pauth_value(self.policy, 4 + u8::from(key_b), next, self.cpu.sp());
-            // ERETAA/B need the same native context flush as plain ERET.
-            self.stats.tlb_invalidations += 1;
         }
         self.clear_exclusive()?;
         self.cpu.pstate = restored;

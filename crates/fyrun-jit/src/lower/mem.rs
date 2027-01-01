@@ -1,7 +1,8 @@
-use crate::abi::{CTX, EXCL_ACTIVE, EXCL_LINES, FAST, FAST_EL0};
+use crate::ExitEdge;
+use crate::abi::{CTX, EXCL_ACTIVE, EXCL_LINES, FAST, FAST_EL0, SP_REG};
 use crate::emit::sse::Xmm::X0;
 use crate::emit::x64::{Alu::*, Cc, Encoder, Reg, Reg::*, Shift::*};
-use crate::exits::{ExitAction, Misses, Release};
+use crate::exits::{ExitAction, Misses, Release, UpStore};
 use crate::tlb::{ATOMIC, EXCLUSIVE, Entry, Layout, READ, WRITE};
 use fyrun_arm64::{Index, Instruction, MemExt, Operand, Transfer};
 use fyrun_types::VmmError;
@@ -81,6 +82,28 @@ impl Access {
         if self.transfer.load { READ } else { WRITE }
     }
 
+    // Called after guarding SP. A naturally aligned power-of-two span of at
+    // most 16 bytes can neither straddle a translation granule nor wrap.
+    fn proven_no_page_cross(self, layout: Layout) -> bool {
+        let t = self.transfer;
+        let total = u64::from(t.bytes) * if t.second.is_some() { 2 } else { 1 };
+        if let Some(va) = self.literal {
+            let shift = layout.shift(va);
+            return (!layout.check_alignment || va.is_multiple_of(u64::from(t.bytes)))
+                && va
+                    .checked_add(total - 1)
+                    .is_some_and(|end| end >> shift == va >> shift);
+        }
+        t.rn == 31
+            && layout.check_sp
+            && total <= 16
+            && match (t.index, t.offset) {
+                (Index::Post, _) => true,
+                (Index::Offset | Index::Pre, Operand::Immediate(off)) => off.is_multiple_of(total),
+                _ => false,
+            }
+    }
+
     pub(crate) fn fixed(self) -> Option<i32> {
         let t = self.transfer;
         if self.literal.is_some() || t.vector || t.index != Index::Offset {
@@ -94,6 +117,28 @@ impl Access {
 }
 
 impl Encoder {
+    /// AX holds the base. Only the fall-through path can reuse this proof.
+    pub(super) fn guard_sp(&mut self, rn: u8, layout: Layout, misses: &mut Misses) {
+        if rn == 31 && layout.check_sp && !self.sp_aligned_16 {
+            self.test_al(15);
+            misses
+                .plain
+                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
+            self.sp_aligned_16 = true;
+        }
+    }
+
+    pub(super) fn writeback(&mut self, t: Transfer) {
+        if t.index != Index::Offset {
+            let aligned =
+                self.sp_aligned_16 && matches!(t.offset, Operand::Immediate(off) if off & 15 == 0);
+            self.put(t.rn, true, R11);
+            if t.rn == 31 {
+                self.sp_aligned_16 = aligned;
+            }
+        }
+    }
+
     pub(crate) fn grouped_memory(
         &mut self,
         node: &crate::ir::IrNode,
@@ -142,35 +187,45 @@ impl Encoder {
         let t = a.transfer;
         let mut misses = Misses::default();
         let mut first_only = crate::exits::Sites::default();
-        self.get(Ax, t.rn, true);
         let sp = t.rn == 31 && layout.check_sp;
-        let align = if sp {
-            16
-        } else if layout.check_alignment {
-            span.align
+        if sp && self.sp_aligned_16 && off != 0 {
+            self.lea(Ax, SP_REG, off);
         } else {
-            1
-        };
-        if align > 1 {
-            self.test_al(align - 1);
-            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+            self.get(Ax, t.rn, true);
+            if sp {
+                self.guard_sp(t.rn, layout, &mut misses);
+            } else if layout.check_alignment && span.align > 1 {
+                self.test_al(span.align - 1);
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
+            }
+            if off != 0 {
+                self.lea(Ax, Ax, off);
+            }
         }
         // Validate the first transfer itself before any exit can retire it.
         // In particular a pair or legal unaligned access may straddle a page.
         let size = t.bytes * if t.second.is_some() { 2 } else { 1 };
-        let last = if align == 1 && size > 1 {
+        let last = if a.proven_no_page_cross(layout) {
+            None
+        } else if !sp && !layout.check_alignment && size > 1 {
             Some(size - 1)
         } else {
             t.second.map(|_| t.bytes)
         };
-        if off != 0 {
-            self.lea(Ax, Ax, off);
-        }
         self.lookup_span(FAST, 1, last, span.permission, layout, &mut misses.plain);
-        if span.permission == WRITE {
-            debug_assert!(guard != StoreGuard::Smp);
-            // UP helpers refresh EXCL_ACTIVE. No helper can run in this span.
-            self.store_guard(Ax, 0, None, guard, &mut misses)?;
+        debug_assert!(span.permission != WRITE || guard != StoreGuard::Smp);
+        if span.permission == WRITE && guard == StoreGuard::Up {
+            // Guard before FirstOnly, which can still commit the first write.
+            // No helper can publish another reservation inside the group.
+            self.up_store_guard(
+                UpStore::Virtual {
+                    offset: span.min - off,
+                    len: span.end - span.min,
+                },
+                &mut misses,
+            );
         }
         // With alignment checks off, a Normal RAM hit covers even unaligned
         // scalar transfers as long as both edges stay on the matched page.
@@ -187,7 +242,7 @@ impl Encoder {
                 self.alu(And, Dx, R9, true);
             }
             self.alu(Cmp, Dx, Cx, true);
-            first_only.push(self.jump(Some(Cc::NotEqual)));
+            first_only.push(self.jump(Some(Cc::NotEqual)), ExitEdge::Unknown);
         }
         self.record_access(misses, node.pc, node.word);
         if !first_only.is_empty() {
@@ -235,11 +290,11 @@ impl Encoder {
             self.imm(Ax, va);
         } else if let Operand::Immediate(off) = t.offset
             && t.index == Index::Offset
-            && (t.rn != 31 || !layout.check_sp)
+            && (t.rn != 31 || !layout.check_sp || self.sp_aligned_16)
             && off != 0
         {
             let base = if t.rn == 31 {
-                crate::abi::SP_REG
+                SP_REG
             } else {
                 self.allocate(t.rn, false)
             };
@@ -250,10 +305,7 @@ impl Encoder {
             if !matches!(t.offset, Operand::Immediate(_)) {
                 self.operand(t.offset, true);
             }
-            if t.rn == 31 && layout.check_sp {
-                self.test_al(15);
-                misses.plain.push(self.jump(Some(Cc::NotEqual)));
-            }
+            self.guard_sp(t.rn, layout, &mut misses);
             match t.offset {
                 Operand::Immediate(off) => match t.index {
                     Index::Offset if off == 0 => {}
@@ -275,13 +327,12 @@ impl Encoder {
             layout,
             guard,
             policy,
+            access.proven_no_page_cross(layout),
             &mut misses,
         )?;
         self.record_access(misses, pc, word);
         self.transfer_data(access, 0, guard);
-        if t.index != Index::Offset {
-            self.put(t.rn, true, R11);
-        }
+        self.writeback(t);
         Ok(())
     }
 
@@ -317,27 +368,6 @@ impl Encoder {
         }
     }
 
-    pub(crate) fn fast_address(
-        &mut self,
-        bytes: u8,
-        pair: bool,
-        permission: u32,
-        layout: Layout,
-        smp: bool,
-        misses: &mut Misses,
-    ) -> Result<(), VmmError> {
-        let guard = StoreGuard::from_mode(smp, false);
-        self.fast_address_with(
-            bytes,
-            pair,
-            permission,
-            layout,
-            guard,
-            AddrPolicy::ALIGNED,
-            misses,
-        )
-    }
-
     pub(crate) fn fast_address_guarded(
         &mut self,
         bytes: u8,
@@ -354,12 +384,13 @@ impl Encoder {
             layout,
             guard,
             AddrPolicy::ALIGNED,
+            false,
             misses,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn fast_address_with(
+    fn fast_address_with(
         &mut self,
         bytes: u8,
         pair: bool,
@@ -367,6 +398,7 @@ impl Encoder {
         layout: Layout,
         guard: StoreGuard,
         policy: AddrPolicy,
+        proven_no_page_cross: bool,
         misses: &mut Misses,
     ) -> Result<(), VmmError> {
         let total = bytes * if pair { 2 } else { 1 };
@@ -375,7 +407,9 @@ impl Encoder {
             && permission & (ATOMIC | EXCLUSIVE) == 0
             && !(permission & WRITE != 0 && guard == StoreGuard::Smp)
             && total > 1;
-        let (align, last) = if unaligned {
+        let (align, last) = if proven_no_page_cross {
+            (1, None)
+        } else if unaligned {
             (1, Some(total - 1))
         } else {
             (bytes, pair.then_some(bytes))
@@ -389,7 +423,7 @@ impl Encoder {
             &mut misses.plain,
         );
         if permission & WRITE != 0 {
-            self.store_guard(Ax, 0, pair.then_some(bytes), guard, misses)?;
+            self.store_guard(total, pair.then_some(bytes), guard, misses);
         }
         self.host_address();
         Ok(())
@@ -402,7 +436,9 @@ impl Encoder {
     }
     fn check_write(&mut self, tag: Reg, misses: &mut Misses) {
         self.alu_mem(Cmp, tag, R8, offset_of!(Entry, wr_tag) as i32, true);
-        misses.plain.push(self.jump(Some(Cc::NotEqual)));
+        misses
+            .plain
+            .push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
     }
 
     // R8 and the resolved pointer survive the intervening loop ALU.
@@ -416,23 +452,24 @@ impl Encoder {
         let mut misses = Misses::default();
         self.check_write(Cx, &mut misses);
         let t = access.transfer;
-        if guard == StoreGuard::Smp {
+        if guard == StoreGuard::Up {
+            // The load already converted AX to a host pointer. R8 still
+            // names its entry, but R11 need not hold the guest base.
+            self.up_store_guard(UpStore::Host { len: t.bytes }, &mut misses);
+        } else if guard == StoreGuard::Smp {
             self.get(R11, t.rn, true);
             if t.bytes > 1 {
                 self.mov(Dx, R11, false);
                 self.immediate(And, Dx, i32::from(t.bytes - 1));
-                misses.plain.push(self.jump(Some(Cc::NotEqual)));
+                misses
+                    .plain
+                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
             }
-        }
-        self.store_guard(
-            R11,
-            access
+            let off = access
                 .fixed()
-                .ok_or(VmmError::Unsupported("non-fixed loop store"))?,
-            None,
-            guard,
-            &mut misses,
-        )?;
+                .ok_or(VmmError::Unsupported("non-fixed loop store"))?;
+            self.smp_store_guard(R11, off, None, &mut misses);
+        }
         self.record_access(misses, pc, word);
         self.transfer_data(access, 0, guard);
         Ok(())
@@ -440,21 +477,30 @@ impl Encoder {
 
     pub(crate) fn store_guard(
         &mut self,
-        base: Reg,
-        off: i32,
+        total: u8,
         second: Option<u8>,
         guard: StoreGuard,
         misses: &mut Misses,
-    ) -> Result<(), VmmError> {
+    ) {
         match guard {
-            StoreGuard::None => return Ok(()),
-            StoreGuard::Up => {
-                self.memory_imm32(Cmp, CTX, EXCL_ACTIVE, 0);
-                misses.plain.push(self.jump(Some(Cc::NotEqual)));
-                return Ok(());
-            }
-            StoreGuard::Smp => {}
+            StoreGuard::None => {}
+            StoreGuard::Up => self.up_store_guard(
+                UpStore::Virtual {
+                    offset: 0,
+                    len: i32::from(total),
+                },
+                misses,
+            ),
+            StoreGuard::Smp => self.smp_store_guard(Ax, 0, second, misses),
         }
+    }
+
+    fn up_store_guard(&mut self, store: UpStore, misses: &mut Misses) {
+        self.memory_imm32(Cmp, CTX, EXCL_ACTIVE, 0);
+        misses.up = Some((self.jump(Some(Cc::NotEqual)), store));
+    }
+
+    fn smp_store_guard(&mut self, base: Reg, off: i32, second: Option<u8>, misses: &mut Misses) {
         // Hash the physical line, never the host or virtual address.
         self.lea(R9, base, off);
         self.physical_address(R9);
@@ -462,18 +508,21 @@ impl Encoder {
             self.mov(Cx, R9, false);
             self.immediate(And, Cx, 63);
             self.immediate(Cmp, Cx, 64 - i32::from(bytes));
-            misses.plain.push(self.jump(Some(Cc::Equal)));
+            misses
+                .plain
+                .push(self.jump(Some(Cc::Equal)), ExitEdge::DirectSlow);
         }
         self.stripe_offset(R9);
         self.alu_mem(Add, Dx, CTX, EXCL_LINES, true);
         self.imm(Cx, 1);
         self.mem(false, &[0x87], Cx as u8, Dx, 8, false);
         self.test(Cx, Cx);
-        misses.plain.push(self.jump(Some(Cc::NotEqual)));
+        misses
+            .plain
+            .push(self.jump(Some(Cc::NotEqual)), ExitEdge::StoreLineBusy);
         // The acquire must precede the stripe poll, even on a warm TLB.
         self.memory_imm(Cmp, Dx, 0, 0);
         misses.release = Some(Release::Line(self.jump(Some(Cc::NotEqual))));
-        Ok(())
     }
 
     pub(crate) fn stripe_offset(&mut self, pa: Reg) {
@@ -489,7 +538,7 @@ impl Encoder {
         self.bytes.extend([0; 4]);
     }
 
-    fn vector_transfer(&mut self, base: Reg, disp: i32, reg: u8, bytes: u8, load: bool) {
+    pub(super) fn vector_transfer(&mut self, base: Reg, disp: i32, reg: u8, bytes: u8, load: bool) {
         if load {
             match bytes {
                 16 => self.movdqu_load(X0, base, disp),

@@ -394,6 +394,11 @@ fn pac_snapshot_preserves_diversifiers_and_rejects_partial_state() {
     let initial = save(&m);
     call(&mut m, 1, &mut keys, 4, 0x1234, 0);
     let changed = save(&m);
+    // v3 appends ECID once, then ROP, EL0 JOP and EL1 JOP in vCPU order.
+    let defaults = call(&mut m, 0, &mut keys, 1, 0, 0);
+    let (rop, jop) = (defaults[2], defaults[3]);
+    let expected = [ECID, rop, jop, jop, rop, 0x1234, jop].map(u64::to_le_bytes);
+    assert_eq!(&changed[2 + 2 + 2 * 17 + 4..], expected.as_flattened());
     assert_ne!(initial, changed);
     let psci = m.psci();
     assert_eq!(psci.state_version(), 3);

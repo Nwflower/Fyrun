@@ -1,25 +1,41 @@
 //! Shared JIT coherence/publication helpers and guarded GPR/XMM ABI probe.
 use super::abi::IbtcContext;
-use super::cache::{CacheMut, CacheRef, Key};
-use super::compile::{BlockInput, CompileConfig, compile_until};
+use super::cache::{CacheMut, CacheRef, CodeCache, EntryPoint, Key};
+use super::compile::{BlockInput, CompileConfig, CompileScratch, compile_until};
 use super::engine::Tier1JitEngine;
-use super::lower::sys::make_exec_ctx;
+use super::inline_block::Fetch;
+use super::lower::sys::{fp_sysreg_offset, make_exec_ctx};
 use super::ram::{CodeWindows, JitPlatform, RamExt};
+use super::tlb::banks::FastTlbBanks;
 use super::trampoline::{self, TrampolineArgs};
-use fyrun_arm64::Invalidate;
+use fyrun_arm64::{CpuState, El0Trace, Invalidate, PauthPolicy};
 use fyrun_types::VmmError;
 
 pub(super) use super::abi::EncoderFeatures as Simd;
 
-// Only allow ordinary loads and computations with no patched successors.
-// Indirect branches use the caller's IBTC (empty in guarded SMP mode).
+fn head_exclusive(word: u32) -> bool {
+    word & (1 << 23) == 0
+        && matches!(
+            fyrun_arm64::decode(word),
+            Ok(fyrun_arm64::Instruction::Exclusive(_))
+        )
+}
+
+// Loads, translation-only cache probes, local FP sysregs and computations with no patched successors.
+// Indirect branches use the caller's store-mode-specific IBTC.
 pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
-    use fyrun_arm64::Instruction::{Branch, IntExt, Integer, Nop};
-    ir.nodes.iter().all(|node| {
-        matches!(
-            node.insn,
-            Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. })
-        ) || node.access.is_some_and(|a| a.transfer.load)
+    use fyrun_arm64::Instruction::{Branch, Dc, Hvc, Ic, IntExt, Integer, Nop, System};
+    ir.nodes.iter().all(|node| match node.insn {
+        Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. } | Dc { .. } | Hvc(0) | Ic { .. }) => {
+            true
+        }
+        Ok(System { read, register, .. }) => fp_sysreg_offset(read, register).is_some(),
+        _ => {
+            node.access.is_some_and(|a| a.transfer.load)
+                || node
+                    .extended
+                    .is_some_and(|e| e.access.transfer.vector && e.access.transfer.load)
+        }
     })
 }
 
@@ -137,12 +153,14 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             self.vm.pauth_policy(),
             smp,
             self.vm.platform().cntvct_fast_path(),
+            self.jit_ctx.pac_hvc.is_some(),
             lockfree_smp_store,
             watch,
             (
                 self.irq_flag.is_some(),
                 self.tlbi_sync.is_some(),
                 P::INLINE_CORE_REGS,
+                self.isr_flag.is_some(),
             ),
         )
     }
@@ -150,24 +168,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
     pub(super) fn reset_changed_context(&mut self) {
         self.clear_context();
         self.fast.clear_all_ibtc_ctx();
-    }
-
-    pub(super) fn profile_slow_exit(&mut self, word: Option<u32>) {
-        if !self.profiling {
-            return;
-        }
-        let decoded = word.map(|w| (w, fyrun_arm64::decode(w)));
-        let insn = decoded.and_then(|(_, r)| r.ok());
-        let (dec, _) = super::lower::sys::decode_slow_insn(
-            self.vm.state(),
-            self.vm.pauth_policy(),
-            word,
-            insn,
-        );
-        if let Some((_, va)) = dec.access {
-            self.fast.prepare_profile(self.layout(), va);
-        }
-        self.record_exit(decoded, dec.access);
     }
 
     #[inline]
@@ -185,38 +185,74 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 .load(std::sync::atomic::Ordering::SeqCst)
         }
     }
+}
 
-    pub(super) fn resolve_miss<const WATCH: bool>(
+pub(super) struct MissCompiler<'a> {
+    pub cache: &'a mut CodeCache,
+    pub fast: &'a mut FastTlbBanks,
+    pub stats: &'a mut super::JitStats,
+    pub scratch: &'a mut CompileScratch,
+    pub validation_words: &'a mut Vec<u32>,
+    pub capacity: usize,
+    pub simd: Simd,
+    pub policy: PauthPolicy,
+    pub trace: Option<&'a El0Trace>,
+}
+
+impl MissCompiler<'_> {
+    pub(super) fn resolve_miss<P: JitPlatform>(
         &mut self,
-        fetch: &super::inline_block::Fetch,
+        fetch: &Fetch,
         mut key: Key,
         protected: Option<u64>,
         timer: &mut Option<std::sync::Arc<dyn fyrun_arm64::CounterSource>>,
-    ) -> Result<Key, VmmError> {
-        let words = fetch.tail();
-        let exclusive_head = words[0] & (1 << 23) == 0
-            && matches!(
-                fyrun_arm64::decode(words[0]),
-                Ok(fyrun_arm64::Instruction::Exclusive(_))
-            );
-        if key.context.mode.lockfree_smp_store && exclusive_head {
+        (cpu, platform): (&CpuState, &P),
+    ) -> Result<(Key, Option<EntryPoint>, bool), VmmError> {
+        let private = matches!(self.cache, CodeCache::Private(_));
+        // A peer reservation can force guarded compilation even on the first visit.
+        let exclusive = key.context.smp && head_exclusive(fetch.tail()[0]);
+        if key.context.mode.lockfree_smp_store && exclusive {
             // Only a change of execution context invalidates dispatch's negative lookup.
-            (key.context, *timer) =
-                self.exec_ctx(key.context.layout, key.context.smp, false, WATCH);
-            if self.cache.read()?.lookup_budget(key).1.is_some() {
-                return Ok(key);
+            (key.context, *timer) = make_exec_ctx(
+                cpu,
+                key.context.layout,
+                self.policy,
+                key.context.smp,
+                platform.cntvct_fast_path(),
+                key.context.mode.fast_pac_hvc,
+                false,
+                key.context.watch,
+                (
+                    key.context.mode.check_irq,
+                    key.context.mode.check_tlbi,
+                    P::INLINE_CORE_REGS,
+                    key.context.mode.check_isr,
+                ),
+            );
+            let (found_key, entry) = self.cache.read()?.lookup_budget(key);
+            if entry.is_some() {
+                return Ok(if private {
+                    (found_key, entry, true)
+                } else {
+                    (key, None, true)
+                });
             }
         }
-        self.compile_miss::<WATCH>(fetch, key, protected)?;
-        Ok(key)
+        let slice = self.compile_miss(fetch, key)?;
+        self.scratch.block.head_exclusive = exclusive;
+        let (pa, input) = match fetch.page() {
+            Some(page) => (key.physical_page, page),
+            None => (key.physical_page | (key.pc & 4095), slice),
+        };
+        let published = self.publish_block(platform, key, pa, input, protected)?;
+        Ok(if private {
+            published.map_or((key, None, false), |(key, entry)| (key, Some(entry), false))
+        } else {
+            (key, None, false)
+        })
     }
 
-    fn compile_miss<const WATCH: bool>(
-        &mut self,
-        fetch: &super::inline_block::Fetch,
-        key: Key,
-        protected: Option<u64>,
-    ) -> Result<(), VmmError> {
+    fn compile_miss<'a>(&mut self, fetch: &'a Fetch, key: Key) -> Result<&'a [u32], VmmError> {
         let (pc, layout, smp_mode) = (key.pc, key.context.layout, key.context.smp);
         let words = fetch.tail();
         let mut slice = &words[..words.len().min(key.limit as usize)];
@@ -225,7 +261,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         } else {
             12
         };
-        let trace = WATCH.then_some(self.vm.trace_sink()).flatten();
         let start = self.collecting_stats().then(std::time::Instant::now);
         let compile_slice =
             |scratch: &mut super::compile::CompileScratch, input: &[u32], page, variable| {
@@ -234,14 +269,14 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                     BlockInput {
                         pc,
                         words: input,
-                        trace,
+                        trace: self.trace,
                         page,
                         variable,
                     },
                     CompileConfig {
                         layout,
                         chain_shift,
-                        policy: self.vm.pauth_policy(),
+                        policy: self.policy,
                         simd: self.simd,
                         sys: key.context.mode,
                         physical_page: key.physical_page,
@@ -249,7 +284,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                     smp_mode,
                 )
             };
-        compile_slice(&mut self.scratch, slice, fetch.page(), false)?;
+        compile_slice(self.scratch, slice, fetch.page(), false)?;
         // Keep a one-off prefix cheap. Only a second distinct truncation at
         // this PC justifies guards for every possible short budget.
         if key.limit < 64
@@ -257,46 +292,47 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && self.cache.read()?.prefix(key).is_some()
         {
             let extended = &words[..words.len().min(63)];
-            compile_slice(&mut self.scratch, extended, None, true)?;
+            compile_slice(self.scratch, extended, None, true)?;
             // Extra checkpoints alone should never force an arena reset.
             if self.cache.read()?.fits(self.scratch.block.code.bytes.len()) {
                 slice = extended;
             } else {
-                compile_slice(&mut self.scratch, slice, None, false)?;
+                compile_slice(self.scratch, slice, None, false)?;
             }
         }
         if self.scratch.block.code.bytes.len() > self.capacity {
-            compile_slice(&mut self.scratch, &slice[..1], None, false)?;
+            compile_slice(self.scratch, &slice[..1], None, false)?;
         }
         if let Some(start) = start {
             self.stats.compile_ns += start.elapsed().as_nanos() as u64;
         }
-        let (pa, input) = match fetch.page() {
-            Some(page) => (key.physical_page, page),
-            None => (key.physical_page | (pc & 4095), slice),
-        };
-        self.publish_block(key, pa, input, protected)
+        Ok(slice)
     }
 
-    fn publish_block(
+    fn collecting_stats(&self) -> bool {
+        cfg!(feature = "jit-stats") || self.scratch.telemetry_enabled
+    }
+
+    fn publish_block<P: JitPlatform>(
         &mut self,
+        platform: &P,
         mut key: Key,
         pa: u64,
         input: &[u32],
         protected: Option<u64>,
-    ) -> Result<(), VmmError> {
+    ) -> Result<Option<(Key, EntryPoint)>, VmmError> {
         // A formerly uncompiled page may still be writable via peer fast TLBs.
         // Pin RAM before locking, then validate that first publication against
         // the original fetch while native writers are excluded.
         let shared = self.cache.has_peers();
-        let ram = shared.then(|| self.vm.platform().ram()).flatten();
-        let fw = shared.then(|| self.vm.platform().firmware_ram()).flatten();
+        let ram = shared.then(|| platform.ram()).flatten();
+        let fw = shared.then(|| platform.firmware_ram()).flatten();
         let mut cache = self.cache.write()?;
         key.epoch = cache.epoch;
         if (matches!(cache, CacheMut::Shared(_)) || key.probe)
             && cache.lookup_budget(key).1.is_some()
         {
-            return Ok(());
+            return Ok(None);
         }
         // A shorter terminal path can serve subsequent chains even when an
         // inlined path was too long. Variable prefixes must stay unlinked.
@@ -306,28 +342,28 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         }
         if shared && protected != Some(cache.evict_seq) {
             let Some(ref ram) = ram else {
-                return Ok(());
+                return Ok(None);
             };
             self.validation_words.clear();
-            ram.fetch_words(fw.as_ref(), pa, input.len(), &mut self.validation_words)?;
-            if self.validation_words != input {
-                return Ok(());
+            ram.fetch_words(fw.as_ref(), pa, input.len(), self.validation_words)?;
+            if self.validation_words.as_slice() != input {
+                return Ok(None);
             }
         }
         let total = self.scratch.block.code.bytes.len();
         if !cache.fits(total) {
-            cache.reset(&mut self.stats);
-            cache.invalidate_targets(&mut self.fast);
+            cache.reset(self.stats);
+            cache.invalidate_targets(self.fast);
             self.stats.arena_resets += 1;
             key.epoch = cache.epoch;
         }
-        if let Err(error) = cache.publish_and_protect(key, &mut self.scratch.block, &mut self.fast)
-        {
-            // A failed rel32 patch may have partially modified the arena.
-            cache.reset(&mut self.stats);
-            cache.invalidate_targets(&mut self.fast);
-            return Err(error);
-        }
+        let entry = cache
+            .publish_and_protect(key, &mut self.scratch.block, self.fast)
+            .inspect_err(|_| {
+                // A failed rel32 patch may have partially modified the arena.
+                cache.reset(self.stats);
+                cache.invalidate_targets(self.fast);
+            })?;
         drop(cache);
         self.stats.compiled_blocks += 1;
         if self.collecting_stats() {
@@ -336,9 +372,11 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             self.stats.emitted_hot_bytes += hot as u64;
             self.stats.emitted_cold_bytes += (total - hot) as u64;
         }
-        Ok(())
+        Ok(Some((key, entry)))
     }
+}
 
+impl<P: JitPlatform> Tier1JitEngine<P> {
     /// Executes the current block through a sound single-`asm!` wrapper that verifies
     /// nonvolatile GPRs and `XMM6..XMM15` across a raw native entry. SysV has no
     /// nonvolatile vector registers.
@@ -405,8 +443,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return Err(bad("empty fetch for XMM probe"));
         }
         let (ctx, timer) = self.exec_ctx(layout, smp_mode, false, false);
-        self.fast.select(self.vm.state());
-        self.fast.sync_active_ibtc_ctx(ctx);
         let start = self.collecting_stats().then(std::time::Instant::now);
         let mut compile = |input: &[u32]| {
             compile_until(
@@ -436,6 +472,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         if let Some(start) = start {
             self.stats.compile_ns += start.elapsed().as_nanos() as u64;
         }
+        self.scratch.block.head_exclusive = smp_mode && head_exclusive(words[0]);
         let block = &self.scratch.block;
         if block.lowered_insns == 0 || block.code.bytes.is_empty() {
             return Err(bad("XMM probe block has no lowered native instructions"));
@@ -449,7 +486,18 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             probe: true,
             limit,
         };
-        self.publish_block(key, pa, &words, None)?;
+        MissCompiler {
+            cache: &mut self.cache,
+            fast: &mut self.fast,
+            stats: &mut self.stats,
+            scratch: &mut self.scratch,
+            validation_words: &mut self.validation_words,
+            capacity: self.capacity,
+            simd: self.simd,
+            policy,
+            trace: None,
+        }
+        .publish_block(self.vm.platform(), key, pa, &words, None)?;
         self.refresh_pauth_layouts();
         let borrow = self.vm.native_entry();
         let mut ram = borrow
@@ -496,7 +544,12 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         if let CacheRef::Shared(cache) = &guard {
             self.cursor.sync(cache, &mut self.fast);
         }
-        self.fast.sync_active_ibtc_ctx(ctx);
+        if smp_mode {
+            // The register probe always compiles without a fast-native guard.
+            self.fast.sync_guarded_ibtc(ctx);
+        } else {
+            self.fast.sync_active_ibtc_ctx(ctx);
+        }
         let (ret, ok) = trampoline::enter_and_verify_xmm(
             &guard,
             entry,
@@ -515,6 +568,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 excl_active,
                 ram,
                 irq_pending: &self.irq_flag,
+                isr_pending: &self.isr_flag,
                 monitor: &self.monitor,
                 tlbi_epoch: self
                     .tlbi_sync
@@ -540,98 +594,4 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::SharedCodeCache;
-    use fyrun_arm64::{Interpreter, TranslationMode};
-    use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
-    use fyrun_types::{Gpa, GuestMemory};
-    use std::sync::Arc;
-
-    #[test]
-    fn smp_reuses_only_store_independent_unlinked_paths() -> Result<(), VmmError> {
-        let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
-        let mut cpu = m.initial_cpu_state();
-        let pc = cpu.pc;
-        cpu.x[1] = RAM_BASE + 0x8000;
-        cpu.x[30] = pc;
-        // ADD; RET, ADD; B back, STR; RET. Only the first path can be shared.
-        let words = [
-            0x9100_0400u32,
-            0xd65f_03c0,
-            0x9100_0400,
-            0x17ff_ffff,
-            0xf900_0020,
-            0xd65f_03c0,
-        ];
-        m.memory()
-            .write_gpa(Gpa(pc), words.map(u32::to_le_bytes).as_flattened())?;
-        let mut jit = Tier1JitEngine::new(m.config().exec_config, m.vcpu_platform(0)?, 0)?;
-        jit.replace_state(cpu)?;
-        for offset in [0, 8, 16] {
-            jit.vm.native_entry().cpu.pc = pc + offset;
-            assert_eq!(jit.run(2)?.retired, 2);
-            let before = jit.stats().compiled_blocks;
-            assert!(
-                m.monitor()
-                    .record_with::<VmmError>(1, RAM_BASE + 0x9000, 8, || Ok(0))?
-                    .is_ok()
-            );
-            jit.vm.native_entry().cpu.pc = pc + offset;
-            assert_eq!(jit.run(2)?.retired, 2);
-            m.monitor().clear_vcpu(1)?;
-            assert_eq!(jit.stats().compiled_blocks - before, u64::from(offset != 0));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn shared_prefix_preserves_flags_loads_and_peer_invalidation() -> Result<(), VmmError> {
-        let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20))?;
-        let mut cpu = m.initial_cpu_state();
-        let pc = cpu.pc;
-        cpu.x[1] = RAM_BASE + 0x8000;
-        cpu.x[0] = 1;
-        // SUBS; ADC; LDR; ADD; LDR; ADDS; CSEL; B back
-        let words = [
-            0xf100_0400u32,
-            0x9a1f_03e2,
-            0xf940_0023,
-            0x9100_0463,
-            0xf940_0424,
-            0xb100_0484,
-            0x9a84_0065,
-            0x17ff_fff9,
-        ];
-        m.memory()
-            .write_gpa(Gpa(pc), words.map(u32::to_le_bytes).as_flattened())?;
-        let cfg = m.config().exec_config;
-        let shared = Arc::new(SharedCodeCache::new(65536)?);
-        let make = || Tier1JitEngine::new_shared(cfg, m.vcpu_platform(0)?, 0, shared.clone());
-        let (mut jit, mut peer) = (make()?, make()?);
-        let mut vm = Interpreter::new(cfg, TranslationMode::SoftTlb, m.vcpu_platform(0)?, 0)?;
-        jit.replace_state(cpu.clone())?;
-        peer.replace_state(cpu.clone())?;
-        vm.replace_state(cpu)?;
-        for budget in [1, 2, 3, 7, 4, 1, 5, 6, 2] {
-            jit.vm.native_entry().cpu.pc = pc;
-            vm.native_entry().cpu.pc = pc;
-            assert_eq!(jit.run(budget)?, vm.run(budget)?);
-            assert_eq!(jit.state(), vm.state());
-        }
-        assert_eq!(jit.stats().compiled_blocks, 2);
-        assert_eq!(peer.run(2)?.retired, 2);
-        assert_eq!(peer.stats().compiled_blocks, 0);
-        assert!(peer.evict_code_granule(pc, true));
-        assert!(peer.evict_code_granule(pc, false));
-        assert!(!peer.evict_code_granule(pc, false));
-        m.memory()
-            .write_gpa(Gpa(pc), &0x9100_1c00u32.to_le_bytes())?;
-        jit.vm.native_entry().cpu.pc = pc;
-        let old = jit.state().x[0];
-        assert_eq!(jit.run(1)?.retired, 1);
-        assert_eq!(jit.state().x[0], old.wrapping_add(7));
-        assert_eq!(jit.stats().compiled_blocks, 3);
-        Ok(())
-    }
-}
+mod tests;

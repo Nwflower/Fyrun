@@ -131,7 +131,9 @@ impl Pcm {
             return Ok(BAD_MSG.to_le_bytes().to_vec());
         }
         let status = self.transition(b, cmd, &input[8..], d, dir)?;
-        trace(format_args!("dir={dir:?} ctrl cmd={cmd:#x} -> status={status:#x}"));
+        trace(format_args!(
+            "dir={dir:?} ctrl cmd={cmd:#x} -> status={status:#x}"
+        ));
         Ok(status.to_le_bytes().to_vec())
     }
     fn release(&mut self, b: &dyn AudioBackend, d: &Dma, dir: AudioDirection) -> Result<u32> {
@@ -179,11 +181,11 @@ impl Pcm {
                 let Some(params) = self.params else {
                     return Ok(BAD_MSG);
                 };
-                if !self.open() {
-                    if let Err(e) = b.open_stream(params.audio()) {
-                        warn(format_args!("dir={dir:?} PREPARE open_stream err={e}"));
-                        return Ok(IO_ERR);
-                    }
+                if !self.open()
+                    && let Err(e) = b.open_stream(params.audio())
+                {
+                    warn(format_args!("dir={dir:?} PREPARE open_stream err={e}"));
+                    return Ok(IO_ERR);
                 }
                 self.phase = Prepared;
             }

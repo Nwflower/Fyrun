@@ -9,6 +9,7 @@ pub(super) struct EncoderFeatures {
     pub check_irq: bool,
     pub check_tlbi: bool,
     pub bmi2: bool,
+    pub cmpxchg16b: bool,
     pub lzcnt: bool,
     pub avx2: bool,
     pub ssse3: bool,
@@ -16,6 +17,7 @@ pub(super) struct EncoderFeatures {
     pub aes: bool,
     pub sha: bool,
     pub sse41: bool,
+    pub sse42: bool,
     pub pclmulqdq: bool,
     pub f16c: bool,
 }
@@ -30,6 +32,7 @@ impl EncoderFeatures {
             check_irq: false,
             check_tlbi: false,
             bmi2: is_x86_feature_detected!("bmi2"),
+            cmpxchg16b: is_x86_feature_detected!("cmpxchg16b"),
             lzcnt: is_x86_feature_detected!("lzcnt"),
             avx2: avx && is_x86_feature_detected!("avx2"),
             ssse3: is_x86_feature_detected!("ssse3"),
@@ -37,6 +40,7 @@ impl EncoderFeatures {
             aes: is_x86_feature_detected!("aes"),
             sha: is_x86_feature_detected!("sha"),
             sse41: is_x86_feature_detected!("sse4.1"),
+            sse42: is_x86_feature_detected!("sse4.2"),
             pclmulqdq: is_x86_feature_detected!("pclmulqdq"),
             f16c: avx && is_x86_feature_detected!("f16c"),
         }
@@ -92,15 +96,23 @@ pub(super) fn slow_touches_v(insn: Option<Instruction>) -> bool {
 static ZERO_EXCL_LINES: AtomicU64 = AtomicU64::new(0);
 pub(super) static ZERO_IRQ_FLAG: AtomicU32 = AtomicU32::new(0);
 pub(super) static ZERO_EPOCH_FLAG: AtomicU64 = AtomicU64::new(0);
-pub(super) const IBTC_LEN: usize = 4096;
+pub const IBTC_LEN: usize = 4096;
+pub const IBTC_WAYS: usize = 2;
+pub const IBTC_SETS: usize = IBTC_LEN / IBTC_WAYS;
+pub const IBTC_SET_SHIFT: u8 = 32 - IBTC_SETS.trailing_zeros() as u8;
 pub(super) static EMPTY_IBTC: [IbtcEntry; IBTC_LEN] = [IbtcEntry::EMPTY; IBTC_LEN];
 pub(super) const IBTC_MULT: u32 = 0x9e37_79b1;
-pub(super) const IBTC_SHIFT: u8 = 32 - IBTC_LEN.trailing_zeros() as u8;
-const _: () = assert!(IBTC_LEN.is_power_of_two());
+const _: () = assert!(IBTC_SETS.is_power_of_two() && IBTC_WAYS == 2);
 
 #[inline]
+pub(crate) fn ibtc_set(pc: u64) -> usize {
+    (((pc >> 2) as u32).wrapping_mul(IBTC_MULT) >> IBTC_SET_SHIFT) as usize
+}
+
+/// Flat slot index of Way 0, also used to index the per-entry bitmaps.
+#[inline]
 pub(super) fn ibtc_slot(pc: u64) -> usize {
-    (((pc >> 2) as u32).wrapping_mul(IBTC_MULT) >> IBTC_SHIFT) as usize
+    ibtc_set(pc) * IBTC_WAYS
 }
 
 // R10 stays live across direct jumps and IBTC dispatches.
@@ -120,6 +132,14 @@ pub struct IbtcEntry {
     pub pc: u64,
     pub target: u64,
 }
+
+// Align each bank so a pair never straddles a 64-byte cache line.
+#[repr(align(32))]
+pub(super) struct IbtcTable {
+    pub entries: [IbtcEntry; IBTC_LEN],
+}
+const _: () = assert!(size_of::<IbtcEntry>() * IBTC_WAYS == 32);
+const _: () = assert!(size_of::<IbtcTable>() == 64 * 1024);
 
 impl IbtcEntry {
     pub const EMPTY: Self = Self {
@@ -149,6 +169,7 @@ pub struct JitContext {
     pub x: [u64; 31],
     pub sp: u64,
     pub irq_pending: *const u32,
+    pub isr_pending: *const u32,
     pub excl_lines: *const u64,
     pub residents: *const AtomicU32,
     pub monitor: *const fyrun_arm64::atomic::ExclusiveMonitor,
@@ -161,7 +182,8 @@ pub struct JitContext {
     pub fp_enabled: u32,
     pub excl_active: u32,
     pub smp: bool,
-    pub eligibility: *const u8,
+    pub exit_edge: u8,
+    pub eligibility_bias: usize,
     pub pauth_policy: PauthPolicy,
     pub fpsr: u32,
     pub fpcr: u32,
@@ -203,6 +225,13 @@ pub struct JitContext {
     pub trap_fn: *const (),
     pub entry: *const u8,
     pub fast_el0: *const Entry,
+    // Append to preserve existing offsets in the other store modes.
+    pub lse_fn: extern "C" fn(*mut JitContext, u64, u32) -> u32,
+    pub sp_el1: u64,
+    pub spsel: u32,
+    pub keys_dirty: bool,
+    pub pac_hvc: Option<std::sync::Arc<dyn fyrun_arm64::native::PacHvcFast>>,
+    pub pac_hvc_fn: extern "C" fn(&mut JitContext) -> u32,
 }
 
 macro_rules! ctx_off {
@@ -219,12 +248,13 @@ ctx_off!(
     TTBR1_EL1 => ttbr1_el1, TCR_EL1 => tcr_el1, MAIR_EL1 => mair_el1, DAIF_BITS => daif_bits,
     PAN_BIT => pan_bit, CNTVCT_FN => cntvct_fn, SYS_FAILED => sys_failed, PC => pc,
     NZCV => nzcv, STAGED_NZCV => staged_nzcv, FAST => fast, HITS => hits, BLOCKS => blocks,
-    SLOW => slow, IRQ_PENDING => irq_pending, RESIDENTS => residents, EXCL_LINES => excl_lines,
-    EXCLUSIVE_FN => exclusive_fn, TLBI_EPOCH_PTR => tlbi_epoch_ptr, TLBI_SEEN => tlbi_seen,
+    SLOW => slow, EXIT_EDGE => exit_edge, IRQ_PENDING => irq_pending, ISR_PENDING => isr_pending, RESIDENTS => residents, EXCL_LINES => excl_lines,
+    EXCLUSIVE_FN => exclusive_fn, LSE_FN => lse_fn, TLBI_EPOCH_PTR => tlbi_epoch_ptr, TLBI_SEEN => tlbi_seen,
     IRQ_ENABLED => irq_enabled, FPCR => fpcr, SAVED => saved_mxcsr, CLEAN => clean_mxcsr,
-    STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY => eligibility,
+    STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY_BIAS => eligibility_bias,
     FP_ENABLED => fp_enabled, PAUTH_FN => pauth_fn, CRYPTO_FN => crypto_fn, NEON_FN => neon_fn,
     IBTC => ibtc, TRAP_FN => trap_fn, ENTRY => entry, FAST_EL0 => fast_el0,
+    SP_EL1 => sp_el1, SPSEL => spsel, PAC_HVC_FN => pac_hvc_fn,
 );
 
 pub(super) fn slot(r: u8) -> i32 {
@@ -265,15 +295,25 @@ impl Drop for TrapGuard<'_> {
 }
 
 impl JitContext {
-    pub(super) fn bind_bank(&mut self, fast: &super::tlb::banks::FastTlbBanks, empty: bool) {
+    pub(super) fn bind_bank(&mut self, fast: &super::tlb::banks::FastTlbBanks, guarded: bool) {
         self.fast_el0 = fast.el0_entries_ptr();
-        self.fast = fast.active_tlb().entries.as_ptr();
-        self.eligibility = fast.active_tlb().eligibility.as_ptr();
-        self.ibtc = if empty {
-            EMPTY_IBTC.as_ptr()
+        self.bind_entries(
+            fast.active_tlb().entries_ptr(),
+            fast.active_tlb().eligibility.as_ptr(),
+        );
+        self.ibtc = if guarded {
+            fast.guarded_ibtc().as_ptr()
         } else {
             fast.active_ibtc().as_ptr()
         };
+    }
+
+    // Sets are aligned to twice the entry size, so pre-subtracting the
+    // scaled base here saves a SUB on every atomic, exclusive and IVAU hit.
+    pub(super) fn bind_entries(&mut self, fast: *const Entry, eligibility: *const u8) {
+        self.fast = fast;
+        self.eligibility_bias =
+            (eligibility as usize).wrapping_sub(fast as usize / size_of::<Entry>());
     }
 
     pub fn empty() -> Self {
@@ -289,13 +329,16 @@ impl JitContext {
             hits: 0,
             blocks: 0,
             slow: 0,
+            exit_edge: 0,
             x: [0; 31],
             sp: 0,
             irq_pending: &ZERO_IRQ_FLAG as *const AtomicU32 as *const u32,
+            isr_pending: &ZERO_IRQ_FLAG as *const AtomicU32 as *const u32,
             excl_lines: ZERO_EXCL_LINES.as_ptr(),
             residents: std::ptr::null(),
             monitor: std::ptr::null(),
             exclusive_fn: super::lower::excl::exclusive as *const (),
+            lse_fn: super::lower::lse::lse_guarded,
             vcpu: 0,
             exclusive_error: None,
             tlbi_epoch_ptr: &ZERO_EPOCH_FLAG as *const AtomicU64 as *const u64,
@@ -304,7 +347,7 @@ impl JitContext {
             fp_enabled: 0,
             excl_active: 0,
             smp: false,
-            eligibility: std::ptr::null(),
+            eligibility_bias: 0,
             pauth_policy: PauthPolicy::NullCompat,
             fpsr: 0,
             fpcr: 0,
@@ -328,6 +371,11 @@ impl JitContext {
             spsr_el1: 0,
             elr_el1: 0,
             sp_el0: 0,
+            sp_el1: 0,
+            spsel: 0,
+            keys_dirty: false,
+            pac_hvc: None,
+            pac_hvc_fn: super::lower::sys::jit_pac_hvc_helper,
             esr_el1: 0,
             far_el1: 0,
             vbar_el1: 0,
@@ -354,8 +402,9 @@ impl JitContext {
         (self.sctlr_el1, self.tpidr_el0, self.tpidrro_el0) =
             (s.sctlr_el1, s.tpidr_el0, s.tpidrro_el0);
         (self.tpidr_el1, self.cntfrq_el0, self.spsr_el1) = (s.tpidr_el1, s.cntfrq_el0, s.spsr_el1);
-        (self.elr_el1, self.sp_el0, self.esr_el1, self.far_el1) =
-            (s.elr_el1, cpu.sp_el0, s.esr_el1, s.far_el1);
+        (self.elr_el1, self.esr_el1, self.far_el1) = (s.elr_el1, s.esr_el1, s.far_el1);
+        (self.sp_el0, self.sp_el1) = (cpu.sp_el0, cpu.sp_el1);
+        self.spsel = u32::from(cpu.pstate.spsel);
         (self.vbar_el1, self.ttbr0_el1, self.ttbr1_el1) = (s.vbar_el1, s.ttbr0_el1, s.ttbr1_el1);
         (self.tcr_el1, self.mair_el1) = (s.tcr_el1, s.mair_el1);
         self.daif_bits = u64::from(cpu.pstate.daif & 15) << 6;
@@ -413,7 +462,31 @@ impl JitContext {
     }
 
     #[inline]
+    pub(super) fn commit_sp(&self, cpu: &mut CpuState) {
+        // The pinned SP is authoritative for the active bank, including EL0.
+        cpu.sp_el0 = self.sp_el0;
+        cpu.sp_el1 = self.sp_el1;
+        cpu.pstate.spsel = self.spsel != 0;
+        cpu.put(31, true, self.sp);
+    }
+
+    #[inline]
+    pub fn pauth_keys(&self) -> fyrun_arm64::PauthKeys {
+        let [ia, ib, da, db] = self.keys;
+        fyrun_arm64::PauthKeys {
+            ia,
+            ib,
+            da,
+            db,
+            ga: self.key_ga,
+        }
+    }
+
+    #[inline]
     pub fn commit_no_v(&self, cpu: &mut CpuState) {
+        if self.keys_dirty {
+            cpu.keys = self.pauth_keys();
+        }
         cpu.x = self.x;
         cpu.fpsr = self.fpsr;
         cpu.sys.tpidr_el0 = self.tpidr_el0;
@@ -424,9 +497,7 @@ impl JitContext {
         cpu.sys.elr_el1 = self.elr_el1;
         cpu.sys.esr_el1 = self.esr_el1;
         cpu.sys.far_el1 = self.far_el1;
-        // Write sp_el0 before active SP so EL0 / EL1t always keeps ctx.sp authoritative.
-        cpu.sp_el0 = self.sp_el0;
-        cpu.put(31, true, self.sp);
+        self.commit_sp(cpu);
         cpu.pstate.daif = (self.daif_bits >> 6) as u8 & 15;
         cpu.pstate.nzcv = self.nzcv.iter().rev().fold(0, |n, b| (n << 1) | b);
         cpu.pc = self.pc;
@@ -449,6 +520,7 @@ impl Encoder {
             let dst = self.allocate(r, true);
             self.mov(dst, s, true);
         } else if sp {
+            self.sp_aligned_16 = false;
             self.mov(SP_REG, s, true);
         }
     }
@@ -470,19 +542,19 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn ibtc_fibonacci_hash_has_zero_collisions_on_cross_and_same_page_calls() {
+    fn ibtc_fibonacci_hash_fits_cross_and_same_page_calls_without_eviction() {
         for base in [0x1_0000u64, 0x4000_0000, 0xffff_8000_0000_0000] {
-            let mut cross = HashSet::with_capacity(512);
+            let mut cross = [0usize; IBTC_SETS];
             for i in 0..256u64 {
                 let page = base.wrapping_add(i * 4096);
-                assert!(cross.insert(ibtc_slot(page)));
-                assert!(cross.insert(ibtc_slot(page + 12)));
+                cross[ibtc_set(page)] += 1;
+                cross[ibtc_set(page + 12)] += 1;
             }
-            assert_eq!(cross.len(), 512);
+            assert!(cross.iter().all(|&count| count <= IBTC_WAYS));
 
             let mut same = HashSet::with_capacity(512);
             for i in 0..512u64 {
-                assert!(same.insert(ibtc_slot(base.wrapping_add(i * 4))));
+                assert!(same.insert(ibtc_set(base.wrapping_add(i * 4))));
             }
             assert_eq!(same.len(), 512);
         }

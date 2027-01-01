@@ -7,7 +7,10 @@ use super::vmapple::{BootOptions, parse_addr};
 use crate::shared::cli_args::{AppError, EXIT_OK};
 use fyrun_control::protocol::ControlEndpointSpec;
 use fyrun_devices::virtio::GpuDisplayConfig;
-use fyrun_machine_arm64::platform::{Arm64MachineProfile, RAM_BASE, vmapple_misc::FW_SIZE};
+use fyrun_host::net::PortForwardSpec;
+use fyrun_machine_arm64::platform::{
+    Arm64MachineConfig, Arm64MachineProfile, RAM_BASE, vmapple_misc::FW_SIZE,
+};
 use fyrun_machine_arm64::{PauthPolicy, SmpEngineKind};
 use fyrun_types::{MemoryLayout, TuningProfile};
 use pending::Pending;
@@ -50,8 +53,12 @@ fn usage() -> String {
   --vsock-socket <path>  Connect to local pipe or Unix socket (default CID 3)
   --plugin-spec <path>   Verified RDBP v1 worker JSON manifest
   --net-nat              Attach host IPv4 NAT
+  --port-forward <[127.0.0.1:]h:g>  Repeatable TCP forward with --net-nat or --net-mode nat
   --window               Open Reims GPU or XNU boot video window
+  --window-title <title> Set XNU boot window title (native Reims owns its title)
   --boot-fb-ppm <path>   Save XNU boot video at exit (new P6 file)
+  --screenshot-out <path>  Save active VirtIO-GPU scanout 0 at exit (new PNG)
+  --pool-mib <N>         GPU pool after RAM, even 2..=65536 MiB (alias --gpu-pool-mib)
   --native-fullscreen    Borderless fullscreen (implies --window)
   --exit-hotkey <chord>  Publish native_exit_menu or stop without --control
   --display <WxH>        Reims GPU mode (default 1280x720, requires --reims-gpu-lib)
@@ -67,7 +74,7 @@ fn usage() -> String {
   --load-state <path>    Restore ARM64 snapshot (RAM + SMP VMState) before running
   --save-state-on-exit <path>  Atomically publish ARM64 snapshot to a new file on exit
   --serial-log <path>    Write PL011 TX output to a new file
-  --emit-jit-stats       Print aggregate JIT counters to stderr at shutdown
+  --emit-jit-stats       Print aggregate JIT counters to stderr at shutdown (alias --jit-stats)
   --telemetry-log <path> Write 1 Hz per-VM JSONL samples to a new file
   --quiet-serial         Suppress PL011 TX output on stdout
   --expect <text>        Stop cleanly once PL011 TX contains <text>; fail if absent
@@ -82,7 +89,7 @@ pub use crate::shared::device_options::Disk as DiskArg;
 pub struct Arm64Args<'a> {
     pub boot: BootOptions<'a>,
     pub devices: crate::shared::device_options::Options<'a>,
-    pub board: Arm64MachineProfile,
+    pub config: Arm64MachineConfig,
     pub firmware: Option<Vec<u8>>,
     pub xnu: bool,
     pub image: Option<&'a Path>,
@@ -94,11 +101,8 @@ pub struct Arm64Args<'a> {
     pub initrd: Option<&'a Path>,
     pub cmdline: Option<&'a str>,
     pub dtb_out: Option<&'a Path>,
-    pub cpus: u16,
-    pub ram_size: u64,
     pub engine: SmpEngineKind,
     pub engine_explicit: bool,
-    pub pauth: PauthPolicy,
     pub budget: u64,
     pub slice_budget: u64,
     pub realtime: bool,
@@ -192,7 +196,12 @@ fn parse_control(raw: &str) -> Result<ControlEndpointSpec, String> {
 fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
     let mut options = Pending::default();
     let mut seen = HashSet::new();
-    let repeatable = ["--load-blob", "--xnu-trustcache", "--trace-pc"];
+    let repeatable = [
+        "--load-blob",
+        "--xnu-trustcache",
+        "--trace-pc",
+        "--port-forward",
+    ];
     let mut it = args.iter().map(String::as_str);
     while let Some(flag) = it.next() {
         if matches!(flag, "--help" | "-h") {
@@ -201,6 +210,11 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         if options.boot.rx.parse(flag, &mut it)? {
             continue;
         }
+        let flag = match flag {
+            "--jit-stats" => "--emit-jit-stats",
+            "--gpu-pool-mib" => "--pool-mib",
+            _ => flag,
+        };
         if !repeatable.contains(&flag) && !seen.insert(flag) {
             return Err(format!("duplicate arm64 option: {flag}"));
         }
@@ -247,7 +261,18 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
             }
             "--profile" => options.profile_path = Some(value()?),
             "--boot-fb-ppm" => options.boot.ppm = Some(Path::new(value()?)),
+            "--screenshot-out" => options.boot.screenshot = Some(Path::new(value()?)),
+            "--pool-mib" => {
+                options.pool = Some(crate::shared::device_options::gpu_pool_size(value()?)?)
+            }
             "--window" => options.boot.window.enabled = true,
+            "--window-title" => {
+                let title = value()?;
+                if title.trim().is_empty() || title.contains(['\0', '\r', '\n']) {
+                    return Err("--window-title requires a nonempty single line without NUL".into());
+                }
+                options.boot.title = Some(title);
+            }
             "--native-fullscreen" => options.boot.window.fullscreen = true,
             "--exit-hotkey" => options.boot.window.set_hotkey(value()?)?,
             "--display" => {
@@ -294,6 +319,7 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
             "--xnu-ramdisk" => options.boot.ramdisk = Some(Path::new(value()?)),
             "--xnu-trustcache" => options.boot.trustcaches.push(Path::new(value()?)),
             "--net-nat" => options.net_nat = true,
+            "--port-forward" => options.forwards.push(PortForwardSpec::parse(value()?)?),
             "--realtime" => options.realtime = true,
             "--trace-pc" => options.boot.add_watch_pcs(value()?)?,
             "--trace-el0-svc" => options.boot.set_trace_capacity(value()?)?,
@@ -343,6 +369,102 @@ pub fn run(args: &[String]) -> Result<ExitCode, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flags(raw: &str) -> Vec<String> {
+        format!("--image kernel {raw}")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn forwards_require_standalone_nat_and_preserve_order() {
+        for mode in ["--net-nat", "--net-mode nat"] {
+            let args = flags(&format!(
+                "--port-forward 127.0.0.1:0:22 {mode} --port-forward 8080:80"
+            ));
+            let net = parse(&args).unwrap().unwrap().devices.network.unwrap();
+            let ports: Vec<_> = net
+                .port_forwards
+                .iter()
+                .map(|pf| (pf.host_port, pf.guest_port))
+                .collect();
+            assert_eq!(ports, [(0, 22), (8080, 80)]);
+        }
+        for bad in [
+            "--port-forward 0:22",
+            "--net-mode switch:lan:nat --port-forward 0:22",
+            "--net-nat --port-forward 0.0.0.0:0:22",
+            "--net-nat --port-forward 0:0",
+            "--net-nat --port-forward 65536:22",
+        ] {
+            assert!(
+                matches!(parse(&flags(bad)), Err(e) if e.contains("--port-forward")),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn titles_reach_window_options_only_with_a_window() {
+        for (mode, fullscreen) in [
+            ("--xnu-boot --window", false),
+            ("--native-fullscreen --reims-gpu-lib lib", true),
+        ] {
+            let mut args = flags(mode);
+            args.extend(["--window-title", "My VM · 1"].map(String::from));
+            let opts = parse(&args).unwrap().unwrap().boot.take_window().unwrap();
+            assert_eq!(opts.title.as_deref(), Some("My VM · 1"));
+            assert_eq!(opts.fullscreen, fullscreen);
+        }
+        assert!(parse(&flags("--window-title headless")).is_err());
+        for title in ["", "   ", "x\0y", "x\ry", "x\ny"] {
+            let mut args = flags("--window --xnu-boot --window-title");
+            args.push(title.to_owned());
+            assert!(matches!(parse(&args), Err(e) if e.contains("--window-title")));
+        }
+    }
+
+    #[test]
+    fn pool_limits_preserve_board_alignment_and_defaults() {
+        for (mode, base, default) in [
+            ("linux-virt", RAM_BASE + (18 << 20), 0),
+            ("vmapple", 5 << 30, 1019 << 30),
+        ] {
+            for (flag, size) in [
+                ("", default),
+                ("--pool-mib 2", 2 << 20),
+                ("--gpu-pool-mib 65536", 64 << 30),
+            ] {
+                let args = flags(&format!("--memory-mib 17 --machine-profile {mode} {flag}"));
+                let p = parse(&args).unwrap().unwrap().config.platform;
+                assert_eq!((p.pool_room_base.0, p.pool_room_size), (base, size));
+            }
+        }
+        for bad in [
+            "--pool-mib 0",
+            "--pool-mib 3",
+            "--gpu-pool-mib 65538",
+            "--pool-mib 2 --gpu-pool-mib 4",
+            "--machine-profile vmapple --memory-mib 1044480 --pool-mib 2",
+        ] {
+            assert!(
+                matches!(parse(&flags(bad)), Err(e) if e.contains("--pool-mib")),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn jit_stats_alias_preserves_opt_in_and_duplicate_checks() {
+        let mut args = vec!["--image".to_owned(), "kernel".to_owned()];
+        assert!(!parse(&args).unwrap().unwrap().emit_jit_stats);
+        args.push("--jit-stats".to_owned());
+        assert!(parse(&args).unwrap().unwrap().emit_jit_stats);
+        args.push("--emit-jit-stats".to_owned());
+        assert!(parse(&args).is_err());
+    }
+
     #[test]
     fn schedule_defaults_distinguish_vsock_control_and_timeout() {
         let defaults = (DEFAULT_STEP_BUDGET, DEFAULT_SLICE_BUDGET);

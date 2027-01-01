@@ -23,7 +23,6 @@ pub(super) struct Return {
     pub error: Option<fyrun_types::VmmError>,
     pub retired: u64,
     pub steps: u64,
-    pub pan_changed: bool,
     pub slow: Option<u32>,
 }
 
@@ -40,6 +39,7 @@ pub(super) struct TrampolineArgs<'a> {
     pub excl_active: u32,
     pub ram: Ram<'a>,
     pub irq_pending: &'a Option<Arc<AtomicU32>>,
+    pub isr_pending: &'a Option<Arc<AtomicU32>>,
     pub monitor: &'a fyrun_arm64::atomic::ExclusiveMonitor,
     pub tlbi_epoch: Option<(&'a AtomicU64, u64)>,
     pub policy: PauthPolicy,
@@ -50,6 +50,7 @@ pub(super) struct TrampolineArgs<'a> {
 impl TrampolineArgs<'_> {
     fn prepare(&mut self, ctx: &mut JitContext, cpu: &mut CpuState, sync_v: bool) {
         let irq = self.irq_pending.as_deref().unwrap_or(&ZERO_IRQ_FLAG);
+        let isr = self.isr_pending.as_deref().unwrap_or(&ZERO_IRQ_FLAG);
         let (tlbi_ptr, tlbi_seen) = self.tlbi_epoch.unwrap_or((&ZERO_EPOCH_FLAG, 0));
         ctx.budget_remaining = self.budget;
         ctx.retired_base = self.stats.retired.wrapping_add(self.budget);
@@ -62,9 +63,11 @@ impl TrampolineArgs<'_> {
             .pointer()
             .wrapping_sub(self.ram.window().base as usize);
         ctx.slow = 0;
+        ctx.exit_edge = 0;
         ctx.x = cpu.x;
         ctx.sp = cpu.sp();
         ctx.irq_pending = irq.as_ptr();
+        ctx.isr_pending = isr.as_ptr();
         ctx.excl_lines = self.monitor.reserved_lines_ptr().cast();
         ctx.vcpu = usize::from(self.vcpu);
         ctx.residents = self.monitor.resident_ptr(ctx.vcpu);
@@ -84,6 +87,7 @@ impl TrampolineArgs<'_> {
         ctx.crypto_cpu = cpu;
         ctx.keys = [cpu.keys.ia, cpu.keys.ib, cpu.keys.da, cpu.keys.db];
         ctx.key_ga = cpu.keys.ga;
+        ctx.keys_dirty = false;
         if sync_v {
             ctx.v = cpu.v;
         }
@@ -108,11 +112,14 @@ pub(super) fn enter(
     *v_in_jit = true;
     ctx.qarma = qarma;
     let before = args.stats.exceptions;
-    let empty = args.smp && !args.context.mode.lockfree_smp_store;
+    let guarded = args.smp && !args.context.mode.lockfree_smp_store;
     let fast_ptr = std::ptr::from_mut(args.fast);
     let mut traps = super::fast_traps::FastTrapState::new(&mut args, fast_ptr);
+    // FastTrapState::new rejects guarded SMP. A trap must leave RX before
+    // changing banks or context, so the single guarded table stays bound.
+    debug_assert!(!guarded || traps.is_none());
     // SAFETY: use one provenance for RX reads and synchronous bank switches.
-    ctx.bind_bank(unsafe { &*fast_ptr }, empty);
+    ctx.bind_bank(unsafe { &*fast_ptr }, guarded);
     ctx.entry = cache.arena.rx_ptr().wrapping_add(entry.body);
     let guard = super::abi::TrapGuard(ctx);
     if let Some(state) = &mut traps {
@@ -125,19 +132,20 @@ pub(super) fn enter(
     // RSI/RDI and R12..R15, and XMM0..15, preserves RSP and all ABI nonvolatile
     // registers, touches only fixed repr(C) context fields and checked RAM inside
     // this live slice or region lease. Structure MOVQ/MOVDQU allow unaligned
-    // operands after verifying line containment and the guest element alignment
-    // rule. Helper calls align RSP to 16 bytes with Win64 32-byte shadow space and
+    // operands after verifying page containment (and single-line containment
+    // for SMP stores) and the guest element alignment rule. Helper calls align RSP to 16 bytes with Win64 32-byte shadow space and
     // receive the live exclusive JitContext pointer. All shared flag pointers
     // reference live Arc-owned atomics or static ZERO_* sentinels and are read
     // only with aligned loads. `monitor` borrows a live ExclusiveMonitor pinning
     // 64 aligned gate words for locked exchange and release stores through return.
+    // Exclusive and guarded LSE helpers use that same monitor and the PA-biased
+    // RAM pointer above. Both report monitor errors through exclusive_error.
     unsafe {
         let native: unsafe extern "C" fn(*mut JitContext) = std::mem::transmute(rx);
         native(guard.0);
     }
     drop(guard);
     let mut result = finish_persistent(ctx, initial_budget, cpu);
-    result.pan_changed = traps.is_some_and(|s| s.pan_changed);
     result.retired -= args.stats.exceptions.wrapping_sub(before);
     result
 }
@@ -148,7 +156,6 @@ fn finish_persistent(ctx: &mut JitContext, initial_budget: u64, cpu: &mut CpuSta
     Return {
         error: ctx.exclusive_error.take().or_else(|| ctx.sys_error.take()),
         steps: initial_budget - ctx.budget_remaining,
-        pan_changed: false,
         retired: initial_budget - ctx.budget_remaining,
         slow: ctx.slow.checked_sub(1).map(|w| w as u32),
     }
@@ -347,51 +354,64 @@ mod tests {
         Ok(())
     }
 
-    /// Regression 4: Flipping `lockfree_smp_store` `true -> false -> true` preserves the warm
-    /// lock-free `IBTC` (0 wipes) while guarded-mode uses `&EMPTY_IBTC` safely.
     #[test]
     fn lockfree_ibtc_preserved_across_transient_peer_reservation() -> Result<(), VmmError> {
         let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
-        let pc = m.initial_cpu_state().pc;
-        let callee = pc + 0x2000;
-        // Loop: BLR X9; SUBS X1,X1,#1; B.NE -8  (callee on different page: ADD X0,X0,#1; RET)
-        write_words(&m, pc, &[0xd63f_0120, 0xf100_0421, 0x54ff_ffc1])?;
-        write_words(&m, callee, &[0x9100_0400, 0xd65f_03c0])?;
-        let mut s = m.initial_cpu_state();
-        (s.x[0], s.x[1], s.x[9]) = (0, 1000, callee);
-        let cfg = m.config().exec_config;
-        let mut jit = Tier1JitEngine::new(cfg, m.vcpu_platform(0)?, 0)?;
-        jit.replace_state(s)?;
-        // Warm lock-free IBTC (10 iterations = 50 insns).
-        assert_eq!(jit.run(50)?.retired, 50);
-        let c_warm = jit.stats().chained_transitions;
-        assert!(
-            c_warm >= 16,
-            "expected warm lock-free IBTC chains, got {c_warm}"
-        );
+        let mut cpu = m.initial_cpu_state();
+        let pc = cpu.pc;
+        let callee = pc + 0x8000;
+        let data = pc + 0x1_0000;
+        // BLR X9; B -4. The callee must invalidate even a same-value reservation.
+        write_words(&m, pc, &[0xd63f_0120, 0x17ff_ffff])?;
+        write_words(&m, callee, &[0xf900_0020, 0xd65f_03c0])?; // STR X0,[X1]; RET
+        (cpu.x[0], cpu.x[1], cpu.x[9]) = (42, data, callee);
+        let mut jit = Tier1JitEngine::new(m.config().exec_config, m.vcpu_platform(0)?, 0)?;
+        jit.enable_telemetry();
+        jit.replace_state(cpu)?;
+        assert_eq!(jit.run(80)?.retired, 80);
+        let slot = crate::abi::ibtc_slot(callee);
+        let lockfree = jit.fast.active_ibtc()[slot].target;
+        assert!(jit.fast.active_ibtc_matches(callee, lockfree));
+        assert_ne!(lockfree, 0);
+        assert!(!jit.fast.guarded_ibtc_matches(callee, lockfree));
 
-        // Peer vCPU 1 acquires an exclusive reservation -> flips lockfree_smp_store to false!
         m.monitor()
-            .record_with::<VmmError>(1, RAM_BASE + 0x8_0000, 8, || Ok(0))?
-            .unwrap();
-        let c_before_guarded = jit.stats().chained_transitions;
-        assert_eq!(jit.run(25)?.retired, 25); // 5 iterations in guarded mode using EMPTY_IBTC
-        // Guarded mode uses EMPTY_IBTC: 4 direct B.NE chains only, ZERO BLR/RET IBTC chains!
-        assert_eq!(jit.stats().chained_transitions - c_before_guarded, 4);
-        assert_eq!(jit.state().x[0], 15);
+            .record_with::<VmmError>(1, data, 8, || Ok(42))??;
+        let before = jit.stats();
+        assert_eq!(jit.run(4)?.retired, 4);
+        assert!(jit.stats().smp_guarded_entries >= before.smp_guarded_entries + 2);
+        assert_eq!(m.monitor().excl_reservations(), 0);
+        let guarded = jit.fast.guarded_ibtc()[slot].target;
+        assert!(jit.fast.guarded_ibtc_matches(callee, guarded));
+        assert_ne!(guarded, 0);
+        assert_ne!(guarded, lockfree);
+        assert!(jit.fast.active_ibtc_matches(callee, lockfree));
 
-        // Peer releases reservation -> lockfree_smp_store returns to true with warm IBTC intact!
-        m.monitor().clear_vcpu(1)?;
-        let c_before_resume = jit.stats().chained_transitions;
-        let comp_before_resume = jit.stats().compiled_blocks;
-        assert_eq!(jit.run(50)?.retired, 50); // 10 iterations -> immediate 100% IBTC hits!
-        let c_delta = jit.stats().chained_transitions - c_before_resume;
-        assert!(
-            c_delta >= 19,
-            "expected preserved lock-free IBTC (0 wipes), got delta={c_delta}"
-        );
-        assert_eq!(jit.stats().compiled_blocks, comp_before_resume);
-        assert_eq!(jit.state().x[0], 25);
+        // Keep the guarded store fast by reserving an unrelated line. Warm the
+        // return path too, then require all 300 blocks in one native entry.
+        m.monitor()
+            .record_with::<VmmError>(1, data + 128, 8, || Ok(0))??;
+        assert_eq!(jit.run(40)?.retired, 40);
+        for guarded in [true, false] {
+            if !guarded {
+                m.monitor().clear_vcpu(1)?;
+            }
+            let before = jit.stats();
+            assert_eq!(jit.run(400)?.retired, 400);
+            assert_eq!(jit.state().pc, pc);
+            assert_eq!(jit.stats().native_entries - before.native_entries, 1);
+            assert_eq!(
+                jit.stats().smp_guarded_entries - before.smp_guarded_entries,
+                u64::from(guarded)
+            );
+            assert_eq!(
+                jit.stats().chained_transitions - before.chained_transitions,
+                299
+            );
+            assert_eq!(jit.stats().compiled_blocks, before.compiled_blocks);
+            assert_eq!(jit.stats().slow_steps, before.slow_steps);
+            assert!(jit.fast.active_ibtc_matches(callee, lockfree));
+        }
         Ok(())
     }
 

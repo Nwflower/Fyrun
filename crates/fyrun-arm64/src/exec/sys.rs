@@ -2,6 +2,10 @@
 use crate::interp::Trap;
 use crate::{AccessKind, Interpreter, Platform};
 
+/// M and WXN affect translation or cached execute permissions. Other bits
+/// are checked at execution time or specialize the native block context.
+pub const SCTLR_TLB_MASK: u64 = 1 | (1 << 19);
+
 impl<P: Platform> Interpreter<P> {
     pub fn system_state(&self) -> &crate::SystemState {
         &self.cpu.system_state
@@ -254,6 +258,7 @@ impl<P: Platform> Interpreter<P> {
                     _ => return Err(Trap::Unsupported(word)),
                 };
                 if !read {
+                    let old = *slot;
                     *slot = match id {
                         // PMCCFILTR.P/U only. PFR0 exposes neither EL2 nor EL3.
                         0xdf7f => val & 0xc000_0000,
@@ -262,7 +267,11 @@ impl<P: Platform> Interpreter<P> {
                         0xc681 | 0x8012 | 0xc288 | 0xc289 => val & 0xffff_ffff,
                         _ => val,
                     };
-                    flush = matches!(id, 0xc080 | 0xc102 | 0xc510);
+                    flush = match id {
+                        0xc080 => (old ^ *slot) & SCTLR_TLB_MASK != 0,
+                        0xc102 | 0xc510 => old != *slot,
+                        _ => false,
+                    };
                 }
                 *slot
             }

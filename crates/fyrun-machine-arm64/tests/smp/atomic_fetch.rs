@@ -1,8 +1,11 @@
 #![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 
+mod lse_barrier;
+
 use crate::common::Bus;
 use crate::common::*;
 use fyrun_arm64::atomic::ExclusiveMonitor;
+use fyrun_arm64::coherence::TlbiBroadcast;
 use fyrun_arm64::{
     CpuState, ExitReason, Interpreter, Platform, TranslationMode, default_macos_config,
 };
@@ -26,6 +29,44 @@ fn put_words(bus: &mut Bus, offset: usize, words: &[u32]) {
     }
 }
 
+struct SharedLease {
+    lease: LeasedRam,
+    monitor: Arc<ExclusiveMonitor>,
+}
+impl Platform for SharedLease {
+    fn read(&mut self, gpa: Gpa, bytes: &mut [u8]) -> Result<BusAccessResult, VmmError> {
+        self.lease.read(gpa, bytes)
+    }
+    fn write(&mut self, gpa: Gpa, bytes: &[u8]) -> Result<BusAccessResult, VmmError> {
+        self.lease.write(gpa, bytes)
+    }
+    fn is_ram_pa(&self, pa: Gpa, len: usize) -> bool {
+        self.lease.is_ram_pa(pa, len)
+    }
+    fn is_smp(&self) -> bool {
+        true
+    }
+    fn read_ram_scalar(&mut self, pa: Gpa, bytes: &mut [u8]) -> Result<bool, VmmError> {
+        self.lease.read_ram_scalar(pa, bytes)
+    }
+    fn write_ram_scalar(&mut self, pa: Gpa, bytes: &[u8]) -> Result<bool, VmmError> {
+        self.lease.write_ram_scalar(pa, bytes)
+    }
+    fn atomic_ram(
+        &mut self,
+        pa: Gpa,
+        op: fyrun_arm64::atomic::AtomicOp,
+        operand: u64,
+        compare: u64,
+        bytes: u8,
+    ) -> Result<Option<u64>, VmmError> {
+        self.lease.atomic_ram(pa, op, operand, compare, bytes)
+    }
+    fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
+        Some(&self.monitor)
+    }
+}
+
 #[test]
 fn r3_01_three_interpreter_hw_lse_aba_invalidates_stxr() {
     let layout = MemoryLayout::macos_q35();
@@ -34,44 +75,8 @@ fn r3_01_three_interpreter_hw_lse_aba_invalidates_stxr() {
     let target = base + 0x8000;
     mem.write_gpa(Gpa(target), &0u64.to_le_bytes()).unwrap();
     let monitor = ExclusiveMonitor::shared(3);
-
-    struct SharedLease {
-        lease: LeasedRam,
-        monitor: Arc<ExclusiveMonitor>,
-    }
-    impl Platform for SharedLease {
-        fn read(&mut self, gpa: Gpa, bytes: &mut [u8]) -> Result<BusAccessResult, VmmError> {
-            self.lease.read(gpa, bytes)
-        }
-        fn write(&mut self, gpa: Gpa, bytes: &[u8]) -> Result<BusAccessResult, VmmError> {
-            self.lease.write(gpa, bytes)
-        }
-        fn is_ram_pa(&self, pa: Gpa, len: usize) -> bool {
-            self.lease.is_ram_pa(pa, len)
-        }
-        fn is_smp(&self) -> bool {
-            true
-        }
-        fn read_ram_scalar(&mut self, pa: Gpa, bytes: &mut [u8]) -> Result<bool, VmmError> {
-            self.lease.read_ram_scalar(pa, bytes)
-        }
-        fn write_ram_scalar(&mut self, pa: Gpa, bytes: &[u8]) -> Result<bool, VmmError> {
-            self.lease.write_ram_scalar(pa, bytes)
-        }
-        fn atomic_ram(
-            &mut self,
-            pa: Gpa,
-            op: fyrun_arm64::atomic::AtomicOp,
-            operand: u64,
-            compare: u64,
-            bytes: u8,
-        ) -> Result<Option<u64>, VmmError> {
-            self.lease.atomic_ram(pa, op, operand, compare, bytes)
-        }
-        fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
-            Some(&self.monitor)
-        }
-    }
+    let hub = TlbiBroadcast::shared();
+    monitor.attach_tlbi(hub.clone());
 
     let mk = |vcpu: u16, pc: u64, words: &[u32], x1: u64, x2: u64| {
         write_words(&mem, pc, words);
@@ -100,6 +105,7 @@ fn r3_01_three_interpreter_hw_lse_aba_invalidates_stxr() {
 
     assert_eq!(v0.run(1).unwrap().retired, 1);
     assert_eq!(v0.state().x[0], 0);
+    let reservation_epoch = hub.epoch();
     assert_eq!(v1.run(1).unwrap().retired, 1);
     assert_eq!(v1.state().x[0], 0);
     let mut seen = [0u8; 8];
@@ -107,6 +113,7 @@ fn r3_01_three_interpreter_hw_lse_aba_invalidates_stxr() {
     assert_eq!(u64::from_le_bytes(seen), 1);
     assert_eq!(v2.run(1).unwrap().retired, 1);
     assert_eq!(v2.state().x[0], 1);
+    assert_eq!(hub.epoch(), reservation_epoch);
     assert_eq!(v0.run(1).unwrap().retired, 1);
     assert_eq!(v0.state().x[3], 1, "ABA SWP must invalidate STXR");
     mem.read_gpa(Gpa(target), &mut seen).unwrap();

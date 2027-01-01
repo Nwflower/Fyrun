@@ -1,6 +1,20 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -15,10 +29,36 @@ env:
 jobs:
   static-and-python:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Detect Rust workspace changes
+        id: changes
+        shell: bash
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          if [[ -z "$base" || "$base" == "0000000000000000000000000000000000000000" ]]; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags --depth=1 origin "$base" || { echo "rust=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          if git diff --name-only "$base" HEAD | grep -Eq '^(crates/|Cargo\.toml$|Cargo\.lock$|\.cargo/|rustfmt\.toml$|\.github/workflows/ci\.yml$)'; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -31,13 +71,11 @@ jobs:
       - run: python -B -m unittest discover -s tools/bench/suite -p "test_protocol.py" -v
       - run: python -B -m unittest discover -s tools/release/tests -p "test_*.py" -v
 
-  build-and-test:
+  build-and-test-linux:
     needs: static-and-python
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    if: needs.static-and-python.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,6 +83,51 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup component add clippy
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Run fast Linux unit tests on pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            cargo test --locked --workspace --lib
+          else
+            cargo test --locked --workspace --lib -- \
+              --skip cancel::tests::teardown_waits_for_tgkill_and_late_cancel_sends_nothing
+          fi
+      - name: Test full Linux workspace on main or manual dispatch
+        if: github.event_name != 'pull_request'
+        run: |
+          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+            cargo test --locked --workspace
+          else
+            echo "::notice::No accessible /dev/kvm. Building live tests and running offline tests only."
+            cargo test --locked --workspace --exclude fyrun-hypervisor-kvm
+            cargo test --locked -p fyrun-hypervisor-kvm --no-run
+            cargo test --locked -p fyrun-hypervisor-kvm --lib --test kvm_lifecycle -- \
+              --skip cancel::tests::teardown_waits_for_tgkill_and_late_cancel_sends_nothing \
+              --skip live_pflash_and_surviving_vcpu
+          fi
+      - name: Test control sessions without host transport
+        if: github.event_name != 'pull_request'
+        run: cargo test --locked -p fyrun-control --no-default-features
+      - name: Check diagnostic ordering with JIT statistics
+        if: github.event_name != 'pull_request'
+        run: cargo test --locked -p fyrun --features jit-stats --test cli_arm64 diagnostic_exits_keep_summary_and_report_architectural_state
+
+  build-and-test-windows:
+    needs: static-and-python
+    if: github.event_name != 'pull_request' && needs.static-and-python.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: Swatinem/rust-cache@v2
       - run: rustup component add clippy
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Hosted VMs do not guarantee nested virtualization. Keep building all
@@ -53,7 +136,6 @@ jobs:
       # VM exits used by the machine. Only classify this specific setup error.
       - name: Check the Windows machine partition profile
         id: whp
-        if: runner.os == 'Windows'
         shell: bash
         run: |
           log="$RUNNER_TEMP/whp-setup.log"
@@ -66,10 +148,10 @@ jobs:
             echo "denied=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Test Windows workspace
-        if: runner.os == 'Windows' && steps.whp.outputs.denied != 'true'
+        if: steps.whp.outputs.denied != 'true'
         run: cargo test --locked --workspace
       - name: Test Windows workspace without extended WHP partitions
-        if: runner.os == 'Windows' && steps.whp.outputs.denied == 'true'
+        if: steps.whp.outputs.denied == 'true'
         run: >-
           cargo test --locked --workspace --
           --skip whp_core::cpuid_x2apic:: --skip whp_core::hardening::
@@ -85,25 +167,3 @@ jobs:
           --skip x86::macos_native::whp:: --skip x86::q35::whp::
           --skip x86::virtio_devices::q35_wired_radio_and_usb_reach_reset_vector
           --skip arm64::hw_mmu_probe::hw_mmu_monitor_zero_vmexit_pf_refill
-      - name: Test Linux workspace and report KVM availability
-        if: runner.os == 'Linux'
-        run: |
-          if [[ -r /dev/kvm && -w /dev/kvm ]]; then
-            cargo test --locked --workspace
-          else
-            echo "::notice::No accessible /dev/kvm. Building live tests and running offline tests only."
-            cargo test --locked --workspace --exclude fyrun-hypervisor-kvm
-            cargo test --locked -p fyrun-hypervisor-kvm --no-run
-            cargo test --locked -p fyrun-hypervisor-kvm --lib --test kvm_lifecycle -- \
-              --skip cancel::tests::teardown_waits_for_tgkill_and_late_cancel_sends_nothing \
-              --skip live_pflash_and_surviving_vcpu
-          fi
-      - name: Test control sessions without host transport
-        run: cargo test --locked -p fyrun-control --no-default-features
-      - name: Check diagnostic ordering with JIT statistics
-        run: cargo test --locked -p fyrun --features jit-stats --test cli_arm64 diagnostic_exits_keep_summary_and_report_architectural_state
-      - if: runner.os == 'Windows'
-        run: rustup target add x86_64-unknown-linux-gnu
-      - name: Cross-check Linux from Windows
-        if: runner.os == 'Windows'
-        run: cargo clippy --locked --workspace --target x86_64-unknown-linux-gnu --all-targets -- -D warnings

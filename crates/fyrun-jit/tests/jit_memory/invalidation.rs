@@ -1,6 +1,10 @@
 #![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 //! Deterministic regressions for JIT invalidation and concurrent guest memory updates.
 
+mod data_cache;
+mod ic_ivau;
+mod smp_ic;
+
 use crate::common::*;
 use crate::common::{Bus, LeaseBus};
 use fyrun_arm64::atomic::ExclusiveMonitor;
@@ -87,6 +91,7 @@ struct HookBus {
     smp: Arc<AtomicBool>,
     writes: Arc<AtomicU64>,
     ic_on_fetch: Option<(u64, u64, AtomicBool)>,
+    tlbi_on_ic: Option<u64>,
 }
 
 impl Platform for HookBus {
@@ -116,73 +121,20 @@ impl Platform for HookBus {
     fn tlbi_sync(&self) -> Option<&Arc<TlbiBroadcast>> {
         self.hub.as_ref()
     }
+    fn ic_broadcast(&self, pa: Option<u64>) {
+        if let Some(hub) = &self.hub {
+            hub.broadcast_ic(pa);
+            if let Some(va) = self.tlbi_on_ic {
+                hub.broadcast_tlbi(Invalidate::AllAsidsVa, va >> 12);
+            }
+        }
+    }
 }
 
 impl JitPlatform for HookBus {
     fn ram(&self) -> Option<Ram<'_>> {
         self.bus.ram()
     }
-}
-
-/// Test 1: 256-line `IC IVAU` on an uncompiled 16 KiB page causes 0 flushes & 0 extra invalidations.
-#[test]
-fn ic_ivau_256_lines_uncompiled_page_skips_all_flushes() {
-    let (mut b, mut s) = mapped_16k(0x60000);
-    pte(&mut b, 0xc000, 0x24000, 0x34407);
-    pte(&mut b, 0xc000, 0x28000, 0x38407);
-    put_u64(&mut b, 0x34000, 0x1234_5678_9abc_def0);
-    put_words(
-        &mut b,
-        0x20000,
-        &[LDR6, LDR6, IC_X1, 0x9101_0021, 0xf100_0442],
-    );
-    put_words(&mut b, 0x20014, &[0x54ff_ffa1, DSB, ISB, LDR6]);
-    (s.x[1], s.x[2], s.x[4]) = (0x28000, 256, 0x24000);
-    let jit = run_pair(&b, &s, &[2, 256 * 4 + 3]);
-    let st = jit.stats();
-    assert_eq!(
-        (jit.state().x[6], jit.state().pc),
-        (0x1234_5678_9abc_def0, 0x20024)
-    );
-    assert_eq!((st.cache_flushes, st.fast_invalidations), (0, 1));
-    assert!(st.fast_hits >= 2 && st.compiled_blocks <= 6);
-}
-
-/// Test 2: 256-line `IC IVAU` on a compiled 16 KiB page evicts once on line 0; lines 1..255 are no-ops.
-#[test]
-fn ic_ivau_256_lines_compiled_16k_page_evicts_granule_once() {
-    let (mut b, mut s) = mapped_16k(0x60000);
-    pte(&mut b, 0xc000, 0x24000, 0x34407);
-    pte(&mut b, 0xc000, 0x28000, 0x38407);
-    put_words(&mut b, 0x34000, &[ADD1, RET]);
-    put_words(&mut b, 0x38000, &[ADD10, RET]);
-    put_words(
-        &mut b,
-        0x20000,
-        &[BLR9, BLR10, IC_X1, 0x9101_0021, 0xf100_0442],
-    );
-    put_words(&mut b, 0x20014, &[0x54ff_ffa1, DSB, ISB, BLR10, BLR9]);
-    (s.x[1], s.x[2], s.x[9], s.x[10]) = (0x24000, 256, 0x24000, 0x28000);
-    let (mut lease, mut jit, mut vm) = make_pair(b, &s);
-    assert_eq!(vm.run(6).unwrap(), jit.run(6).unwrap());
-    assert_eq!((jit.state().x[0], jit.stats().cache_flushes), (11, 0));
-    let patch = ADD7.to_le_bytes();
-    vm.platform_mut().ram[0x34000..0x34004].copy_from_slice(&patch);
-    lease.write(Gpa(0x34000), &patch).unwrap();
-    assert_eq!(vm.run(1026).unwrap(), jit.run(1026).unwrap());
-    assert_eq!(jit.stats().cache_flushes, 1);
-    let c0 = jit.stats().compiled_blocks;
-    assert_eq!(vm.run(3).unwrap(), jit.run(3).unwrap());
-    assert_eq!(
-        (jit.state().x[0], jit.stats().compiled_blocks),
-        (21, c0 + 1)
-    );
-    assert_eq!(vm.run(3).unwrap(), jit.run(3).unwrap());
-    assert_eq!((jit.state(), jit.state().x[0]), (vm.state(), 28));
-    assert_eq!(
-        (jit.stats().compiled_blocks, jit.stats().cache_flushes),
-        (c0 + 3, 1)
-    );
 }
 
 /// Test 3: SMP remote `IC IVAU` skips uncompiled pages, evicts compiled granule, handles ring wrap.
@@ -433,6 +385,7 @@ fn r1_01_concurrent_remote_ic_pa_does_not_mask_local_tlbi() {
         smp: Arc::new(AtomicBool::new(true)),
         writes: Arc::new(AtomicU64::new(0)),
         ic_on_fetch: Some((0x20008, 0x20000, AtomicBool::new(false))),
+        tlbi_on_ic: None,
     };
     let mut jit = Tier1JitEngine::with_arena(default_macos_config(), plat, 0, 1 << 20).unwrap();
     jit.replace_state(s).unwrap();
@@ -467,6 +420,7 @@ fn r1_02_up_to_smp_flip_after_first_dispatch_and_arena_reset() {
             smp: smp.clone(),
             writes: writes.clone(),
             ic_on_fetch: None,
+            tlbi_on_ic: None,
         };
         let mut jit = Tier1JitEngine::with_arena(default_macos_config(), plat, 0, arena).unwrap();
         let mut s = cpu(if pre == 0 { 0x80000 } else { 0 });

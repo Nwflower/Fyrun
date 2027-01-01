@@ -103,6 +103,13 @@ impl Encoder {
                 self.materialize();
                 return self.patch(done, self.label());
             }
+            ExtOp::Crc {
+                castagnoli: true,
+                bytes,
+            } if self.simd.sse42 => {
+                self.get(Cx, rm, false);
+                self.crc32c_ax_cx(bytes);
+            }
             ExtOp::Crc { .. } => return Err(VmmError::Unsupported("native CRC")),
         }
         self.put(rd, false, Ax);

@@ -1,7 +1,8 @@
 //! Execution boundary for a native backend borrowing the reference CPU.
 //! Memory, live register state and translation results share a single entry lifetime.
-use crate::atomic::ExclusiveMonitor;
+use crate::atomic::{AtomicOp, ExclusiveMonitor};
 pub use crate::decode::{ones, ror, sign};
+pub use crate::exec::sys::SCTLR_TLB_MASK;
 pub use crate::exit_profile::TOP_SLOW;
 use crate::interp::Trap;
 pub use crate::neon::exec_vector;
@@ -86,6 +87,87 @@ impl<P: Platform> Interpreter<P> {
 }
 
 impl ExclusiveMonitor {
+    fn native_rmw<T>(&self, pa: u64, bytes: u8, op: impl FnOnce() -> T) -> Result<T, VmmError> {
+        self.with_atomic_ram(pa, u64::from(bytes), || Ok::<_, VmmError>(Some(op())))??
+            .ok_or_else(|| VmmError::Device("native LSE returned no value".into()))
+    }
+
+    /// Execute a translated scalar LSE operation, including reservation invalidation
+    /// on a failed comparison. Returns the zero-extended old value.
+    ///
+    /// # Safety
+    /// `ptr` must point to naturally aligned, pinned read/write RAM backing
+    /// `pa` for the entire call. The access must exclude code and be 1, 2, 4 or 8
+    /// bytes wide. The caller must have released its native resident slot.
+    #[inline]
+    #[allow(unsafe_code)]
+    pub unsafe fn native_lse(
+        &self,
+        pa: u64,
+        ptr: *mut u8,
+        op: AtomicOp,
+        operand: u64,
+        compare: u64,
+        bytes: u8,
+    ) -> Result<u64, VmmError> {
+        debug_assert!(matches!(bytes, 1 | 2 | 4 | 8));
+        self.native_rmw(pa, bytes, || {
+            // SAFETY: The caller verified the pinned RAM access and width.
+            unsafe { crate::atomic_ops::atomic_ram_op(ptr, op, operand, compare, bytes) }
+        })
+    }
+
+    /// Execute a translated signed or unsigned atomic min/max.
+    ///
+    /// # Safety
+    /// The alignment, RAM and resident requirements of [Self::native_lse] apply.
+    #[allow(unsafe_code)]
+    pub unsafe fn native_extrema(
+        &self,
+        pa: u64,
+        ptr: *mut u8,
+        operand: u64,
+        bytes: u8,
+        signed: bool,
+        min: bool,
+    ) -> Result<u64, VmmError> {
+        let next = crate::atomic::extrema_update(operand, bytes, signed, min);
+        self.native_rmw(pa, bytes, || {
+            // SAFETY: The caller verified the pinned RAM access and width.
+            unsafe { crate::atomic_ops::update(ptr, bytes, next) }
+        })
+    }
+
+    /// Execute a translated pair CAS, invalidating reservations even on mismatch.
+    ///
+    /// # Safety
+    /// The caller must release its resident and pin naturally aligned, non-code
+    /// read/write RAM at `pa` for 8 or 16 bytes. The latter requires CMPXCHG16B.
+    #[allow(unsafe_code)]
+    pub unsafe fn native_casp(
+        &self,
+        pa: u64,
+        ptr: *mut u8,
+        expected: u128,
+        desired: u128,
+        bytes: u8,
+    ) -> Result<u128, VmmError> {
+        debug_assert!(matches!(bytes, 8 | 16));
+        // SAFETY: The caller checked the mapping, alignment and host feature.
+        self.native_rmw(pa, bytes, || unsafe {
+            if bytes == 8 {
+                u128::from(crate::atomic_ops::cas(
+                    ptr,
+                    expected as u64,
+                    desired as u64,
+                    8,
+                ))
+            } else {
+                crate::atomic_ops::cas16(ptr, expected, desired)
+            }
+        })
+    }
+
     /// Execute an already translated LDXR/STXR under the reservation gates.
     /// A load returns the value, a store returns its architectural status.
     ///
@@ -121,6 +203,26 @@ impl ExclusiveMonitor {
     }
 }
 
+/// Native EL1 HVC #0 service. A successful call may change only X0, X2,
+/// X3, the caller's keys and private PAC state. Never access guest memory,
+/// reenter the engine or change power state. Declines and errors have no effects.
+pub trait PacHvcFast: Send + Sync {
+    fn handle_pac_hvc(
+        &self,
+        vcpu: u16,
+        x: &mut [u64; 31],
+        keys: &mut crate::PauthKeys,
+    ) -> Result<bool, VmmError>;
+}
+
+/// The VMApple calls with the restricted PAC-only side effects.
+pub fn is_pac_hvc_fn(id: u64) -> bool {
+    matches!(
+        id,
+        0xc100_0000 | 0xc100_0001 | 0xc100_0003 | 0xc100_0004 | 0xc100_0005
+    )
+}
+
 /// Return only contiguous, side-effect-free RAM. The physical bus must agree
 /// with this range. DMA, external writers and remapping require quiescing
 /// the CPU and calling invalidate_all before resumption.
@@ -128,6 +230,11 @@ pub trait JitPlatform: Platform {
     /// Opt in only when platform hooks never override core system registers.
     /// Keep this choice stable throughout a native entry, including trap transitions.
     const INLINE_CORE_REGS: bool = false;
+
+    /// The handler remains bound for the engine lifetime, like the monitor.
+    fn pac_hvc_fast(&self) -> Option<std::sync::Arc<dyn PacHvcFast>> {
+        None
+    }
 
     fn ram(&self) -> Option<Ram<'_>>;
 

@@ -194,7 +194,17 @@ pub struct BootWindow {
 }
 
 impl BootWindow {
+    pub(crate) const DEFAULT_TITLE: &str = "FyRun ARM64 · BootArgs.Video";
+
     pub fn open(machine: Arc<Arm64Machine>, window: Arc<NativeWindow>) -> Result<Self> {
+        Self::open_with_title(machine, window, Self::DEFAULT_TITLE.into())
+    }
+
+    pub(crate) fn open_with_title(
+        machine: Arc<Arm64Machine>,
+        window: Arc<NativeWindow>,
+        title: String,
+    ) -> Result<Self> {
         let desc = machine.boot_video()?;
         let source = Arc::new(Source {
             machine,
@@ -202,7 +212,7 @@ impl BootWindow {
             error: Mutex::new(None),
         });
         let thread = WindowThread::spawn(WindowConfig {
-            title: "FyRun ARM64 · BootArgs.Video".into(),
+            title,
             initial_width: desc.width,
             initial_height: desc.height,
             frame_source: source.clone(),

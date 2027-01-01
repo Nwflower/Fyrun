@@ -118,6 +118,51 @@ fn integer(seed: &mut u64) -> u32 {
 }
 
 #[test]
+fn crc32c_widths_aliases_flags_and_ieee_fallback() {
+    for cap in [HostSimdCap::Sse2, HostSimdCap::Auto] {
+        for base in [0x1ac0_5000, 0x1ac0_5400, 0x1ac0_5800, 0x9ac0_5c00] {
+            for castagnoli in [true, false] {
+                let mut diff = Diff::new(cap);
+                let mut cpu = CpuState::default();
+                cpu.pstate.nzcv = 9;
+                cpu.x[0] = 0xdead_beef_0123_4567;
+                cpu.x[9] = 0xfedc_ba98_7654_3210;
+                cpu.x[1] = u64::MAX;
+                cpu.x[2] = 0x8000_0001_80ff_aa55;
+                let op = if castagnoli { base } else { base & !0x1000 };
+                let words = [
+                    op | (9 << 16), // Includes the observed CRC32CW 0x1ac95800.
+                    op | (2 << 16) | (1 << 5) | 2,
+                    op | (1 << 16) | (2 << 5) | 31,
+                    op | (1 << 16) | (31 << 5) | 3,
+                    op | (31 << 16) | (1 << 5) | 4,
+                    op | (1 << 16) | (1 << 5) | 1,
+                ];
+                diff.start(cpu, &words);
+                let count = words.len() as u64;
+                assert_eq!(diff.run(count).retired, count);
+                assert_eq!(diff.jit.state().pstate.nzcv, 9);
+                let native =
+                    castagnoli && cap == HostSimdCap::Auto && is_x86_feature_detected!("sse4.2");
+                assert_eq!(diff.jit.stats().slow_steps, if native { 0 } else { count });
+                assert_eq!(
+                    diff.jit.stats().native_retired,
+                    if native { count } else { 0 }
+                );
+            }
+        }
+        // Live flags from CMP must still feed ADC across the CRC.
+        let mut diff = Diff::new(cap);
+        diff.start(
+            CpuState::default(),
+            &[0xeb00_001f, 0x1ac9_5800, 0x9a1f_03e1],
+        );
+        diff.run(3);
+        assert_eq!(diff.jit.state().x[1], 1);
+    }
+}
+
+#[test]
 fn randomized_differential() {
     const CASES: u64 = 100_000;
     for cap in [HostSimdCap::Sse2, HostSimdCap::Auto] {

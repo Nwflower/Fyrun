@@ -1,6 +1,6 @@
 {
   "arch": "x86_64",
-  "run": "20261231T145521Z-b926dff2",
+  "run": "20270101T022141Z-7010c26b",
   "status": "OK",
   "engine": "fyrun",
   "cores": 1,
@@ -9,12 +9,12 @@
   "noisy_samples": 0,
   "signature": "14d079b86157762b303840e45546045e9f7b5b73728231882551118d2a1f24c2",
   "times": {
-    "boot": 694.2169,
-    "sqlite_main": 20.6606,
-    "git_checkout": 5.9277
+    "boot": 685.1307,
+    "sqlite_main": 2.6531,
+    "git_checkout": 5.0864
   },
   "artifacts": {
-    "fyrun.exe": "35b9ed1d3c117f668f50c7ee47872d11af68725aa192b6092e7288c5a47c5cff"
+    "wave2-all10.exe": "c4baebb127bbd4558c88610addcefe6ccde59fb226863650c99f19f47d074b83"
   },
   "protocol": "fyrun-serial-1",
   "host": {
@@ -27,9 +27,9 @@
   "level": "quick",
   "rounds": 1,
   "warmup": false,
-  "preflight_cpu_pct": 11.54,
-  "peak_background_cpu_pct": 13.974,
-  "wall_ms": 787.1017,
+  "preflight_cpu_pct": 6.36,
+  "peak_background_cpu_pct": 10.015,
+  "wall_ms": 765.7266,
   "idle": null,
   "sources": {
     "boot": {

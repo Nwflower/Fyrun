@@ -25,11 +25,18 @@ DEFAULT_CAPS = (
     "save-state-on-exit",
     "prefault-limit-mib",
     "arm64-jit",
+    "arm64-macos-vmapple",
     "native-img",
     "usb-host",
     "usb-trackpad",
     "wireless-bus",
     "virtio-fs",
+)
+MAX_GPU_ROM_BYTES = 16 << 20
+ARM64_KEXT_BUNDLES = (
+    ("Graft-arm64e.kext", "Contents/MacOS/Graft"),
+    ("ReimsGraphics.kext", "Contents/MacOS/ReimsGraphics"),
+    ("RgfxGate.kext", "Contents/MacOS/RgfxGate"),
 )
 
 
@@ -95,21 +102,109 @@ def write_tar_zst_archive(stage_dir: Path, archive_path: Path, root_name: str) -
             tar_path.unlink()
 
 
+def _require_nonempty_file(path: Path, label: str) -> Path:
+    if not path.is_file():
+        raise FileNotFoundError(f"missing {label}: {path}")
+    if path.stat().st_size <= 0:
+        raise ValueError(f"empty {label}: {path}")
+    return path
+
+
+def _copy_kext_bundle(src_root: Path, dst_root: Path, bundle_name: str, binary_rel: str) -> None:
+    _require_nonempty_file(src_root / "Contents" / "Info.plist", f"{bundle_name} Info.plist")
+    _require_nonempty_file(src_root / Path(binary_rel), f"{bundle_name} binary")
+    for item in sorted(src_root.rglob("*")):
+        if item.is_symlink():
+            raise ValueError(f"refusing symlink in {bundle_name}: {item}")
+        if not item.is_file():
+            continue
+        rel = item.relative_to(src_root)
+        target = dst_root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target)
+
+
+def _stage_macos_payload(
+    stage: Path,
+    *,
+    plat: str,
+    exe_suffix: str,
+    gpu_dll: Path | None,
+    gpu_rom: Path | None,
+    gpu_compile: Path | None,
+    arm64_restore_exe: Path | None,
+    arm64_assets_dir: Path | None,
+    arm64_graphics_elf: Path | None,
+) -> list[str]:
+    if gpu_rom is not None and gpu_dll is None:
+        raise ValueError("--gpu-rom requires --gpu-dll")
+    if arm64_graphics_elf is not None and arm64_assets_dir is None:
+        raise ValueError("--arm64-graphics-elf requires --arm64-assets-dir")
+
+    extra_caps: list[str] = []
+    if gpu_dll is not None:
+        src = _require_nonempty_file(gpu_dll, "reims_vgpu_c.dll")
+        shutil.copy2(src, stage / "bin" / "reims_vgpu_c.dll")
+    if gpu_rom is not None:
+        src = _require_nonempty_file(gpu_rom, "ReimsGraphics.rom")
+        if src.stat().st_size > MAX_GPU_ROM_BYTES:
+            raise ValueError("ReimsGraphics.rom exceeds 16 MiB")
+        share_dir = stage / "share"
+        share_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, share_dir / "ReimsGraphics.rom")
+        if plat == "windows-x86_64":
+            extra_caps.extend(("x86-macos-q35", "window-file-drop", "win32-unicode-input"))
+    if gpu_compile is not None:
+        src = _require_nonempty_file(gpu_compile, "reims-vgpu-compile")
+        shutil.copy2(src, stage / "bin" / f"reims-vgpu-compile{exe_suffix}")
+    if arm64_restore_exe is not None:
+        src = _require_nonempty_file(arm64_restore_exe, "reims-restore executable")
+        shutil.copy2(src, stage / "bin" / f"reims-restore{exe_suffix}")
+    if arm64_assets_dir is not None:
+        if not arm64_assets_dir.is_dir():
+            raise FileNotFoundError(f"missing ARM64 assets directory: {arm64_assets_dir}")
+        elf_src = arm64_graphics_elf if arm64_graphics_elf is not None else (
+            arm64_assets_dir / "ReimsGraphics.elf"
+        )
+        elf_src = _require_nonempty_file(elf_src, "ReimsGraphics.elf")
+        arm64_share = stage / "share" / "arm64"
+        arm64_share.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(elf_src, arm64_share / "ReimsGraphics.elf")
+        for bundle_name, binary_rel in ARM64_KEXT_BUNDLES:
+            bundle_src = arm64_assets_dir / bundle_name
+            if not bundle_src.is_dir():
+                bundle_src = arm64_assets_dir / "kexts" / bundle_name
+            if not bundle_src.is_dir():
+                raise FileNotFoundError(f"missing ARM64 kext bundle {bundle_name} in {arm64_assets_dir}")
+            _copy_kext_bundle(bundle_src, arm64_share / bundle_name, bundle_name, binary_rel)
+    if (
+        plat == "windows-x86_64"
+        and gpu_dll is not None
+        and arm64_restore_exe is not None
+        and arm64_assets_dir is not None
+    ):
+        extra_caps.append("arm64-macos-restore")
+    return extra_caps
+
+
 def package_runtime(
     binary: Path,
     out_dir: Path,
     *,
     repo_root: Path = ROOT,
     kind: str = "fyrun",
-    gpu_dylib: Path | None = None,
-    gpu_rom: Path | None = None,
-    gpu_compile: Path | None = None,
     fmt: str = "zip",
     channel: str = "alpha",
     plat: str | None = None,
     commit: str | None = None,
     full_commit: str | None = None,
     include_source: bool = True,
+    gpu_dll: Path | None = None,
+    gpu_rom: Path | None = None,
+    gpu_compile: Path | None = None,
+    arm64_restore_exe: Path | None = None,
+    arm64_assets_dir: Path | None = None,
+    arm64_graphics_elf: Path | None = None,
 ) -> dict:
     if not binary.is_file():
         raise FileNotFoundError(f"missing compiled binary: {binary}")
@@ -121,22 +216,6 @@ def package_runtime(
         full_commit = full_commit or full_sha
     plat = plat or detect_platform()
     exe_suffix = ".exe" if plat.startswith("windows-") else ""
-    assets = {
-        "bin/reims_vgpu_c.dll": gpu_dylib,
-        f"bin/reims-vgpu-compile{exe_suffix}": gpu_compile,
-        "share/ReimsGraphics.rom": gpu_rom,
-    }
-    capabilities = list(DEFAULT_CAPS)
-    for name, src in assets.items():
-        if src is None:
-            continue
-        if not src.is_file():
-            raise FileNotFoundError(f"missing GPU asset for {name}: {src}")
-        size = src.stat().st_size
-        if not size or (name.endswith(".rom") and size > 16 << 20):
-            raise ValueError(f"invalid GPU asset size for {name}: {src}")
-    if plat == "windows-x86_64" and gpu_dylib and gpu_rom:
-        capabilities.extend(("x86-macos-q35", "window-file-drop", "win32-unicode-input"))
     out_dir.mkdir(parents=True, exist_ok=True)
     source_name = f"fyrun-src-{commit}.tar.gz"
     bundle_name = f"fyrun-runtime-{plat}-{commit}"
@@ -149,14 +228,21 @@ def package_runtime(
         shutil.copy2(binary, bin_dir / f"fyrun{exe_suffix}")
         if kind == "reims-vmm":
             shutil.copy2(binary, bin_dir / f"reims-vmm{exe_suffix}")
-        for name, src in assets.items():
-            if src is not None:
-                (stage / name).parent.mkdir(exist_ok=True)
-                shutil.copy2(src, stage / name)
         for doc_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
             src_doc = repo_root / doc_name
             if src_doc.is_file():
                 shutil.copy2(src_doc, stage / doc_name)
+        extra_caps = _stage_macos_payload(
+            stage,
+            plat=plat,
+            exe_suffix=exe_suffix,
+            gpu_dll=gpu_dll,
+            gpu_rom=gpu_rom,
+            gpu_compile=gpu_compile,
+            arm64_restore_exe=arm64_restore_exe,
+            arm64_assets_dir=arm64_assets_dir,
+            arm64_graphics_elf=arm64_graphics_elf,
+        )
 
         sha_map = {}
         raw_bytes = 0
@@ -184,7 +270,7 @@ def package_runtime(
             "publisher": "FyRun",
             "origin": "official",
             "source_package": source_name,
-            "capabilities": capabilities,
+            "capabilities": list(DEFAULT_CAPS) + extra_caps,
             "file_count": len(sha_map),
             "dll_count": dll_count,
             "raw_bytes": raw_bytes,
@@ -224,25 +310,46 @@ def main(argv=None) -> int:
     parser.add_argument("--binary", required=True, type=Path, help="Compiled fyrun executable")
     parser.add_argument("--out-dir", required=True, type=Path, help="Output directory")
     parser.add_argument("--kind", default="fyrun", choices=("reims-vmm", "fyrun"))
-    parser.add_argument("--gpu-dylib", type=Path, help="Bundle the Windows reims_vgpu_c DLL")
-    parser.add_argument("--gpu-rom", type=Path, help="Bundle the ReimsGraphics PCI option ROM")
     parser.add_argument("--gpu-compile", type=Path, help="Bundle the reims-vgpu-compile pipeline helper")
     parser.add_argument("--format", dest="fmt", default="zip", choices=("zip", "tar.zst"))
     parser.add_argument("--channel", default="alpha", choices=("alpha", "stable"))
     parser.add_argument("--platform", dest="plat", default=None)
+    parser.add_argument("--gpu-dll", "--gpu-dylib", type=Path, default=None, help="Path to reims_vgpu_c.dll")
+    parser.add_argument("--gpu-rom", type=Path, default=None, help="Path to ReimsGraphics.rom")
+    parser.add_argument(
+        "--arm64-restore-exe",
+        type=Path,
+        default=None,
+        help="Path to reims-restore helper executable",
+    )
+    parser.add_argument(
+        "--arm64-assets-dir",
+        type=Path,
+        default=None,
+        help="Directory holding ARM64e kexts (and ReimsGraphics.elf unless --arm64-graphics-elf is set)",
+    )
+    parser.add_argument(
+        "--arm64-graphics-elf",
+        type=Path,
+        default=None,
+        help="Optional override path to ReimsGraphics.elf when stored outside --arm64-assets-dir",
+    )
     parser.add_argument("--no-source", action="store_true")
     args = parser.parse_args(argv)
     result = package_runtime(
         args.binary,
         args.out_dir,
         kind=args.kind,
-        gpu_dylib=args.gpu_dylib,
-        gpu_rom=args.gpu_rom,
         gpu_compile=args.gpu_compile,
         fmt=args.fmt,
         channel=args.channel,
         plat=args.plat,
         include_source=not args.no_source,
+        gpu_dll=args.gpu_dll,
+        gpu_rom=args.gpu_rom,
+        arm64_restore_exe=args.arm64_restore_exe,
+        arm64_assets_dir=args.arm64_assets_dir,
+        arm64_graphics_elf=args.arm64_graphics_elf,
     )
     print(json.dumps({"archive": result["archive"], "sha256": result["archive_sha256"]}))
     return 0

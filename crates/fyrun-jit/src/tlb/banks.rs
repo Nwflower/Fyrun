@@ -1,14 +1,14 @@
 //! Slow-step TLB refill, targeted TLBI dispatch, and MMU snapshot helpers.
 pub(crate) use super::asid_banks::FastTlbBanks;
-use super::{ATOMIC, BLOCK, EXCLUSIVE, GLOBAL, Layout, READ, Slot, WRITE, asid};
+use super::{ATOMIC, BLOCK, EXCLUSIVE, GLOBAL, IC_CLEAN, Layout, READ, Slot, WRITE, asid};
 use crate::engine::Tier1JitEngine;
 use crate::probe::Invalidation;
 use crate::ram::{CodeWindows, JitPlatform, RamExt, Window};
-use fyrun_arm64::LocalIc;
-use fyrun_arm64::native::Tag;
+use fyrun_arm64::native::{SCTLR_TLB_MASK, Tag, is_pac_hvc_fn};
 use fyrun_arm64::{
     AccessKind, ExecutionStats, Instruction, Interpreter, Invalidate, Platform, StepOutcome,
 };
+use fyrun_arm64::{IcKind, LocalIc};
 
 pub(crate) struct Page {
     asid: u32,
@@ -68,7 +68,7 @@ impl Page {
         })
     }
 
-    pub fn slot(&self, va: u64, ram: Window, code: bool) -> Slot {
+    pub fn slot(&self, va: u64, ram: Window, code: bool, ic_clean: bool) -> Slot {
         let rw = self.flags
             & if code || !ram.write {
                 READ
@@ -76,7 +76,9 @@ impl Page {
                 READ | WRITE
             };
         let extra = if rw != 0 {
-            (u32::from(self.global) * GLOBAL) | (u32::from(self.block) * BLOCK)
+            (u32::from(self.global) * GLOBAL)
+                | (u32::from(self.block) * BLOCK)
+                | (u32::from(ic_clean && rw & READ != 0) * IC_CLEAN)
         } else {
             0
         };
@@ -123,7 +125,7 @@ fn soft_lookup(
     let tag = Tag {
         page: normalized & (u64::MAX << shift),
         shift,
-        el,
+        regime: Tag::regime(el, cpu.pan),
         asid,
     };
     soft?.lookup(tag, kind, &mut ExecutionStats::default())
@@ -151,7 +153,13 @@ pub(crate) fn fetch_mapping(
 pub(crate) struct MmuSnapshot {
     pstate: (u8, bool, bool),
     pub ttbr0: u64,
-    regs: [u64; 7],
+    pub ttbr1: u64,
+    sctlr: u64,
+    tcr: u64,
+    mair: u64,
+    cpacr: u64,
+    cntkctl: u64,
+    invalidations: u64,
 }
 
 impl MmuSnapshot {
@@ -160,51 +168,15 @@ impl MmuSnapshot {
         Self {
             pstate: (c.pstate.el, c.pan, c.uao),
             ttbr0: s.ttbr0_el1,
-            regs: [
-                s.sctlr_el1,
-                s.ttbr1_el1,
-                s.tcr_el1,
-                s.mair_el1,
-                s.cpacr_el1,
-                s.cntkctl_el1,
-                vm.stats().tlb_invalidations,
-            ],
+            ttbr1: s.ttbr1_el1,
+            sctlr: s.sctlr_el1,
+            tcr: s.tcr_el1,
+            mair: s.mair_el1,
+            cpacr: s.cpacr_el1,
+            cntkctl: s.cntkctl_el1,
+            invalidations: vm.stats().tlb_invalidations,
         }
     }
-}
-
-fn is_pac_hvc_fn(id: u64) -> bool {
-    matches!(
-        id,
-        0xc100_0000 | 0xc100_0001 | 0xc100_0003 | 0xc100_0004 | 0xc100_0005
-    )
-}
-
-fn sysreg_flushes_all(id: u16) -> bool {
-    matches!(
-        id,
-        0xc080 | 0xc082 | 0xc101 | 0xc102 | 0xc510 | 0xc708 | 0xc214
-    )
-}
-
-fn invalidate_span(
-    bank: &mut super::FastTlb,
-    layout: Layout,
-    va: u64,
-    len: u64,
-    mask: u64,
-) -> (usize, bool) {
-    let slot = layout.index(va);
-    bank.invalidate(slot);
-    let end_va = va.wrapping_add(len.saturating_sub(1));
-    let crosses = (va ^ end_va) & mask != 0;
-    if crosses {
-        let end_slot = layout.index(end_va);
-        if end_slot != slot {
-            bank.invalidate(end_slot);
-        }
-    }
-    (slot, crosses)
 }
 
 impl<P: JitPlatform> Tier1JitEngine<P> {
@@ -218,6 +190,14 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
     fn allow_fast_write(&self, smp: bool) -> bool {
         !smp || (self.vm.platform().exclusive_monitor().is_some()
             && self.vm.platform().tlbi_sync().is_some())
+    }
+
+    fn allow_ic_ivau(&self, smp: bool) -> bool {
+        // Only a shared arena observes every peer's publications and dirty
+        // pages. Its read lock pins that state from cursor sync through RX.
+        // FastTlb::bind clears tags on UP/SMP changes, and the arena and hub
+        // are fixed for the engine lifetime.
+        !smp || (!self.has_private_cache() && self.tlbi_sync.is_some())
     }
 
     pub(crate) fn apply_tlbi(&mut self, kind: Invalidate, operand: u64) {
@@ -250,22 +230,30 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let Some(index) = fw_win.index(page.pa, page_size) else {
             return false;
         };
-        let (slot_idx, crosses) =
-            invalidate_span(self.fast.active_tlb_mut(), layout, va, len, page.mask);
-        if crosses || page.flags == 0 {
+        if self
+            .fast
+            .active_tlb_mut()
+            .reject_span(layout, va, len, page.flags == 0)
+        {
             return true;
         }
-        let code = self.cache.has_code(page.pa, page.mask);
+        let smp = self.vm.platform().is_smp();
+        let (code, ic_clean) =
+            self.cache
+                .data_page_state(page.pa, page.mask, self.allow_ic_ivau(smp));
         let Some(mut ram) = self.vm.platform().ram() else {
             if !load {
                 self.clear_fast();
+            } else {
+                self.fast
+                    .active_tlb_mut()
+                    .invalidate_matching_va(va, layout.shift(va), false);
             }
             return true;
         };
         let mut fw_opt = self.vm.platform().firmware_ram();
         let windows = CodeWindows::new(&ram, fw_opt.as_ref());
         let fw_ptr = ram.extra_code_pointer(fw_opt.as_mut());
-        let smp = self.vm.platform().is_smp();
         self.fast
             .bind(self.vm.state(), smp, &mut ram, &mut self.stats);
         if self.window != Some(windows.primary)
@@ -280,7 +268,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let host = fw_ptr
             .map(|p| p.wrapping_add(index) as u64)
             .filter(|&h| (fw_win.base | h) & 7 == 0);
-        let mut slot = page.slot(va, fw_win, code);
+        let mut slot = page.slot(va, fw_win, code, ic_clean);
         if !self.allow_fast_write(smp) {
             slot.flags &= !WRITE;
         }
@@ -291,11 +279,17 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let can_install =
             host.is_some() && slot.flags & (READ | WRITE) != 0 && (load || slot.flags & WRITE != 0);
         if let Some(host) = host.filter(|_| can_install) {
-            self.fast
-                .active_tlb_mut()
-                .install_entry(slot_idx, slot.entry(host), slot.flags as u8);
+            self.fast.active_tlb_mut().install_set_entry(
+                layout.set_index(va),
+                slot.entry(host),
+                slot.flags as u8,
+            );
         } else if !load {
             self.clear_fast();
+        } else {
+            self.fast
+                .active_tlb_mut()
+                .invalidate_matching_va(va, layout.shift(va), false);
         }
         true
     }
@@ -315,32 +309,30 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             self.clear_fast();
             return;
         };
-        let (slot, crosses) = invalidate_span(
-            self.fast.data_tlb_mut(unprivileged),
-            layout,
-            va,
-            len,
-            page.mask,
-        );
-        let code = self.cache.has_code(page.pa, page.mask);
+        let smp = self.vm.platform().is_smp();
+        let (code, ic_clean) =
+            self.cache
+                .data_page_state(page.pa, page.mask, self.allow_ic_ivau(smp));
         let page_size = (!page.mask + 1) as usize;
-        if crosses
-            || page.flags == 0
+        let reject = page.flags == 0
             || (!code
                 && self.vm.state().sys.sctlr_el1 & 1 == 0
                 && self
                     .window
-                    .is_some_and(|w| w.index(page.pa, page_size).is_none()))
+                    .is_some_and(|w| w.index(page.pa, page_size).is_none()));
+        if self
+            .fast
+            .data_tlb_mut(unprivileged)
+            .reject_span(layout, va, len, reject)
         {
             return;
         }
-        let smp = self.vm.platform().is_smp();
         let entry = self.vm.platform().ram().and_then(|mut ram| {
             self.fast
                 .bind(self.vm.state(), smp, &mut ram, &mut self.stats);
             self.window
                 .filter(|&w| w == ram.window())
-                .map(|w| page.slot(va, w, code))
+                .map(|w| page.slot(va, w, code, ic_clean))
         });
         if !load && entry.is_none() {
             self.clear_fast();
@@ -365,7 +357,13 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 self.sync_remote_coherence();
                 return;
             }
-            self.fast.data_tlb_mut(unprivileged).install(slot, entry);
+            self.fast.data_tlb_mut(unprivileged).install(layout, entry);
+        } else {
+            self.fast.data_tlb_mut(unprivileged).invalidate_matching_va(
+                va,
+                layout.shift(va),
+                false,
+            );
         }
     }
 
@@ -419,16 +417,17 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return;
         }
         if out != StepOutcome::Exception
-            && matches!(
-                insn,
-                Some(Instruction::System {
-                    read: false,
-                    register: 0xc100,
-                    ..
-                })
-            )
+            && let Some(Instruction::System {
+                read: false,
+                register: reg @ (0xc100 | 0xc101),
+                ..
+            }) = insn
         {
-            self.fast.on_ttbr0_write(self.vm.state(), prev_mmu.ttbr0);
+            if reg == 0xc100 {
+                self.fast.on_ttbr0_write(self.vm.state(), prev_mmu.ttbr0);
+            } else if self.fast.on_ttbr1_write(self.vm.state(), prev_mmu.ttbr1) {
+                self.stats.fast_invalidations += 1;
+            }
             return;
         }
         if out != StepOutcome::Exception
@@ -446,180 +445,76 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && self.vm.local_ic() == LocalIc::None
             && !self.vm.writes_hit(|_| true)
             && MmuSnapshot::capture(&self.vm) == prev_mmu;
+        // UAO and alignment/EL0 access checks specialize the block context.
+        // Dispatch syncs the corresponding IBTC before native re-entry.
         let must_flush = out != StepOutcome::Exception
-            && (insn.is_none()
-                || matches!(
-                    insn,
-                    Some(
-                        Instruction::Smc(_)
-                            | Instruction::MemExt(fyrun_arm64::MemExt::IsaExt(
-                                fyrun_arm64::IsaExt::SetUao(_)
-                            ))
-                    )
-                )
-                || (matches!(insn, Some(Instruction::Hvc(_))) && !pac_hvc_only)
-                || matches!(
-                    insn,
-                    Some(Instruction::System { read: false, register, .. })
-                        if sysreg_flushes_all(register)
-                ));
+            && match insn {
+                None | Some(Instruction::Smc(_)) => true,
+                Some(Instruction::Hvc(_)) => !pac_hvc_only,
+                Some(Instruction::System {
+                    read: false,
+                    register,
+                    ..
+                }) => {
+                    let sys = &self.vm.state().sys;
+                    match register {
+                        0xc080 => (prev_mmu.sctlr ^ sys.sctlr_el1) & SCTLR_TLB_MASK != 0,
+                        0xc102 => prev_mmu.tcr != sys.tcr_el1,
+                        0xc510 => prev_mmu.mair != sys.mair_el1,
+                        0xc082 | 0xc708 => true,
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
         if must_flush {
             self.clear_fast();
-        } else if out != StepOutcome::Exception
-            && replay != Invalidation::Page
-            && !write_evicted
-            && !ic_evicted
-        {
+        } else if out != StepOutcome::Exception && !write_evicted {
+            // Our own IVAU broadcast can evict code during replay. Refill
+            // after both evictions, even then. A concurrent TLBI has already
+            // removed the SoftTlb mapping, so lookup cannot resurrect it.
+            let maintenance = match insn {
+                Some(Instruction::Ic {
+                    kind: IcKind::Va,
+                    rt,
+                    shareable: true,
+                }) if self.allow_ic_ivau(self.vm.platform().is_smp()) => Some((rt, true)),
+                _ if replay == Invalidation::Page || ic_evicted => return,
+                Some(Instruction::Dc {
+                    rt,
+                    invalidate_only,
+                }) => Some((rt, !invalidate_only)),
+                _ => None,
+            };
             if let Some((t, va)) = access {
-                let len = u64::from(t.bytes) * if t.second.is_some() { 2 } else { 1 };
+                let len = match insn {
+                    Some(Instruction::MemExt(fyrun_arm64::MemExt::Structure {
+                        count,
+                        bytes,
+                        interleaved: false,
+                        lane: None,
+                        replicate: false,
+                        ..
+                    })) => u64::from(count) * u64::from(bytes),
+                    _ => u64::from(t.bytes) * if t.second.is_some() { 2 } else { 1 },
+                };
                 let unprivileged = t.index == fyrun_arm64::Index::Unprivileged;
                 if unprivileged || !self.refill_firmware_slot(va, len, t.load) {
                     self.refill(va, len, t.load, false, unprivileged);
                 }
-            } else if let Some((bytes, va, load, exclusive)) = atomic {
-                self.stats.fast_misses += 1;
+            } else if let Some(a @ (bytes, va, load, exclusive)) = atomic {
+                let tlb = self.fast.active_tlb();
+                self.stats.fast_misses += u64::from(tlb.atomic_miss(self.layout(), a));
                 self.refill(va, u64::from(bytes), load, exclusive, false);
+            } else if let Some((rt, load)) = maintenance {
+                let va = self.vm.state().reg(rt, false);
+                if !self.refill_firmware_slot(va, 1, load) {
+                    self.refill(va, 1, load, false, false);
+                }
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::Tier1JitEngine;
-    use fyrun_arm64::{CpuState, Interpreter, Invalidate, TranslationMode};
-    use fyrun_machine_arm64::platform::{RAM_BASE, machine::Arm64VcpuPlatform};
-    use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig};
-    use fyrun_types::{Gpa, GuestMemory, VmmError};
-
-    type Pair = (
-        Tier1JitEngine<Arm64VcpuPlatform>,
-        Interpreter<Arm64VcpuPlatform>,
-    );
-    const KBASE: u64 = 0xffff_ff80_0000_0000;
-    const STEP: u64 = 0x1000;
-
-    fn step_both((jit, vm): &mut Pair, n: u64) -> Result<(), VmmError> {
-        assert_eq!(jit.run(n)?.retired, n);
-        assert_eq!(vm.run(n)?.retired, n);
-        Ok(())
-    }
-
-    fn write_words(m: &Arm64Machine, pa: u64, words: &[u32]) -> Result<(), VmmError> {
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        m.memory().write_gpa(Gpa(pa), &bytes)
-    }
-
-    fn boot_pair(m: &Arm64Machine, mut s: CpuState) -> Result<Pair, VmmError> {
-        (s.sys.sctlr_el1, s.sys.mair_el1) = (1, 0xff);
-        s.sys.tcr_el1 = (2 << 32) | (2 << 30) | (25 << 16) | 25;
-        let cfg = m.config().exec_config;
-        let mut jit = Tier1JitEngine::new(cfg, m.vcpu_platform(0)?, 0)?;
-        let mut vm = Interpreter::new(cfg, TranslationMode::SoftTlb, m.vcpu_platform(0)?, 0)?;
-        jit.replace_state(s.clone())?;
-        vm.replace_state(s)?;
-        Ok((jit, vm))
-    }
-
-    /// Regression 2a: Targeted local & remote `TLBI ASIDE1` preserves other ASIDs + global `TTBR1`,
-    /// and targeted `TLBI VAE1` on a 4K granule preserves unrelated slots.
-    #[test]
-    fn targeted_local_and_remote_tlbi_aside1_and_vae1_4k() -> Result<(), VmmError> {
-        let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(2))?;
-        let base = RAM_BASE + 0x4_0000;
-        let pa = |n: u64| base + n * STEP;
-        let put = |p: u64, v: u64| m.memory().write_gpa(Gpa(p), &v.to_le_bytes());
-        for r in [0, 8, 16] {
-            put(pa(r), pa(r + 1) | 3)?;
-            put(pa(r + 1), pa(r + 2) | 3)?;
-        }
-        // TTBR1: code at pa(3) (KBASE+0), kernel data at pa(4) (KBASE+0x1000)
-        // ASID 1 (pa(8)): VA 0x4000 -> pa(11), VA 0x5000 -> pa(12); ASID 2 (pa(16)): VA 0x4000 -> pa(19)
-        for (p, v) in [
-            (pa(2), pa(3) | 0x703),
-            (pa(2) + 8, pa(4) | 0x703),
-            (pa(4), 0xaaaa),
-            (pa(10) + 32, pa(11) | 0xf03),
-            (pa(10) + 40, pa(12) | 0xf03),
-            (pa(11), 0x1111),
-            (pa(12), 0x1222),
-            (pa(18) + 32, pa(19) | 0xf03),
-            (pa(19), 0x2222),
-            (pa(20), 0x2999),
-            (pa(21), 0x1999),
-        ] {
-            put(p, v)?;
-        }
-        let (t1, t2) = ((1u64 << 48) | pa(8), (2u64 << 48) | pa(16));
-        // Code: LDR X5,[X10]; LDR X6,[X11]; LDR X7,[X12]; B -12
-        write_words(
-            &m,
-            pa(3),
-            &[0xf940_0145, 0xf940_0166, 0xf940_0187, 0x17ff_fffd],
-        )?;
-        let mut s = CpuState {
-            pc: KBASE,
-            ..Default::default()
-        };
-        (s.sys.ttbr1_el1, s.sys.ttbr0_el1) = (pa(0), t1);
-        (s.x[10], s.x[11], s.x[12]) = (0x4000, 0x5000, KBASE + 0x1000);
-        let mut pair = boot_pair(&m, s)?;
-        // Warm ASID 1 (0x4000, 0x5000, KBASE+0x1000) and switch to ASID 2 via MSR TTBR0.
-        step_both(&mut pair, 4)?;
-        // Switch to ASID 2, warm ASID 2, then remap ASID 2's VA 0x4000 -> pa(20) and broadcast ASIDE1 for ASID 2.
-        write_words(
-            &m,
-            pa(3) + 16,
-            &[0xd518_2001, 0xf940_0145, 0xd508_8742, 0xd518_2003],
-        )?;
-        // Run MSR TTBR0(t2); LDR X5,[0x4000]
-        for cpu in [pair.0.vm.native_entry().cpu, pair.1.native_entry().cpu] {
-            cpu.pc = KBASE + 16;
-            (cpu.x[1], cpu.x[2], cpu.x[3]) = (t2, 2 << 48, t1);
-        }
-        step_both(&mut pair, 2)?;
-        assert_eq!(pair.0.state().x[5], 0x2222);
-        put(pa(18) + 32, pa(20) | 0xf03)?;
-        // Local TLBI ASIDE1 for ASID 2, then MSR TTBR0 back to ASID 1.
-        let (inv0, miss0) = (
-            pair.0.stats().fast_invalidations,
-            pair.0.stats().fast_misses,
-        );
-        step_both(&mut pair, 2)?;
-        assert_eq!(pair.0.stats().fast_invalidations, inv0);
-        // Return to KBASE loop in ASID 1: ALL 3 loads (0x4000, 0x5000, kernel) MUST hit with 0 misses!
-        (
-            pair.0.vm.native_entry().cpu.pc,
-            pair.1.native_entry().cpu.pc,
-        ) = (KBASE, KBASE);
-        step_both(&mut pair, 4)?;
-        assert_eq!(
-            (
-                pair.0.state().x[5],
-                pair.0.state().x[6],
-                pair.0.state().x[7]
-            ),
-            (0x1111, 0x1222, 0xaaaa)
-        );
-        assert_eq!(pair.0.stats().fast_misses, miss0);
-        // Remote TLBI VAE1 for ASID 1 VA 0x4000 after remapping 0x4000 -> pa(21):
-        // VA 0x4000 sees 0x1999 (1 miss), while VA 0x5000 & kernel STILL hit!
-        put(pa(10) + 32, pa(21) | 0xf03)?;
-        m.tlbi_broadcast_hub()
-            .broadcast_tlbi(Invalidate::Va, (1 << 48) | (0x4000 >> 12));
-        let miss1 = pair.0.stats().fast_misses;
-        step_both(&mut pair, 4)?;
-        assert_eq!(
-            (
-                pair.0.state().x[5],
-                pair.0.state().x[6],
-                pair.0.state().x[7]
-            ),
-            (0x1999, 0x1222, 0xaaaa)
-        );
-        assert_eq!(pair.0.stats().fast_misses, miss1 + 1);
-        assert_eq!(pair.0.stats().fast_invalidations, inv0);
-        assert_eq!(pair.0.state(), pair.1.state());
-        Ok(())
-    }
-}
+mod tests;

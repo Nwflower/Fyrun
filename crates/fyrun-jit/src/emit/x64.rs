@@ -89,8 +89,11 @@ pub struct Encoder {
     pub(crate) exits: Vec<crate::exits::DeferredExit>,
     pub(crate) cold_sites: Vec<(Rel32, usize)>,
     pub(crate) ibtc_miss_sites: Vec<Rel32>,
+    pub(crate) up_probe_sites: Vec<Rel32>,
     pub(crate) pending: Option<bool>,
     pub(crate) staged: bool,
+    /// Established by a successful SP guard on this fall-through path only.
+    pub(crate) sp_aligned_16: bool,
     pub(crate) checked_fp: bool,
     pub(crate) checked_fpcr: bool,
     pub(crate) vectors: crate::xmm_cache::Vectors,
@@ -194,6 +197,38 @@ impl Encoder {
         );
     }
 
+    pub(crate) fn exchange(&mut self, base: Reg, src: Reg, bytes: u8, add: bool) {
+        // Memory XCHG is implicitly locked. XADD needs an explicit LOCK.
+        if add {
+            self.bytes.push(0xf0);
+        }
+        if bytes == 2 {
+            self.bytes.push(0x66);
+        }
+        let op: &[u8] = match (add, bytes) {
+            (true, 1) => &[0x0f, 0xc0],
+            (true, _) => &[0x0f, 0xc1],
+            (false, 1) => &[0x86],
+            (false, _) => &[0x87],
+        };
+        self.mem(bytes == 8, op, src as u8, base, 0, bytes == 1);
+    }
+
+    pub(crate) fn zero_extend(&mut self, r: Reg, bytes: u8) {
+        match bytes {
+            1 => self.rr(false, &[0x0f, 0xb6], r as u8, r, true),
+            2 => self.rr(false, &[0x0f, 0xb7], r as u8, r, false),
+            4 => self.mov(r, r, false),
+            8 => {}
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn locked_cmpxchg16b(&mut self, base: Reg) {
+        self.bytes.push(0xf0);
+        self.mem(true, &[0x0f, 0xc7], 1, base, 0, false);
+    }
+
     pub fn alu(&mut self, op: Alu, d: Reg, s: Reg, wide: bool) {
         self.rr(wide, &[1 + 8 * op as u8], s as u8, d, false);
     }
@@ -281,6 +316,17 @@ impl Encoder {
         self.rex(wide, 0, r, false);
         self.bytes.extend([0x0f, 0xc8 + (r as u8 & 7)]);
     }
+    /// CRC32 EAX, CL/CX/ECX or CRC32 RAX, RCX. Even the REX.W form
+    /// consumes only EAX as the seed and zero-extends the 32-bit result.
+    pub(crate) fn crc32c_ax_cx(&mut self, bytes: u8) {
+        debug_assert!(self.simd.sse42 && matches!(bytes, 1 | 2 | 4 | 8));
+        if bytes == 2 {
+            self.bytes.push(0x66);
+        }
+        self.bytes.push(0xf2);
+        let op = if bytes == 1 { 0xf0 } else { 0xf1 };
+        self.rr(bytes == 8, &[0x0f, 0x38, op], Reg::Ax as u8, Reg::Cx, false);
+    }
     pub(crate) fn scan_reverse(&mut self, r: Reg, wide: bool) {
         if self.simd.lzcnt {
             self.bytes.push(0xf3);
@@ -356,6 +402,7 @@ impl Encoder {
     }
     pub fn call(&mut self, r: Reg) {
         debug_assert!(self.volatile_gprs_empty());
+        self.sp_aligned_16 = false;
         self.rr(false, &[0xff], 2, r, false);
     }
     pub fn jmp_reg(&mut self, r: Reg) {
@@ -397,6 +444,7 @@ impl Encoder {
         self.cold_sites.push((site, self.label()));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn relocate(
         &mut self,
         hot_len: usize,
@@ -405,6 +453,7 @@ impl Encoder {
         leave: usize,
         pc_leave: usize,
         retry_leave: usize,
+        up_probe: usize,
     ) -> Result<(), VmmError> {
         let total = self.bytes.len();
         let address = |offset: usize| {
@@ -424,7 +473,9 @@ impl Encoder {
             Ok(())
         };
         for &(site, target) in &self.cold_sites {
-            if !(hot_len..total).contains(&target) || site.0 >= hot_len {
+            // Deferred TLB probes also branch cold-to-cold on a miss
+            // and cold-to-hot on a hit. Hot-local edges are patched inline.
+            if target >= total || (site.0 < hot_len && target < hot_len) {
                 return Err(VmmError::InvalidConfig("invalid JIT cold edge".into()));
             }
             relocate(site, address(target))?;
@@ -437,6 +488,9 @@ impl Encoder {
         }
         for &site in &self.ibtc_miss_sites {
             relocate(site, pc_leave)?;
+        }
+        for &site in &self.up_probe_sites {
+            relocate(site, up_probe)?;
         }
         Ok(())
     }

@@ -13,22 +13,9 @@ use fyrun_control::protocol::{
     VmInfoSnapshot,
 };
 use fyrun_host::IpcAddress;
-use fyrun_host::net::BoundPortForward;
 use fyrun_host::window::{AgentCursorState, WindowThread};
 use fyrun_machine_x86::{ControlServer, MachineControlHandle, X86NativeWindow};
 use fyrun_types::VmmError;
-
-/// Converts bound host port forwards into Control Plane wire payloads.
-pub(crate) fn to_forward_infos(forwards: &[BoundPortForward]) -> Vec<PortForwardInfo> {
-    forwards
-        .iter()
-        .map(|pf| PortForwardInfo {
-            proto: pf.proto.to_owned(),
-            host: pf.host.clone(),
-            guest: pf.guest,
-        })
-        .collect()
-}
 
 /// Decorates [`MachineControlHandle`] so RPC pointer actions drive the host window overlay.
 pub(crate) struct BootControlHandler {
@@ -41,6 +28,7 @@ pub(crate) struct BootControlHandler {
 }
 
 impl BootControlHandler {
+    #[cfg(windows)]
     pub fn new(
         inner: Arc<MachineControlHandle>,
         display: Option<(String, BootWindowHandles)>,
@@ -49,11 +37,10 @@ impl BootControlHandler {
         stop: Arc<AtomicBool>,
         escape: Arc<AtomicBool>,
     ) -> Result<Arc<Self>, VmmError> {
-        Self::build(
+        Self::with_native_window(
             inner,
             display,
-            None,
-            Arc::new(Mutex::new(AgentCursorState::default())),
+            (None, Arc::default()),
             args,
             priority,
             stop,
@@ -64,31 +51,7 @@ impl BootControlHandler {
     pub fn with_native_window(
         inner: Arc<MachineControlHandle>,
         display: Option<(String, BootWindowHandles)>,
-        native_window: Option<Arc<X86NativeWindow>>,
-        agent_cursor: Arc<Mutex<AgentCursorState>>,
-        args: &WindowArgs,
-        priority: bool,
-        stop: Arc<AtomicBool>,
-        escape: Arc<AtomicBool>,
-    ) -> Result<Arc<Self>, VmmError> {
-        Self::build(
-            inner,
-            display,
-            native_window,
-            agent_cursor,
-            args,
-            priority,
-            stop,
-            escape,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        inner: Arc<MachineControlHandle>,
-        display: Option<(String, BootWindowHandles)>,
-        native_window: Option<Arc<X86NativeWindow>>,
-        agent_cursor: Arc<Mutex<AgentCursorState>>,
+        (native_window, agent_cursor): (Option<Arc<X86NativeWindow>>, Arc<Mutex<AgentCursorState>>),
         args: &WindowArgs,
         priority: bool,
         stop: Arc<AtomicBool>,

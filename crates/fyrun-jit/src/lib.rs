@@ -29,5 +29,5 @@ mod xmm_cache;
 pub use cache::SharedCodeCache;
 pub use engine::{JitStats, Tier1JitEngine};
 pub use fyrun_arm64::CntvctFastPath;
-pub use fyrun_arm64::{ExitProfile, ExitReasonBucket};
+pub use fyrun_arm64::{DispatchBailReason, ExitEdge, ExitProfile, ExitReasonBucket};
 pub use ram::{JitPlatform, LeasedRam, Ram};

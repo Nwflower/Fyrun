@@ -73,6 +73,12 @@ impl Encoder {
         self.xmm_mem(0x66, 0xd6, src, base, disp);
     }
 
+    /// MOVLPD/MOVHPD transfer one qword without touching the other lane.
+    pub(crate) fn mov_qword_lane(&mut self, xmm: Xmm, base: Reg, high: bool, load: bool) {
+        let op = if high { 0x16 } else { 0x12 };
+        self.xmm_mem(0x66, op + u8::from(!load), xmm, base, 0);
+    }
+
     /// `MOVQ dst, src` (64-bit GPR -> XMM, zero-extending upper 64 bits).
     pub fn movq_to_xmm(&mut self, dst: Xmm, src: Reg) {
         self.simd_rr(0x66, true, &[0x0f, 0x6e], dst as u8, src as u8);
@@ -138,12 +144,62 @@ impl Encoder {
         self.xmm_rr(0x66, 0xd5, dst, src);
     }
 
+    pub(crate) fn pmulhw(&mut self, dst: Xmm, src: Xmm, signed: bool) {
+        self.xmm_rr(0x66, if signed { 0xe5 } else { 0xe4 }, dst, src);
+    }
+
+    pub(crate) fn pmuldq(&mut self, dst: Xmm, src: Xmm) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x38, 0x28], dst as u8, src as u8);
+    }
+
     pub fn pmuludq(&mut self, dst: Xmm, src: Xmm) {
         self.xmm_rr(0x66, 0xf4, dst, src);
     }
 
     pub fn pshufd(&mut self, dst: Xmm, src: Xmm, imm: u8) {
         self.xmm_rr(0x66, 0x70, dst, src);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn movss(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0xf3, 0x10, dst, src);
+    }
+
+    pub(crate) fn movsd(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0xf2, 0x10, dst, src);
+    }
+
+    pub(crate) fn shufpd(&mut self, dst: Xmm, src: Xmm, imm: u8) {
+        self.xmm_rr(0x66, 0xc6, dst, src);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pextrw(&mut self, dst: Reg, src: Xmm, imm: u8) {
+        self.simd_rr(0x66, false, &[0x0f, 0xc5], dst as u8, src as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pinsrw(&mut self, dst: Xmm, src: Reg, imm: u8) {
+        self.simd_rr(0x66, false, &[0x0f, 0xc4], dst as u8, src as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pextrb_sse41(&mut self, dst: Reg, src: Xmm, imm: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x14], src as u8, dst as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn pinsrb_sse41(&mut self, dst: Xmm, src: Reg, imm: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x20], dst as u8, src as u8);
+        self.bytes.push(imm);
+    }
+
+    pub(crate) fn insertps_sse41(&mut self, dst: Xmm, src: Xmm, imm: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x21], dst as u8, src as u8);
         self.bytes.push(imm);
     }
 
@@ -159,8 +215,21 @@ impl Encoder {
         self.xmm_rr(0x66, 0x61, dst, src);
     }
 
+    pub(crate) fn punpckhwd(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0x66, 0x69, dst, src);
+    }
+
     pub fn punpckldq(&mut self, dst: Xmm, src: Xmm) {
         self.xmm_rr(0x66, 0x62, dst, src);
+    }
+
+    pub(crate) fn punpckhdq(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0x66, 0x6a, dst, src);
+    }
+
+    pub(crate) fn shufps(&mut self, dst: Xmm, src: Xmm, imm: u8) {
+        self.simd_rr(0, false, &[0x0f, 0xc6], dst as u8, src as u8);
+        self.bytes.push(imm);
     }
 
     pub(crate) fn punpckhqdq(&mut self, dst: Xmm, src: Xmm) {
@@ -312,6 +381,20 @@ impl Encoder {
     /// SSSE3, dispatched only after a host feature check.
     pub(crate) fn pshufb(&mut self, dst: Xmm, src: Xmm) {
         self.simd_rr(0x66, false, &[0x0f, 0x38, 0x00], dst as u8, src as u8);
+    }
+
+    /// SSE4.1 `PEXTRD dst, src, lane`.
+    pub(crate) fn pextrd(&mut self, dst: Reg, src: Xmm, lane: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x16], src as u8, dst as u8);
+        self.bytes.push(lane);
+    }
+
+    /// SSE4.1 `PINSRD dst, src, lane`.
+    pub(crate) fn pinsrd(&mut self, dst: Xmm, src: Reg, lane: u8) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x3a, 0x22], dst as u8, src as u8);
+        self.bytes.push(lane);
     }
     pub(crate) fn pmovmskb(&mut self, dst: Reg, src: Xmm) {
         self.simd_rr(0x66, false, &[0x0f, 0xd7], dst as u8, src as u8);

@@ -1,5 +1,5 @@
 //! Scalar and atomic accesses to leased ARM64 guest RAM, shared by both execution engines.
-use crate::atomic::{self, AtomicOp};
+use crate::atomic::AtomicOp;
 use crate::atomic_ops;
 pub use crate::atomic_ops::lease_cas_pair;
 use fyrun_memory::RegionLease;
@@ -87,27 +87,9 @@ pub fn ram_atomic_rmw(
         ));
     }
     // SAFETY: scalar_ptr checked bounds and alignment; the read/write lease pins the backing.
-    let old = unsafe {
-        match op {
-            AtomicOp::Cas => atomic_ops::cas(ptr, compare, operand, bytes),
-            AtomicOp::Swp => atomic_ops::swap(ptr, operand, bytes),
-            AtomicOp::LdAdd => atomic_ops::fetch_add(ptr, operand, bytes),
-            AtomicOp::LdClr | AtomicOp::LdEor | AtomicOp::LdSet => {
-                let mut buf = [0u8; 8];
-                atomic_ops::load_aligned(ptr, &mut buf[..usize::from(bytes)]);
-                let mut cur = u64::from_le_bytes(buf);
-                loop {
-                    let next = atomic::compute_lse(op, cur, operand, bytes).1;
-                    let prev = atomic_ops::cas(ptr, cur, next, bytes);
-                    if prev == cur {
-                        break cur;
-                    }
-                    cur = prev;
-                }
-            }
-        }
-    };
-    Ok(Some(old))
+    Ok(Some(unsafe {
+        atomic_ops::atomic_ram_op(ptr, op, operand, compare, bytes)
+    }))
 }
 
 #[cfg(not(target_arch = "x86_64"))]

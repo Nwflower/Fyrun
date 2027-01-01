@@ -14,7 +14,6 @@ struct Walk {
     pa_bits: u8,
     epd: bool,
     hpd: bool,
-    use_pan: bool,
 }
 
 impl SystemRegisters {
@@ -27,7 +26,7 @@ impl SystemRegisters {
             }
     }
 
-    fn params(&self, addr: u64, kind: AccessKind, el: u8) -> Result<Walk, Trap> {
+    fn params(&self, addr: u64, kind: AccessKind, regime: u8) -> Result<Walk, Trap> {
         let tcr = self.tcr_el1;
         let upper = addr & (1 << 55) != 0;
         let (root, shift, sz, epd) = if upper {
@@ -79,7 +78,7 @@ impl SystemRegisters {
             page: va & !ones(shift),
             shift,
             asid,
-            el,
+            regime,
         };
         Ok(Walk {
             addr,
@@ -90,8 +89,6 @@ impl SystemRegisters {
             pa_bits,
             epd,
             hpd: tcr & (1 << (41 + u32::from(upper))) != 0,
-            // Fetch and data share a cache entry. PAN only masks data flags.
-            use_pan: el == 1,
         })
     }
 }
@@ -122,14 +119,17 @@ impl<P: Platform> Interpreter<P> {
             }
             return Ok((addr, 4096 - (addr as usize & 4095)));
         }
-        // LDTR/STTR use EL0 permissions and EL0 TLB tags, while keeping
-        // the current exception level and stack selection for faults.
+        // LDTR/STTR use EL0 permissions unless UAO selected privileged access.
+        // Fetch and data share entries, so fetch also tags the data permissions.
         let el = if self.unprivileged_access {
             0
         } else {
             self.cpu.pstate.el
         };
-        let walk = self.cpu.sys.params(addr, kind, el)?;
+        let walk = self
+            .cpu
+            .sys
+            .params(addr, kind, Tag::regime(el, self.cpu.pan))?;
         let tag = walk.tag;
         let cached = self
             .cache
@@ -186,8 +186,9 @@ impl<P: Platform> Interpreter<P> {
             return Ok((pa & !4095) | fixed | (2 << 7));
         }
         let el = u8::from(op & 2 == 0);
-        let mut walk = self.cpu.sys.params(addr, kind, el)?;
-        walk.use_pan = op & 4 != 0;
+        // AT walks directly for descriptor attributes. Only RP/WP apply PAN.
+        let regime = Tag::regime(el, op & 4 != 0 && self.cpu.pan);
+        let walk = self.cpu.sys.params(addr, kind, regime)?;
         if walk.epd {
             return Err(Trap::abort(kind, addr, 4));
         }
@@ -263,13 +264,14 @@ impl<P: Platform> Interpreter<P> {
         let device = attr & 0xf0 == 0;
         let user = d & (1 << 6) != 0 && table & 4 == 0;
         let writable = d & (1 << 7) == 0 && table & 8 == 0;
-        let accessible = w.tag.el == 1 || user;
-        let read = accessible && !(w.use_pan && self.cpu.pan && user);
+        let privileged = w.tag.regime != Tag::EL0;
+        let accessible = privileged || user;
+        let read = accessible && !(w.tag.regime == Tag::EL1_PAN1 && user);
         let write = read && writable;
-        let xn = if w.tag.el == 0 {
-            d & (1 << 54) != 0 || table & 2 != 0
-        } else {
+        let xn = if privileged {
             d & (1 << 53) != 0 || table & 1 != 0 || (user && writable)
+        } else {
+            d & (1 << 54) != 0 || table & 2 != 0
         };
         let wxn = sys.sctlr_el1 & (1 << 19) != 0 && accessible && writable;
         let execute = !device && !xn && !wxn;

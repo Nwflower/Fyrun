@@ -54,7 +54,10 @@ pub fn generate_edid(display: u32, mode: Option<DisplayMode>) -> Result<Vec<u8>,
         .ok_or_else(|| error("invalid fallback EDID display or timing"))?
     };
     first.dtd(&mut base[54..72], size);
-    if mode.refresh_hz == 120 && !extended && let Some(s) = slower {
+    if mode.refresh_hz == 120
+        && !extended
+        && let Some(s) = slower
+    {
         s.dtd(&mut base[72..90], size);
     } else {
         base[75] = 0x10; // dummy descriptor

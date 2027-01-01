@@ -7,7 +7,7 @@ use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
 use crate::shared::device_resources::ensure_distinct_disks;
 use fyrun_machine_arm64::platform::{
     boot_video::capture_boot_video_ppm,
-    session::{LaunchOptions, RunOptions, RunningSession, ServiceExit, WindowOptions},
+    session::{LaunchOptions, RunOptions, RunningSession, ServiceExit},
 };
 use fyrun_machine_arm64::{CpuState, ExitReason, SmpEngineKind, SmpRunOutcome};
 use fyrun_types::{Gpa, GuestMemory, VmmError};
@@ -143,7 +143,7 @@ fn run_with_watchdog(
         }
         let res = {
             let _guard = DoneGuard(&done);
-            telemetry::run(a.telemetry_log, a.cpus, |live| {
+            telemetry::run(a.telemetry_log, a.config.vcpu_count, |live| {
                 let options = RunOptions {
                     engine: a.engine,
                     trace: trace.clone(),
@@ -293,7 +293,7 @@ fn execute(
     validate_outputs_and_disks(&a)?;
     let initrd_range = plan.chosen.initrd_range;
     let mut writable_disks = Vec::new();
-    let backends =
+    let (backends, forwards) =
         super::devices::prepare_backends(&mut a, plan.chosen, library, &mut writable_disks)?;
     let stdio_control = matches!(
         a.control,
@@ -301,10 +301,8 @@ fn execute(
     );
     let launch = LaunchOptions {
         control: a.control.take(),
-        window: a.boot.window.requested().then(|| WindowOptions {
-            fullscreen: a.boot.window.fullscreen,
-            hotkey: a.boot.window.hotkey.take(),
-        }),
+        forwards,
+        window: a.boot.take_window(),
         native_display: a.boot.display,
         vsock: a.vsock_cid.map(|cid| (cid, a.vsock_socket.take())),
         console_port: a.devices.console.map(str::to_owned),
@@ -317,7 +315,10 @@ fn execute(
             kernel = super::args::install_xnu(machine, &a, &plan.image, plan.load_addr)?;
             // The sparse snapshot omits zero pages, including any cleared Mach-O segments.
             if a.load_state.is_some() {
-                zeros = vec![(fyrun_machine_arm64::platform::RAM_BASE, a.ram_size as usize)];
+                zeros = vec![(
+                    fyrun_machine_arm64::platform::RAM_BASE,
+                    a.config.platform.ram_size as usize,
+                )];
             }
         } else if !plan.image.is_empty() {
             if machine.fdt().len() != plan.fdt_len {
@@ -408,7 +409,7 @@ fn execute(
     let (summary, io_res) = serial.finish(deadline)?;
     let flush_res = flush_writable_disks(&writable_disks);
     let outcome = combine(combine(combine(run_res, detach_res), io_res), flush_res)?;
-    let collected = collect_states(&outcome, a.cpus)?;
+    let collected = collect_states(&outcome, a.config.vcpu_count)?;
     let stop_label = match stop_cause.load(Ordering::Acquire) {
         STOP_EXPECT => "expect",
         STOP_TIMEOUT => "timeout",
@@ -418,6 +419,14 @@ fn execute(
     if let Some(p) = a.save_state {
         save_snapshot(&machine, &collected, p)?;
     }
+    if let Some(path) = a.boot.screenshot {
+        let frame = machine.gpu_display(0)?;
+        if !frame.active {
+            return Err(err("--screenshot-out: inactive scanout 0"));
+        }
+        let png = frame.encode_png()?;
+        publish_with(path, "png", |out| out.write_all(&png).map_err(err))?;
+    }
     let (code, summary_reason) = classify_exit(&outcome, a.expect.is_some(), summary.matched)?;
     let (code, summary_reason) = if exit.reboot && a.expect.is_none() {
         (EXIT_REBOOT, ExitReason::SystemReset)
@@ -426,7 +435,7 @@ fn execute(
     };
     eprintln!(
         "[fyrun] ARM64 cpus={} engine={} {summary_reason:?} PL011={} matched={} stop={stop_label}",
-        a.cpus,
+        a.config.vcpu_count,
         engine_name(a.engine),
         summary.count,
         summary.matched,

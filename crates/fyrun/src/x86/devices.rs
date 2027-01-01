@@ -1,7 +1,6 @@
 //! Q35 policy for common CLI peripheral requests.
 use crate::shared::device_options::Options;
 use crate::shared::device_resources::{Console, Devices, local_mac};
-use fyrun_control::protocol::PortForwardInfo;
 use fyrun_devices::usb::UsbTrackpad;
 use fyrun_host::net::NetMode;
 use fyrun_machine_x86::{ConsoleConfig, Machine};
@@ -43,14 +42,6 @@ pub(super) fn guest_mac(opts: &Options<'_>) -> Option<[u8; 6]> {
 
 pub(super) fn open(opts: &Options<'_>) -> Result<Devices> {
     Devices::open(opts, guest_mac(opts))
-}
-
-pub(super) fn forwards(devices: &Devices) -> Vec<PortForwardInfo> {
-    devices
-        .net
-        .as_ref()
-        .map(|(net, _)| super::boot_control::to_forward_infos(net.bound_forwards()))
-        .unwrap_or_default()
 }
 
 pub(super) fn attach(

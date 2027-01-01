@@ -39,8 +39,11 @@ fn reader(m: &Arm64Machine, state: CpuState) -> Tier1JitEngine<Arm64VcpuPlatform
 
 #[test]
 fn remote_tlbi_remaps_then_revokes_without_discard() {
-    for tlbi in [0xd508_831f, 0xd508_8323] {
-        // VMALLE1IS, VAE1IS X3
+    for (tlbi, operand) in [
+        (0xd508_831f, 0),                // VMALLE1IS
+        (0xd508_8323, 0x21),             // VAE1IS X3
+        (0xd508_82a3, (1 << 46) | 0x20), // RVALE1IS X3, last page of a two-page range
+    ] {
         for user in [false, true] {
             let m = build_machine(TEST_RAM_MIB, 2);
             let put = |pa, value: u64| m.memory().write_gpa(Gpa(pa), &value.to_le_bytes()).unwrap();
@@ -68,7 +71,7 @@ fn remote_tlbi_remaps_then_revokes_without_discard() {
             };
             ap.x[1] = leaf;
             ap.x[2] = VECTOR_PA | 0x4c7;
-            ap.x[3] = 0x21;
+            ap.x[3] = operand;
             ap.x[4] = ap.x[2] | (1 << if user { 54 } else { 53 });
             write_words(
                 m.memory(),
@@ -180,19 +183,26 @@ fn sustained_tlbi_makes_progress_and_preserves_code() {
             std::thread::yield_now();
         }
         let start = hub.epoch();
-        let result = jit.run(512).unwrap();
+        let mut total_retired = 0u64;
+        while (total_retired < 512 || hub.epoch() == start) && Instant::now() < deadline {
+            let result = jit.run(512).unwrap();
+            assert_eq!(result.retired, 512);
+            total_retired += result.retired;
+            if hub.epoch() == start {
+                std::thread::yield_now();
+            }
+        }
         done.store(true, Ordering::Release);
         sender.join().unwrap();
         assert!(Instant::now() < deadline);
         assert!(hub.epoch() > start);
-        assert_eq!(result.retired, 512);
-        assert_eq!(jit.state().x[0], 272);
+        assert_eq!(jit.state().x[0], 16 + total_retired / 2);
         assert_eq!(jit.stats().cache_flushes, 0);
     });
 }
 
 /// Regression (a): PAC-only `HVC #0` preserves FastTlb & IBTC while updating PAC keys
-/// bit-for-bit vs Interpreter; non-PAC `HVC` and `TTBR0`/`SCTLR` writes still flush FastTlb.
+/// bit-for-bit vs Interpreter. Only the non-PAC HVC forces a full flush.
 #[test]
 fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
     let mk = || {
@@ -222,7 +232,7 @@ fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
         0xd63f_0120, // BLR X9         (must hit IBTC!)
         0xaa0d_03e0, // MOV X0, X13 (PSCI_VERSION — non-PAC HVC)
         0xd400_0002, // HVC #0         (must flush FastTlb!)
-        0xd518_1010, // MSR SCTLR_EL1, X16 (must flush FastTlb!)
+        0xd518_1010, // MSR SCTLR_EL1, X16 (unchanged)
         0xd518_200f, // MSR TTBR0_EL1, X15 (must isolate TTBR0)
         0xf940_01c8, // LDR X8, [X14]
     ];
@@ -253,6 +263,7 @@ fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
     let st0 = jit.stats();
     assert_eq!(vm.run(11).unwrap(), jit.run(11).unwrap());
     assert_eq!(jit.state(), vm.state());
+    assert_eq!(jit.stats().slow_steps, st0.slow_steps);
     assert!(jit.state().keys.ib != 0 && jit.state().keys.ia != 0);
     assert!(jit.state().x[4] != 0x20000 && jit.state().x[5] != 0x21000);
     assert_eq!(jit.stats().fast_invalidations, st0.fast_invalidations);
@@ -268,7 +279,7 @@ fn hvc_pac_key_rotation_preserves_fast_tlb_and_non_pac_hvc_flushes() {
         (jit.state(), jit.state().x[8]),
         (vm.state(), 0x1122_3344_5566_7788)
     );
-    assert!(jit.stats().fast_invalidations >= st0.fast_invalidations + 2);
+    assert_eq!(jit.stats().fast_invalidations, st0.fast_invalidations + 1);
 }
 
 /// Regression (b): MMIO read/write and page-crossing RAM load/store do not wipe unrelated FastTlb/IBTC.

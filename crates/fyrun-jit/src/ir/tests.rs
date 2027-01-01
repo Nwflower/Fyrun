@@ -20,7 +20,7 @@ fn emit(ir: &Ir, words: &[u32], guard: StoreGuard) -> Result<crate::compile::Blo
         &fyrun_arm64::CpuState::default(),
         crate::CntvctFastPath::Slow,
         guard == StoreGuard::None,
-        (false, false, false),
+        (false, false, false, false),
     );
     let mut block = crate::compile::Block::default();
     lower(

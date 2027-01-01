@@ -160,7 +160,8 @@ fn attach(
         };
         // SAFETY: --gpu-dylib explicitly trusts the pinned ABI and its threading contract.
         // The factory retains the module and receives the same config as the transport.
-        let factory = unsafe { native_gpu_factory_with_window(lib, cfg.clone(), opts, native_window) };
+        let factory =
+            unsafe { native_gpu_factory_with_window(lib, cfg.clone(), opts, native_window) };
         m.attach_gpu(cfg, Default::default(), factory)?;
     }
     Ok(())
@@ -314,8 +315,7 @@ fn execute(
         let handler = BootControlHandler::with_native_window(
             handle.clone(),
             window,
-            native_window,
-            agent_cursor,
+            (native_window, agent_cursor),
             &a.native,
             false,
             Arc::default(),
@@ -386,7 +386,7 @@ fn start(
         crate::shared::device_resources::ensure_distinct_disks(Some(left), Some(right))?;
     }
     let devices = super::devices::open(&a.devices)?;
-    let forwards = super::devices::forwards(&devices);
+    let forwards = devices.forwards();
     let agent_cursor = Arc::new(Mutex::new(AgentCursorState::default()));
     let native_window = (lib.is_some() && a.native.requested()).then(|| {
         X86NativeWindow::new(

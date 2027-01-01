@@ -5,7 +5,7 @@ use crate::CntvctFastPath;
 use crate::abi::*;
 use crate::emit::sse::Xmm::X0;
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
-use crate::tlb::{Layout, WRITE};
+use crate::tlb::{IC_CLEAN, Layout, READ, WRITE};
 use fyrun_arm64::arch as timer;
 use fyrun_arm64::{CpuState, Index, Instruction, Operand, Transfer};
 use fyrun_types::VmmError;
@@ -14,6 +14,15 @@ use std::sync::Arc;
 const CNTVCT: u16 = 0xdf02;
 const DCZ_BYTES: usize = 4 << fyrun_arm64::native::DCZ_BS;
 const _: () = assert!(DCZ_BYTES == 64);
+
+pub(crate) fn fp_sysreg_offset(read: bool, id: u16) -> Option<i32> {
+    match id {
+        // MSR FPCR must leave the block to invalidate checked_fpcr.
+        0xda20 if read => Some(FPCR),
+        0xda21 => Some(FPSR),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Source {
@@ -27,11 +36,13 @@ enum Source {
 pub(crate) struct SysMode {
     source: Source,
     pub(crate) user: bool,
+    pub(crate) fast_pac_hvc: bool,
     pub(crate) uao: bool,
     pub(crate) core_regs: bool,
-    spsel: bool,
     pub(crate) uma: bool,
+    uci: bool,
     pub(crate) check_irq: bool,
+    pub(crate) check_isr: bool,
     pub(crate) check_tlbi: bool,
     counters: u8,
     no_dze: bool,
@@ -43,7 +54,7 @@ impl SysMode {
         cpu: &CpuState,
         path: CntvctFastPath,
         lockfree_smp_store: bool,
-        (irq, check_tlbi, core_regs): (bool, bool, bool),
+        (irq, check_tlbi, core_regs, check_isr): (bool, bool, bool, bool),
     ) -> (Self, Option<Arc<dyn fyrun_arm64::CounterSource>>) {
         let (source, timer) = match path {
             CntvctFastPath::Slow => (Source::Slow, None),
@@ -54,6 +65,7 @@ impl SysMode {
             source,
             core_regs,
             lockfree_smp_store,
+            check_isr,
             check_tlbi,
             ..Default::default()
         };
@@ -63,8 +75,8 @@ impl SysMode {
     pub(crate) fn for_state(mut self, cpu: &CpuState, p: fyrun_arm64::Pstate, irq: bool) -> Self {
         self.user = p.el == 0;
         self.uao = cpu.uao;
-        self.spsel = p.spsel;
         self.uma = cpu.sys.sctlr_el1 & (1 << 9) != 0;
+        self.uci = cpu.sys.sctlr_el1 & (1 << 26) != 0;
         let counters = cpu.sys.cntkctl_el1 as u8 & 3;
         self.counters = if self.user { counters } else { 3 };
         self.no_dze = self.user && cpu.sys.sctlr_el1 & (1 << 14) == 0;
@@ -74,6 +86,10 @@ impl SysMode {
 
     pub(crate) fn allow_cache_zero(self) -> bool {
         !self.no_dze
+    }
+
+    pub(crate) fn allow_data_cache(self, invalidate_only: bool) -> bool {
+        !self.user || (!invalidate_only && self.uci)
     }
 }
 
@@ -117,6 +133,9 @@ pub(crate) fn decode_slow_insn(
             Some((bytes, cpu.reg(rn, true), false, false))
         }
         Some(Instruction::Atomic(a)) => Some((a.bytes, cpu.reg(a.rn, true), false, false)),
+        Some(Instruction::AtomicPair(p)) if p.kind == fyrun_arm64::PairKind::Cas => {
+            Some((p.bytes, cpu.reg(p.rn, true), false, false))
+        }
         Some(Instruction::Exclusive(t)) if word.is_some_and(|w| w & (1 << 23) == 0) => {
             Some((t.bytes, cpu.reg(t.rn, true), t.load, true))
         }
@@ -144,11 +163,13 @@ pub(crate) fn make_exec_ctx(
     policy: fyrun_arm64::PauthPolicy,
     smp: bool,
     cntvct: CntvctFastPath,
+    fast_pac_hvc: bool,
     lockfree_smp_store: bool,
     watch: bool,
-    polls: (bool, bool, bool),
+    polls: (bool, bool, bool, bool),
 ) -> (IbtcContext, Option<Arc<dyn fyrun_arm64::CounterSource>>) {
-    let (mode, timer) = SysMode::new(cpu, cntvct, lockfree_smp_store, polls);
+    let (mut mode, timer) = SysMode::new(cpu, cntvct, lockfree_smp_store, polls);
+    mode.fast_pac_hvc = fast_pac_hvc;
     let ctx = IbtcContext {
         el: cpu.pstate.el,
         mmu: cpu.sys.sctlr_el1 & 1 != 0,
@@ -209,7 +230,62 @@ pub(crate) extern "C" fn jit_cntvct_helper(ctx: &mut JitContext, id: u32) -> u64
     }
 }
 
+pub(crate) extern "C" fn jit_pac_hvc_helper(ctx: &mut JitContext) -> u32 {
+    if !fyrun_arm64::native::is_pac_hvc_fn(ctx.x[0]) {
+        return 0;
+    }
+    let Some(handler) = &ctx.pac_hvc else {
+        return 0;
+    };
+    let mut keys = ctx.pauth_keys();
+    match handler.handle_pac_hvc(ctx.vcpu as u16, &mut ctx.x, &mut keys) {
+        Ok(true) => {
+            ctx.keys = [keys.ia, keys.ib, keys.da, keys.db];
+            ctx.key_ga = keys.ga;
+            ctx.keys_dirty = true;
+            1
+        }
+        Ok(false) => 0,
+        Err(error) => {
+            ctx.sys_error = Some(error);
+            ctx.sys_failed = 1;
+            0
+        }
+    }
+}
+
 impl Encoder {
+    pub(crate) fn ic_ivau(&mut self, pc: u64, word: u32, rt: u8, layout: Layout) {
+        self.cache_probe(pc, word, rt, IC_CLEAN, layout);
+    }
+
+    pub(crate) fn data_cache(
+        &mut self,
+        pc: u64,
+        word: u32,
+        rt: u8,
+        invalidate_only: bool,
+        layout: Layout,
+    ) {
+        // IVAC checks write permission but never stores or breaks a reservation.
+        let perm = if invalidate_only { WRITE } else { READ };
+        self.cache_probe(pc, word, rt, perm, layout);
+    }
+
+    fn cache_probe(&mut self, pc: u64, word: u32, rt: u8, perm: u32, layout: Layout) {
+        // Preserve NZCV across the lookup and in the precise interpreter exit.
+        self.stage_flags();
+        self.get(Ax, rt, false);
+        let mut sites = crate::exits::Sites::default();
+        self.lookup(1, false, perm, layout, &mut sites);
+        self.defer(
+            crate::exits::Misses::plain(sites),
+            pc,
+            crate::exits::ExitAction::Retry(word),
+            0,
+        );
+    }
+
     pub(crate) fn cache_zero(
         &mut self,
         pc: u64,
@@ -221,7 +297,7 @@ impl Encoder {
         let mut misses = crate::exits::Misses::default();
         self.get(Ax, rt, false);
         self.immediate(Alu::And, Ax, -(DCZ_BYTES as i32));
-        self.fast_address_guarded(1, false, WRITE, layout, guard, &mut misses)?;
+        self.fast_address_guarded(DCZ_BYTES as u8, false, WRITE, layout, guard, &mut misses)?;
         self.record_access(misses, pc, word);
         if self.simd.avx2 {
             // VEX.128 VPXOR clears YMM0[255:128]; VMOVDQU stores 64 bytes in
@@ -259,6 +335,48 @@ impl Encoder {
         self.barrier_poll(pc.wrapping_add(4))
     }
 
+    // Only the inactive bank is current in memory. Re-selecting the live
+    // bank must leave SP_REG untouched, even after SP arithmetic.
+    fn switch_sp(&mut self, value: bool) {
+        let (save, load) = if value {
+            (SP_EL0, SP_EL1)
+        } else {
+            (SP_EL1, SP_EL0)
+        };
+        self.store(CTX, save, SP_REG, 8);
+        self.load(SP_REG, CTX, load, 8, false);
+        self.mem(false, &[0xc7], 0, CTX, SPSEL, false);
+        self.bytes.extend(u32::from(value).to_le_bytes());
+    }
+
+    pub(crate) fn select_sp(&mut self, value: bool) -> Result<(), VmmError> {
+        self.stage_flags();
+        self.sp_aligned_16 = false;
+        self.memory_imm32(Alu::Cmp, CTX, SPSEL, i8::from(value));
+        let done = self.jump(Some(Cc::Equal));
+        self.switch_sp(value);
+        self.patch(done, self.label())
+    }
+
+    fn select_sp_register(&mut self, rt: u8) -> Result<(), VmmError> {
+        if rt == 31 {
+            return self.select_sp(false);
+        }
+        self.stage_flags();
+        self.sp_aligned_16 = false;
+        self.get(Ax, rt, false);
+        self.alu_immediate(Alu::And, Ax, 1, false);
+        self.alu_mem(Alu::Cmp, Ax, CTX, SPSEL, false);
+        let same = self.jump(Some(Cc::Equal));
+        let to_el0 = self.jump(Some(Cc::Below)); // new < old iff 1 -> 0
+        self.switch_sp(true);
+        let done = self.jump(None);
+        self.patch(to_el0, self.label())?;
+        self.switch_sp(false);
+        self.patch(same, self.label())?;
+        self.patch(done, self.label())
+    }
+
     pub(crate) fn system(
         &mut self,
         mode: SysMode,
@@ -270,6 +388,32 @@ impl Encoder {
     ) -> Result<bool, VmmError> {
         let el1_core = !mode.user && mode.core_regs;
         let daif = mode.core_regs && (!mode.user || mode.uma);
+        if mode.core_regs
+            && let Some(offset) = fp_sysreg_offset(read, id)
+        {
+            self.stage_flags();
+            self.guard_fp(pc, word)?;
+            if !read {
+                self.get(Ax, rt, false);
+                if rt != 31 {
+                    self.alu_immediate(Alu::And, Ax, 0xf800_009f_u32 as i32, false);
+                }
+                self.store(CTX, FPSR, Ax, 4);
+            } else if rt != 31 {
+                let reg = self.allocate(rt, true);
+                self.load(reg, CTX, offset, 4, false);
+            }
+            return Ok(true);
+        }
+        if id == timer::ISR_EL1 && read && !mode.user && mode.check_isr {
+            self.stage_flags();
+            self.load(R11, CTX, ISR_PENDING, 8, false);
+            self.load(Ax, R11, 0, 4, false);
+            self.alu_immediate(Alu::And, Ax, 7, false);
+            self.slow_exit(Some(Cc::NotEqual), pc, word);
+            self.put(rt, false, Ax);
+            return Ok(true);
+        }
         if id == 0xc212 && read && el1_core {
             if rt != 31 {
                 let reg = self.allocate(rt, true);
@@ -284,7 +428,21 @@ impl Encoder {
             0xc200 if el1_core => SPSR_EL1,
             0xc201 if el1_core => ELR_EL1,
             // Only EL1h can access the inactive bank. EL1t must trap.
-            0xc208 if el1_core && mode.spsel => SP_EL0,
+            0xc208 if el1_core => {
+                self.stage_flags();
+                self.memory_imm32(Alu::Cmp, CTX, SPSEL, 0);
+                self.slow_exit(Some(Cc::Equal), pc, word);
+                SP_EL0
+            }
+            0xc210 if el1_core => {
+                if !read {
+                    self.select_sp_register(rt)?;
+                } else if rt != 31 {
+                    let reg = self.allocate(rt, true);
+                    self.load(reg, CTX, SPSEL, 4, false);
+                }
+                return Ok(true);
+            }
             0xc290 if el1_core => ESR_EL1,
             0xc300 if el1_core => FAR_EL1,
             0xc600 if read && el1_core => VBAR_EL1,
@@ -345,10 +503,7 @@ impl Encoder {
         Ok(true)
     }
 
-    fn timer_read(&mut self, pc: u64, word: u32, id: u16) -> Result<(), VmmError> {
-        self.stage_flags();
-        // Evict only volatile vector mappings. SysV also clobbers two
-        // guest GPR mappings (RSI and RDI). R10 holds the context on both.
+    fn evict_volatile_vectors(&mut self) {
         let volatile = if cfg!(windows) {
             3
         } else {
@@ -357,6 +512,32 @@ impl Encoder {
         for &xmm in &crate::xmm_cache::HOST[..volatile] {
             self.borrow_scratch(xmm);
         }
+    }
+
+    pub(crate) fn pac_hvc(&mut self, pc: u64, word: u32) {
+        self.stage_flags();
+        self.evict_volatile_vectors();
+        // The handler sees the complete GPR file and may replace X0, X2 and X3.
+        std::mem::take(&mut self.regs).spill(self);
+        self.store(CTX, slot(0), X0_REG, 8);
+        self.push(CTX); // align RSP
+        #[cfg(windows)]
+        self.immediate(Alu::Sub, Sp, 32);
+        self.mov(ARG, CTX, true);
+        self.load(Ax, CTX, PAC_HVC_FN, 8, false);
+        self.call(Ax);
+        #[cfg(windows)]
+        self.immediate(Alu::Add, Sp, 32);
+        self.pop(CTX);
+        self.test_zero(Ax, false);
+        self.slow_exit(Some(Cc::Equal), pc, word);
+        self.load(X0_REG, CTX, slot(0), 8, false);
+    }
+
+    fn timer_read(&mut self, pc: u64, word: u32, id: u16) -> Result<(), VmmError> {
+        self.stage_flags();
+        self.evict_volatile_vectors();
+        // SysV also clobbers two guest GPR mappings (RSI and RDI).
         self.push(CTX); // align RSP
         #[cfg(windows)]
         {
@@ -390,12 +571,24 @@ impl Encoder {
 
 #[cfg(test)]
 mod tests {
+    mod fp;
+    mod pac_hvc;
+    mod spsel;
+
     use crate::Tier1JitEngine;
     use fyrun_arm64::Invalidate;
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
     use fyrun_types::{Gpa, GuestMemory, VmmError};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
+
+    fn machine(code: &[u32], vcpus: u16) -> Result<Arm64Machine, VmmError> {
+        let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(vcpus))?;
+        let bytes: Vec<_> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+        m.memory()
+            .write_gpa(Gpa(m.initial_cpu_state().pc), &bytes)?;
+        Ok(m)
+    }
 
     type Rendezvous = (Sender<()>, Receiver<()>);
     thread_local! {

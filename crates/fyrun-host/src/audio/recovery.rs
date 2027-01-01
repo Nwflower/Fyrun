@@ -39,6 +39,7 @@ impl<T> Endpoint<T> {
         }
     }
 
+    #[cfg(windows)]
     pub fn lost() -> Self {
         Self {
             current: None,

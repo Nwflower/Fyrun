@@ -1,7 +1,7 @@
 //! Live `fyrun-gpu-reims::ReimsGpu` PCIe transport endpoint wired into the ARM64 `vmapple` machine.
 use crate::platform::hv_adapter::Arm64HypervisorVm;
 use crate::platform::irq::pci_requester_id;
-use crate::platform::{NativeArm64GpuLibrary, pcie::PciHost};
+use crate::platform::{NativeArm64GpuLibrary, NativeArm64ReimsGpuBackend, pcie::PciHost};
 use fyrun_core::bus::DeviceBus;
 use fyrun_gpu_reims::{BackendFactory, DoorbellOptions, MockReimsGpuBackend, ReimsGpu};
 use fyrun_memory::GuestMemoryManager;
@@ -16,6 +16,7 @@ pub struct ReimsGpuEndpoint {
     gpu: Arc<ReimsGpu>,
     irq: Arc<dyn IrqSink>,
     mock: Option<Arc<MockReimsGpuBackend>>,
+    native: Option<Arc<NativeArm64ReimsGpuBackend>>,
     quiesced: AtomicBool,
 }
 
@@ -87,8 +88,11 @@ impl ReimsGpuEndpoint {
         } else {
             None
         };
-        let factory = library.factory(config.clone(), ram);
-        Self::build_gpu(slot, bus, mem, pci, config, factory)
+        let captured: Arc<OnceLock<Arc<NativeArm64ReimsGpuBackend>>> = Arc::new(OnceLock::new());
+        let factory = library.factory(config.clone(), ram, Some(captured.clone()));
+        let mut endpoint = Self::build_gpu(slot, bus, mem, pci, config, factory)?;
+        endpoint.native = captured.get().cloned();
+        Ok(endpoint)
     }
 
     fn config(platform: &VmapplePlatformConfig) -> ReimsGpuConfig {
@@ -133,6 +137,7 @@ impl ReimsGpuEndpoint {
             gpu,
             irq,
             mock: None,
+            native: None,
             quiesced: AtomicBool::new(false),
         })
     }
@@ -148,6 +153,25 @@ impl ReimsGpuEndpoint {
 
     pub fn mock_backend(&self) -> Option<&Arc<MockReimsGpuBackend>> {
         self.mock.as_ref()
+    }
+
+    pub fn native_display(
+        &self,
+        index: u32,
+    ) -> Option<Result<fyrun_devices::virtio::GpuDisplay, VmmError>> {
+        let native = self.native.as_ref()?;
+        Some(
+            native
+                .read_display_frame(index)
+                .map(|frame| fyrun_devices::virtio::GpuDisplay {
+                    width: frame.width,
+                    height: frame.height,
+                    active: true,
+                    frame_count: frame.frame_count,
+                    rgba: frame.rgba.into(),
+                    cursor: Default::default(),
+                }),
+        )
     }
 
     pub(crate) fn is_quiesced(&self) -> bool {

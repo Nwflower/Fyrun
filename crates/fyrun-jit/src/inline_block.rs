@@ -138,7 +138,7 @@ pub(super) fn flatten<'a>(
                     Ok(Instruction::Eret
                         | Instruction::Svc(_)
                         | Instruction::Smc(_)
-                        | Instruction::Hvc(_)
+                        | Instruction::Hvc(1..)
                         | Instruction::Wfi)
                 );
             nodes.push(node);
@@ -188,7 +188,7 @@ mod tests {
         let mut jit = Tier1JitEngine::new(cfg, m.vcpu_platform(0)?, 0)?;
         vm.replace_state(cpu.clone())?;
         jit.replace_state(cpu)?;
-        jit.vm.set_el0_trace(trace);
+        jit.set_el0_trace(trace);
         assert_eq!(vm.run(budget)?, jit.run(budget)?);
         assert_eq!(vm.state(), jit.state());
         Ok(jit)
@@ -263,8 +263,12 @@ mod tests {
         ] {
             let mut cpu = CpuState::default();
             cpu.pstate.daif = daif;
-            let (mode, _) =
-                SysMode::new(&cpu, crate::CntvctFastPath::Slow, false, (irq, tlbi, false));
+            let (mode, _) = SysMode::new(
+                &cpu,
+                crate::CntvctFastPath::Slow,
+                false,
+                (irq, tlbi, false, false),
+            );
             let block = compile(
                 0,
                 &[ADD, 0x17ff_ffff],

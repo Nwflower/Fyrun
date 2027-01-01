@@ -202,6 +202,8 @@ fn range_and_outer_forms_evict_a_stale_non_global_mapping() {
                 (1, 1 | 5) => Invalidate::Va,
                 (1, 2) => Invalidate::Asid,
                 (1, 3 | 7) => Invalidate::AllAsidsVa,
+                (2 | 5 | 6, 1 | 5) => Invalidate::VaRange,
+                (2 | 5 | 6, 3 | 7) => Invalidate::AllAsidsVaRange,
                 _ => Invalidate::All,
             };
             assert_eq!(
