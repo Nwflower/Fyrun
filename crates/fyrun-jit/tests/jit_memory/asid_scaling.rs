@@ -155,24 +155,21 @@ fn replacing_ttbr0_refreshes_same_way_for_a0_and_banks_distinct_roots_for_a1() {
         let mut a = Asm::new();
         load(&mut a, 1);
         for i in [1, 2, 1] {
-            // PAN transitions flush the interpreter translations while preserving
-            // the PAN=0 FastTLB bank. TLBI here would hide a stale native hit.
             a.emit(0xd500_419f);
             a.emit(0xd500_409f);
             switch(&mut a, if a1 { i as u16 } else { 1 }, i);
             a.emit(LOAD);
         }
         let mut pair = Pair::new(a, 2, a1);
+        // Keep the mapping identical across roots that share an ASID. Fast misses
+        // reveal whether the JIT refreshed or reused its bank on each root switch.
+        for m in [pair.vm.platform(), pair.jit.platform()] {
+            put(m, leaf(2), data(1) | 0xf03);
+        }
         assert_eq!(pair.run(5), 1);
-        assert_eq!(
-            pair.run(7),
-            0,
-            "PAN round-trip alone retains the fast entry"
-        );
+        assert_eq!(pair.run(7), 0, "PAN round-trip retains the bank");
         assert_eq!(pair.run(7), 1);
-        assert_eq!(pair.vm.state().x[5], 2);
-        let expected_return_misses = u64::from(!a1);
-        assert_eq!(pair.run(7), expected_return_misses);
+        assert_eq!(pair.run(7), u64::from(!a1));
         assert_eq!(pair.vm.state().x[5], 1);
     }
 }
@@ -414,22 +411,23 @@ fn ttbr1_same_value_is_noop_and_a0_change_flushes_upper() {
             before.fast_invalidations
         );
     }
-    // With A1=0, changing TTBR1_EL1 baddr MUST flush upper-half entries and never serve stale data.
-    // PAN transitions flush the interpreter SoftTlb while preserving JIT's PAN=0 bank so a missing
-    // flush in JIT's on_ttbr1_write would expose stale 0xaa00.
+    // With A1=0, check the FastTLB flush at the root write. The guest issues
+    // TLBI before accessing the remapped VA under the same ASID.
     let mut a = Asm::new();
     a.emit(LOAD_K);
     a.emit(0xd500_419f); // MSR PAN, #1
     a.emit(0xd500_409f); // MSR PAN, #0
     a.msr(0xc101, 1);
+    a.emit(0xd508_875f); // TLBI ASIDE1, XZR (ASID 0)
     a.emit(LOAD_K);
     let code = a.finish();
     let mut pair = a1_pair(&code, 2, 1, false, kroot(0), root(1), &[(1, kroot(1))]);
     assert_eq!(pair.run(1), 1);
     assert_eq!(pair.jit.state().x[6], 0xaa00);
     let inv0 = pair.jit.stats().fast_invalidations;
-    assert_eq!(pair.run(4), 1);
+    assert_eq!(pair.run(3), 0);
     assert_eq!(pair.jit.stats().fast_invalidations, inv0 + 1);
+    assert_eq!(pair.run(2), 1);
     assert_eq!(pair.jit.state().x[6], 0xaa01);
 }
 

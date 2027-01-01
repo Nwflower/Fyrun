@@ -34,7 +34,7 @@ const LDR: u32 = 0xf9400020;
 const STR: u32 = 0xf9000020;
 
 #[test]
-fn toggling_pan_flushes_hot_native_permissions_and_ldtr_sttr_use_el0() {
+fn toggling_pan_selects_native_permissions_and_ldtr_sttr_use_el0() {
     for access in [LDR, STR] {
         let words = [
             LDR,

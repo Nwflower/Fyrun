@@ -81,11 +81,7 @@ impl<P: Platform> Interpreter<P> {
         self.cpu_profile = profile;
     }
     pub(crate) fn set_pan(&mut self, value: bool) {
-        if self.cpu.pan != value {
-            self.cpu.pan = value;
-            self.invalidate_all();
-            self.stats.tlb_invalidations += 1;
-        }
+        self.cpu.pan = value;
     }
     pub fn state(&self) -> &CpuState {
         &self.cpu

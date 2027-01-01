@@ -481,10 +481,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         drop(guard);
         drop(fast_guard);
         let _ = &fw;
-        if ret.pan_changed {
-            // SoftTLB permissions are PAN-dependent. No interpreter lookup occurs inside RX.
-            self.vm.invalidate_all();
-        }
         Ok(Some((ret, use_empty)))
     }
 

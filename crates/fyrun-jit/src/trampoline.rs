@@ -23,7 +23,6 @@ pub(super) struct Return {
     pub error: Option<fyrun_types::VmmError>,
     pub retired: u64,
     pub steps: u64,
-    pub pan_changed: bool,
     pub slow: Option<u32>,
 }
 
@@ -137,7 +136,6 @@ pub(super) fn enter(
     }
     drop(guard);
     let mut result = finish_persistent(ctx, initial_budget, cpu);
-    result.pan_changed = traps.is_some_and(|s| s.pan_changed);
     result.retired -= args.stats.exceptions.wrapping_sub(before);
     result
 }
@@ -148,7 +146,6 @@ fn finish_persistent(ctx: &mut JitContext, initial_budget: u64, cpu: &mut CpuSta
     Return {
         error: ctx.exclusive_error.take().or_else(|| ctx.sys_error.take()),
         steps: initial_budget - ctx.budget_remaining,
-        pan_changed: false,
         retired: initial_budget - ctx.budget_remaining,
         slow: ctx.slow.checked_sub(1).map(|w| w as u32),
     }

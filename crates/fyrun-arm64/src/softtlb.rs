@@ -7,7 +7,18 @@ pub struct Tag {
     pub page: u64,
     pub shift: u8,
     pub asid: u16,
-    pub el: u8,
+    pub regime: u8,
+}
+
+impl Tag {
+    pub const EL0: u8 = 0;
+    pub const EL1_PAN0: u8 = 1;
+    pub const EL1_PAN1: u8 = 2;
+
+    /// Encode the effective EL (0 or 1) and PAN without adding a lookup field.
+    pub const fn regime(el: u8, pan: bool) -> u8 {
+        el << pan as u8
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -124,13 +135,13 @@ impl Table {
         }
         let before = self.occupied;
         if kind == Invalidate::Va {
-            // Set selection ignores EL. Global tags are indexed with ASID zero.
+            // Set selection ignores the regime. Global tags are indexed with ASID zero.
             for shift in [12, 14] {
                 let i = self.index(Tag {
                     page: va,
                     shift,
                     asid,
-                    el: 0,
+                    regime: Tag::EL0,
                 });
                 self.invalidate_set(i, kind, va, asid);
             }
@@ -286,7 +297,7 @@ mod tests {
         page: 0x4000,
         shift: 12,
         asid: 0,
-        el: 1,
+        regime: Tag::EL1_PAN0,
     };
 
     fn fill(vm: &mut Interpreter<&GuestMemoryManager>, page: u64, asid: u16, global: bool) {
@@ -325,7 +336,7 @@ mod tests {
                     page,
                     shift,
                     asid,
-                    el: (seed & 1) as u8,
+                    regime: (seed % 3) as u8,
                 };
                 let mut entry = Entry {
                     tag,
@@ -431,7 +442,7 @@ mod tests {
             let tag = Tag {
                 page: 0xffff_ff80_0000_0000,
                 shift,
-                el: 1,
+                regime: Tag::EL1_PAN0,
                 asid: 7,
             };
             let operand = |offset: u64| {
@@ -507,11 +518,11 @@ mod tests {
         vm.invalidate_all();
         check(&vm, false, 7, 0);
         fill(&mut vm, 0x5000, 1, false);
-        vm.set_pan(true); // one translation plus the PAN transition
         vm.set_pan(true);
-        check(&vm, false, 9, 0);
+        vm.set_pan(true);
+        check(&vm, true, 7, 1);
         vm.set_pan(false);
-        check(&vm, false, 10, 0);
+        check(&vm, true, 7, 1);
         Ok(())
     }
 }
