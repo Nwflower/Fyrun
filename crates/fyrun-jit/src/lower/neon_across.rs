@@ -49,7 +49,7 @@ impl Encoder {
         }
     }
 
-    fn byte_mask(&mut self, mask: u8) {
+    pub(crate) fn byte_mask(&mut self, mask: u8) {
         self.imm(Ax, u64::from(u32::from_ne_bytes([mask; 4])));
         self.splat_gpr(X2, Ax, 32);
     }

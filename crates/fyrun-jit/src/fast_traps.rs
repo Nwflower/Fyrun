@@ -136,7 +136,12 @@ impl<'a> FastTrapState<'a> {
         next.layout.check_sp = sys.sctlr_el1 & if p.el == 0 { 16 } else { 8 } != 0;
         next.mode = next.mode.for_state(cpu, p, self.irq.is_some());
         // SAFETY: enter owns the banks. A shared lookup leaves RX pointers valid on bail.
-        let slot = unsafe { &*self.fast }.cached((sys.asid(ttbr), ttbr), next)?;
+        let tag = super::tlb::asid_banks::BankTag {
+            asid: sys.asid(ttbr),
+            ttbr0: ttbr,
+            ttbr1: sys.ttbr1_el1,
+        };
+        let slot = unsafe { &*self.fast }.cached(tag, next)?;
         let enabled = super::abi::irq_mask(p.daif);
         if eret {
             if enabled != 0

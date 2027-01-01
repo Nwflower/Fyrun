@@ -13,7 +13,7 @@ pub(super) mod mem_ext;
 pub(super) mod neon;
 mod neon_across;
 mod neon_ext;
-mod neon_fp_idx;
+pub(super) mod neon_fp_idx;
 pub(super) mod pauth;
 pub(super) mod sys;
 #[cfg(test)]
