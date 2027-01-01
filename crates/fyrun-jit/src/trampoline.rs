@@ -23,7 +23,6 @@ pub(super) struct Return {
     pub error: Option<fyrun_types::VmmError>,
     pub retired: u64,
     pub steps: u64,
-    pub pan_changed: bool,
     pub slow: Option<u32>,
 }
 
@@ -40,6 +39,7 @@ pub(super) struct TrampolineArgs<'a> {
     pub excl_active: u32,
     pub ram: Ram<'a>,
     pub irq_pending: &'a Option<Arc<AtomicU32>>,
+    pub isr_pending: &'a Option<Arc<AtomicU32>>,
     pub monitor: &'a fyrun_arm64::atomic::ExclusiveMonitor,
     pub tlbi_epoch: Option<(&'a AtomicU64, u64)>,
     pub policy: PauthPolicy,
@@ -50,6 +50,7 @@ pub(super) struct TrampolineArgs<'a> {
 impl TrampolineArgs<'_> {
     fn prepare(&mut self, ctx: &mut JitContext, cpu: &mut CpuState, sync_v: bool) {
         let irq = self.irq_pending.as_deref().unwrap_or(&ZERO_IRQ_FLAG);
+        let isr = self.isr_pending.as_deref().unwrap_or(&ZERO_IRQ_FLAG);
         let (tlbi_ptr, tlbi_seen) = self.tlbi_epoch.unwrap_or((&ZERO_EPOCH_FLAG, 0));
         ctx.budget_remaining = self.budget;
         ctx.retired_base = self.stats.retired.wrapping_add(self.budget);
@@ -65,6 +66,7 @@ impl TrampolineArgs<'_> {
         ctx.x = cpu.x;
         ctx.sp = cpu.sp();
         ctx.irq_pending = irq.as_ptr();
+        ctx.isr_pending = isr.as_ptr();
         ctx.excl_lines = self.monitor.reserved_lines_ptr().cast();
         ctx.vcpu = usize::from(self.vcpu);
         ctx.residents = self.monitor.resident_ptr(ctx.vcpu);
@@ -137,7 +139,6 @@ pub(super) fn enter(
     }
     drop(guard);
     let mut result = finish_persistent(ctx, initial_budget, cpu);
-    result.pan_changed = traps.is_some_and(|s| s.pan_changed);
     result.retired -= args.stats.exceptions.wrapping_sub(before);
     result
 }
@@ -148,7 +149,6 @@ fn finish_persistent(ctx: &mut JitContext, initial_budget: u64, cpu: &mut CpuSta
     Return {
         error: ctx.exclusive_error.take().or_else(|| ctx.sys_error.take()),
         steps: initial_budget - ctx.budget_remaining,
-        pan_changed: false,
         retired: initial_budget - ctx.budget_remaining,
         slow: ctx.slow.checked_sub(1).map(|w| w as u32),
     }

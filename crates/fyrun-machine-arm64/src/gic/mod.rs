@@ -39,7 +39,7 @@ pub struct GicV3 {
     mem: Arc<dyn GuestMemory>,
     wake: OnceLock<Arc<VcpuWake>>,
     irq_flags: Vec<Arc<AtomicU32>>,
-    poll_flags: Vec<AtomicU32>,
+    poll_flags: Vec<Arc<AtomicU32>>,
 }
 
 impl GicV3 {
@@ -52,7 +52,9 @@ impl GicV3 {
         let irq_flags = (0..vcpu_count)
             .map(|_| Arc::new(AtomicU32::new(0)))
             .collect();
-        let poll_flags = (0..vcpu_count).map(|_| AtomicU32::new(0)).collect();
+        let poll_flags = (0..vcpu_count)
+            .map(|_| Arc::new(AtomicU32::new(0)))
+            .collect();
         Ok(Arc::new(Self {
             v2m: OnceLock::new(),
             state: Mutex::new(GicState::new(usize::from(vcpu_count))),
@@ -75,6 +77,11 @@ impl GicV3 {
     /// JIT guard hint. Bit 0 signals IRQ, bit 1 signals FIQ.
     pub fn irq_flag(&self, vcpu: u16) -> Option<Arc<AtomicU32>> {
         self.irq_flags.get(usize::from(vcpu)).cloned()
+    }
+
+    /// JIT fast-path hint for `ISR_EL1`. Bits 0..=2 signal IRQ, FIQ, and pending LPIs.
+    pub fn isr_flag(&self, vcpu: u16) -> Option<Arc<AtomicU32>> {
+        self.poll_flags.get(usize::from(vcpu)).cloned()
     }
 
     fn refresh_flags(&self, st: &GicState) {

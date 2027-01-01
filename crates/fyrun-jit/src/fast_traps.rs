@@ -14,7 +14,6 @@ pub(super) struct FastTrapState<'a> {
     irq: Option<&'a AtomicU32>,
     context: IbtcContext,
     core_regs: bool,
-    pub pan_changed: bool,
 }
 
 impl<'a> FastTrapState<'a> {
@@ -35,7 +34,6 @@ impl<'a> FastTrapState<'a> {
             irq: args.irq_pending.as_deref(),
             context,
             core_regs: args.core_regs,
-            pan_changed: false,
         })
     }
 
@@ -180,10 +178,6 @@ impl<'a> FastTrapState<'a> {
             ctx.nzcv = std::array::from_fn(|i| (p.nzcv >> i) & 1);
             stats.tlb_invalidations += u64::from(auth);
         }
-        if pan != cpu.pan {
-            self.pan_changed = true;
-            stats.tlb_invalidations += 1;
-        }
         cpu.sp_el0 = ctx.sp_el0;
         cpu.put(31, true, ctx.sp);
         (cpu.pstate, cpu.sys.ttbr0_el1, cpu.pan, cpu.uao) = (p, ttbr, pan, uao);
@@ -244,6 +238,8 @@ pub(super) mod tests {
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig};
     use fyrun_types::{Gpa, GuestMemory, VmmError};
     use std::sync::Arc;
+
+    mod pan;
 
     const K: u64 = 0xffff_ff80_0000_0000;
     const U: u64 = 0x4000;

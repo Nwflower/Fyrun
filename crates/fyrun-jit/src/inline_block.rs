@@ -263,8 +263,12 @@ mod tests {
         ] {
             let mut cpu = CpuState::default();
             cpu.pstate.daif = daif;
-            let (mode, _) =
-                SysMode::new(&cpu, crate::CntvctFastPath::Slow, false, (irq, tlbi, false));
+            let (mode, _) = SysMode::new(
+                &cpu,
+                crate::CntvctFastPath::Slow,
+                false,
+                (irq, tlbi, false, false),
+            );
             let block = compile(
                 0,
                 &[ADD, 0x17ff_ffff],

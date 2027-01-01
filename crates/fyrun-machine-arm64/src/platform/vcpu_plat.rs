@@ -253,6 +253,9 @@ impl Platform for PlatformContext {
     fn irq_flag(&self, vcpu: u16) -> Option<Arc<AtomicU32>> {
         self.gic.irq_flag(vcpu)
     }
+    fn isr_flag(&self, vcpu: u16) -> Option<Arc<AtomicU32>> {
+        self.gic.isr_flag(vcpu)
+    }
     fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
         Some(&self.monitor)
     }

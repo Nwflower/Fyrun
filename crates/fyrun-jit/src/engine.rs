@@ -47,6 +47,7 @@ pub struct Tier1JitEngine<P> {
     pub(super) up_active: OnceCell<Arc<AtomicU32>>,
     pub(super) tlbi_sync: Option<(Arc<fyrun_arm64::coherence::TlbiBroadcast>, Arc<AtomicU64>)>,
     pub(super) irq_flag: Option<Arc<AtomicU32>>,
+    pub(super) isr_flag: Option<Arc<AtomicU32>>,
     pub(super) window: Option<Window>,
     pub(super) fw_window: Option<Window>,
     pub(super) fw_ptr: Option<usize>,
@@ -114,6 +115,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let simd = Simd::detect(fyrun_types::HostSimdCap::Auto);
         Ok(Self {
             irq_flag: vm.platform().irq_flag(vcpu),
+            isr_flag: vm.platform().isr_flag(vcpu),
             remote_tlbi_epoch: vm.tlbi_epoch(),
             vm,
             cache,
@@ -468,6 +470,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 excl_active,
                 ram,
                 irq_pending: &self.irq_flag,
+                isr_pending: &self.isr_flag,
                 monitor: &self.monitor,
                 tlbi_epoch: self
                     .tlbi_sync
@@ -481,10 +484,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         drop(guard);
         drop(fast_guard);
         let _ = &fw;
-        if ret.pan_changed {
-            // SoftTLB permissions are PAN-dependent. No interpreter lookup occurs inside RX.
-            self.vm.invalidate_all();
-        }
         Ok(Some((ret, use_empty)))
     }
 

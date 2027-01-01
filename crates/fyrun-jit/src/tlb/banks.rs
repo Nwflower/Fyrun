@@ -125,7 +125,7 @@ fn soft_lookup(
     let tag = Tag {
         page: normalized & (u64::MAX << shift),
         shift,
-        el,
+        regime: Tag::regime(el, cpu.pan),
         asid,
     };
     soft?.lookup(tag, kind, &mut ExecutionStats::default())

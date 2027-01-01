@@ -145,6 +145,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 self.irq_flag.is_some(),
                 self.tlbi_sync.is_some(),
                 P::INLINE_CORE_REGS,
+                self.isr_flag.is_some(),
             ),
         )
     }
@@ -232,6 +233,7 @@ impl MissCompiler<'_> {
                     key.context.mode.check_irq,
                     key.context.mode.check_tlbi,
                     P::INLINE_CORE_REGS,
+                    key.context.mode.check_isr,
                 ),
             );
             let (found_key, entry) = self.cache.read()?.lookup_budget(key);
@@ -568,6 +570,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 excl_active,
                 ram,
                 irq_pending: &self.irq_flag,
+                isr_pending: &self.isr_flag,
                 monitor: &self.monitor,
                 tlbi_epoch: self
                     .tlbi_sync
