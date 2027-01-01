@@ -45,7 +45,11 @@ fn subcluster_copy_up_zero_masks_snapshot_and_conversion() {
     disk.write_at(4096, &[4; 512]).unwrap();
     disk.discard(0, 2048).unwrap();
     disk.flush().unwrap();
-    valid(&path);
+    let online = Disk::check(&path).unwrap();
+    assert!(
+        !online.valid && online.in_use && online.incomplete,
+        "{online:?}"
+    );
     let mut buf = vec![0; 131072];
     disk.read_at(0, &mut buf).unwrap();
     assert_eq!(&buf[..2048], &[0; 2048]);
@@ -140,7 +144,11 @@ fn packed_deflate_crosses_host_boundary_and_overwrites_via_cow() {
     disk.create_snapshot("compressed").unwrap();
     disk.write_at(512, &[7; 512]).unwrap();
     disk.flush().unwrap();
-    valid(&p);
+    let online = Disk::check(&p).unwrap();
+    assert!(
+        !online.valid && online.in_use && online.incomplete,
+        "{online:?}"
+    );
     let mut expected = [b'A'; 8192];
     expected[512..1024].fill(7);
     let mut data = [0; 8192];

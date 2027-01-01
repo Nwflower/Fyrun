@@ -548,3 +548,24 @@ fn dirty_qcow2_check_reports_incomplete_when_locked_and_errors_when_idle() {
     );
     drop(lock);
 }
+
+#[test]
+fn clean_qcow2_check_reports_incomplete_when_locked_and_valid_when_idle() {
+    let dir = scratch();
+    let path = dir.path().join("clean.qcow2");
+    let p = ps(&path);
+    create(&[p, "1M"], 0);
+    let lock = fyrun_storage::ImageLock::acquire(&path, true).unwrap();
+    let out = img("check", &["--json", p], 0);
+    let report: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(report["in_use"], true, "{report}");
+    assert_eq!(report["incomplete"], true, "{report}");
+    drop(lock);
+
+    let out = img("check", &["--json", p], 0);
+    let report: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["in_use"], false, "{report}");
+    assert_eq!(report["incomplete"], false, "{report}");
+}

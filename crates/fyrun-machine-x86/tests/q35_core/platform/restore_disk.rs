@@ -70,12 +70,17 @@ fn snapshot_binds_writable_raw_disk_generation_and_identity() {
     m1.memory().read_gpa(Gpa(0x2000), &mut buf).unwrap();
     assert_eq!(buf, [0x11; 16]);
 
-    // Legacy snapshot without disk_bindings is rejected when writable disks are attached.
+    // Legacy snapshot without disk_bindings is rejected with actionable guidance.
     let legacy = strip_disk_bindings(&saved);
     let err = m1.restore(&mut Cursor::new(&legacy)).unwrap_err();
+    let msg = err.to_string();
     assert!(
-        err.to_string().contains("no disk binding metadata"),
-        "unexpected error: {err}"
+        msg.contains("no disk binding metadata")
+            && msg.contains("older")
+            && msg.contains("cold")
+            && !msg.to_lowercase().contains("delete")
+            && !msg.to_lowercase().contains("remove"),
+        "unexpected error: {msg}"
     );
 
     // Failed restore must NOT bump disk mtime, so the valid snapshot stays reusable.
@@ -396,5 +401,93 @@ fn save_during_nvme_shutdown_rejects_without_blocking_on_flush() {
     assert_eq!(disk.flushes.load(SeqCst), 1);
 
     let _ = release_tx.send(());
+    m.close().unwrap();
+}
+
+#[test]
+fn restore_rejects_raw_write_and_qcow2_apply_snapshot_during_read() {
+    use fyrun_storage::{Qcow2Backend, RawImageBackend, create_qcow2};
+    use std::io::{Read, Seek, SeekFrom};
+
+    struct MutateReader<F: FnOnce()> {
+        inner: Cursor<Vec<u8>>,
+        mutate: Option<F>,
+    }
+    impl<F: FnOnce()> Read for MutateReader<F> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(f) = self.mutate.take() {
+                f();
+            }
+            self.inner.read(buf)
+        }
+    }
+    impl<F: FnOnce()> Seek for MutateReader<F> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.debug/tmp");
+    let dir = fyrun_testkit::x86::OwnedTempDir::create(&root, "snap-v2-precommit").unwrap();
+    let gsi = fyrun_devices::pc::routing::slot_gsi(PciSlot::NvmeSystem, 0).unwrap();
+
+    // Case 1: RAW write during snapshot read.
+    let raw_path = dir.path().join("r.raw");
+    let raw = Arc::new(RawImageBackend::create_sparse(&raw_path, 65536, 512).unwrap());
+    raw.write_at(0, &[1; 512]).unwrap();
+    raw.flush().unwrap();
+    let mut m = new_vm();
+    m.attach_nvme(PciSlot::NvmeSystem, raw.clone(), gsi)
+        .unwrap();
+    m.memory().write_gpa(Gpa(0x2000), &[0x42; 16]).unwrap();
+    let saved = snapshot(&mut m);
+    m.memory().write_gpa(Gpa(0x2000), &[0x11; 16]).unwrap();
+    let r2 = raw.clone();
+    let mut reader = MutateReader {
+        inner: Cursor::new(saved),
+        mutate: Some(move || {
+            r2.bump_modified_before_run().unwrap();
+            r2.write_at(0, &[7; 512]).unwrap();
+            r2.flush().unwrap();
+        }),
+    };
+    let err = m.restore(&mut reader).unwrap_err();
+    assert!(
+        err.to_string().contains("changed during restore"),
+        "unexpected RAW error: {err}"
+    );
+    let mut ram = [0u8; 16];
+    m.memory().read_gpa(Gpa(0x2000), &mut ram).unwrap();
+    assert_eq!(ram, [0x11; 16]);
+    assert!(m.resume().is_err());
+    m.close().unwrap();
+
+    // Case 2: QCOW2 apply_snapshot during snapshot read.
+    let q_path = dir.path().join("q.qcow2");
+    create_qcow2(&q_path, 8 << 20, 16, None).unwrap();
+    let q = Arc::new(Qcow2Backend::open_read_write(&q_path).unwrap());
+    q.write_at(0, &[1; 512]).unwrap();
+    q.create_snapshot("old").unwrap();
+    q.write_at(0, &[2; 512]).unwrap();
+    let mut m = new_vm();
+    m.attach_nvme(PciSlot::NvmeSystem, q.clone(), gsi).unwrap();
+    m.memory().write_gpa(Gpa(0x2000), &[0x42; 16]).unwrap();
+    let saved = snapshot(&mut m);
+    m.memory().write_gpa(Gpa(0x2000), &[0x11; 16]).unwrap();
+    let q2 = q.clone();
+    let mut reader = MutateReader {
+        inner: Cursor::new(saved),
+        mutate: Some(move || {
+            q2.apply_snapshot("old").unwrap();
+        }),
+    };
+    let err = m.restore(&mut reader).unwrap_err();
+    assert!(
+        err.to_string().contains("changed during restore"),
+        "unexpected QCOW2 error: {err}"
+    );
+    m.memory().read_gpa(Gpa(0x2000), &mut ram).unwrap();
+    assert_eq!(ram, [0x11; 16]);
+    assert!(m.resume().is_err());
     m.close().unwrap();
 }

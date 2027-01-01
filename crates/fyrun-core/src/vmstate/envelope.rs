@@ -96,7 +96,7 @@ fn verify_header_compatibility(
             None => {
                 if !current.is_empty() {
                     return Err(VmmError::VmState(
-                        "snapshot has no disk binding metadata, but this machine has writable disks attached"
+                        "snapshot has no disk binding metadata, but this machine has writable disks attached; restore it with the older FyRun version that saved it, or discard the suspended state and cold-boot (disk data is unaffected, but unsaved in-memory state will be lost)"
                             .into(),
                     ));
                 }

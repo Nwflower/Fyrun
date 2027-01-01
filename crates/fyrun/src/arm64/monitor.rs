@@ -279,6 +279,7 @@ mod imp {
 
         // Flush guest storage before draining stdout so a full/unread stdout pipe never delays
         // disk durability. Required order: disk flush -> serial drain -> screenshot -> GPU close.
+        let flush_nvme_res = machine.devices().nvme.finish_shutdown();
         let flush_disks_res = flush_writable_disks(&writable_disks);
         let flush_avp_res = machine.vmapple().map_or(Ok(()), |avp| avp.flush_storage());
 
@@ -327,7 +328,7 @@ mod imp {
                                     combine(combine(combine(run_res, rx_res), detach_res), io_res),
                                     service_res,
                                 ),
-                                flush_disks_res,
+                                combine(flush_nvme_res, flush_disks_res),
                             ),
                             flush_avp_res,
                         ),

@@ -47,7 +47,7 @@ fn put_ring(out: &mut Vec<u8>, ring: Option<Ring>) {
 impl NvmeState {
     fn encode(&self, caps: BlockCaps) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend(*b"NVM1");
+        out.extend(*b"NVM2");
         out.extend(regs::CAP.to_le_bytes());
         out.extend(caps.capacity_bytes.to_le_bytes());
         out.extend(caps.sector_size.to_le_bytes());
@@ -100,6 +100,7 @@ impl NvmeState {
                 out.extend([0; 4]);
             }
         }
+        out.push(self.epoch_io_failed as u8);
         out.extend(crc32(&out).to_le_bytes());
         out
     }
@@ -227,6 +228,9 @@ impl NvmeState {
                 publishing: false,
             });
         }
+        let [failed] = d.take()?;
+        check(failed <= 1)?;
+        s.epoch_io_failed = failed != 0;
         s.validate(caps)?;
         check(s.encode(caps) == bytes)?;
         s.pci.interrupt_pending = s.intx_pending();
@@ -275,7 +279,7 @@ impl VmStateCodec for NvmeController {
         format!("nvme-gsi{}", self.irq_gsi)
     }
     fn state_version(&self) -> u32 {
-        1
+        2
     }
 
     fn check_save_ready(&self) -> Result<()> {
@@ -346,8 +350,13 @@ impl VmStateCodec for NvmeController {
     }
 
     fn load_from(&self, version: u32, r: &mut dyn Read) -> Result<()> {
-        check(version == 1 && matches!(self.state()?.lifecycle, Lifecycle::Paused))?;
-        let mut bytes = [0; 1076];
+        if version != 2 {
+            return Err(VmmError::VmState(format!(
+                "unsupported NVMe section v{version}, expected v2 (v1 lacks epoch_io_failed)"
+            )));
+        }
+        check(matches!(self.state()?.lifecycle, Lifecycle::Paused))?;
+        let mut bytes = [0; 1077];
         r.read_exact(&mut bytes).map_err(stream)?;
         check(r.read(&mut [0]).map_err(stream)? == 0)?;
         let mut next = NvmeState::decode(&bytes, self.caps)?;

@@ -243,7 +243,7 @@ impl Machine {
         self.rejected_load = true;
         let bindings = self.capture_disk_bindings(false)?;
         let mut tx = crate::transaction::Transaction::new(
-            self.empty_manager(Some(bindings))?,
+            self.empty_manager(Some(bindings.clone()))?,
             &self.topology,
         );
         // External codecs run before built-ins, independent of stream ordering.
@@ -280,6 +280,15 @@ impl Machine {
         }
         if irq.sci_level()? != shadow.pm.sci_asserted()? {
             return Err(state("IOAPIC and SCI disagree"));
+        }
+        // Re-verify writable disk bindings right before commit. A caller holding
+        // the same backend handle in-process and concurrently writing after
+        // this check violates the API contract and is outside this guarantee.
+        let precommit = self.capture_disk_bindings(false)?;
+        if precommit != bindings {
+            return Err(state(
+                "snapshot disk binding changed during restore before commit",
+            ));
         }
         tx.commit(&self.pci, &mut self.failed_load, self.wireless.as_ref())?;
         // Native snapshot_load announces the load itself. Signal elapsed host

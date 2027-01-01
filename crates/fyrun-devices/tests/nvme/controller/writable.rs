@@ -408,3 +408,36 @@ fn finish_shutdown_waits_for_delayed_flush_and_returns_error() {
     assert!(res.is_err(), "expected shutdown flush failure, got {res:?}");
     assert!(disk.events.lock().unwrap().contains(&"flush_exit"));
 }
+
+#[test]
+fn epoch_io_failed_survives_snapshot_restore_and_fails_shutdown() {
+    use fyrun_types::VmStateCodec;
+    let disk = Arc::new(ShutdownBackend {
+        fail_write: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let mut g = Guest::with_backend(disk.clone(), None);
+    enable_vwc(&mut g);
+    g.submit(1, command(1, 1, 0x5000, 0, 0));
+    g.reap(1, 1, 6);
+
+    let mut saved = Vec::new();
+    g.dev.quiesce().unwrap();
+    g.dev.save_to(&mut saved).unwrap();
+    g.dev
+        .load_from(g.dev.state_version(), &mut saved.as_slice())
+        .unwrap();
+    g.dev.resume().unwrap();
+
+    g.write(0x14, CC | (1 << 14));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while g.read(0x1c) == 5 && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+    assert_eq!(g.read(0x1c), 3); // RDY | CFS, never SHST_COMPLETE.
+    let err = g.dev.finish_shutdown().unwrap_err();
+    assert!(
+        err.to_string().contains("prior in-flight I/O error"),
+        "unexpected error: {err}"
+    );
+}

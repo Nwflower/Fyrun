@@ -19,7 +19,7 @@ fn get(g: &mut Guest, fid: u32) -> u32 {
 fn save(g: &Guest) -> Vec<u8> {
     let mut bytes = Vec::new();
     g.dev.save_to(&mut bytes).unwrap();
-    assert_eq!(bytes.len(), 1076);
+    assert_eq!(bytes.len(), 1077);
     bytes
 }
 
@@ -204,7 +204,7 @@ fn nvme_resume_preserves_link_pending_msix_and_stalled_doorbell_once_reset_drops
     g.write(0x14, CC);
     assert_eq!(g.dev.mmio_write(db(1), &1u32.to_le_bytes()), Fault);
     g.dev.quiesce().unwrap();
-    g.dev.load_from(1, &mut bytes.as_slice()).unwrap();
+    g.dev.load_from(2, &mut bytes.as_slice()).unwrap();
     assert_eq!(save(&g), bytes);
     assert_eq!(g.read(0x1c), 1);
     check_link(&g);
@@ -252,7 +252,7 @@ fn nvme_backend_without_flush_can_suspend_and_restore_in_ps1() {
     set(&mut g, 2, 1, 0);
     g.dev.quiesce().unwrap();
     let bytes = save(&g);
-    g.dev.load_from(1, &mut bytes.as_slice()).unwrap();
+    g.dev.load_from(2, &mut bytes.as_slice()).unwrap();
     g.dev.resume().unwrap();
     assert_eq!(get(&mut g, 2), 1);
     assert_eq!(g.read(0x1c), 1);
@@ -290,7 +290,7 @@ fn nvme_resealed_link_down_or_impossible_power_state_cannot_replace_live_queues(
             }
         }
         checksum.copy_from_slice(&(!crc).to_le_bytes());
-        assert!(g.dev.load_from(1, &mut bad.as_slice()).is_err());
+        assert!(g.dev.load_from(2, &mut bad.as_slice()).is_err());
         assert_eq!(save(&g), bytes);
     }
     g.dev.resume().unwrap();

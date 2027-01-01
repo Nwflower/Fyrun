@@ -181,3 +181,63 @@ fn cross_process_dedicated_locks_cover_path_and_from_file() {
     drop(q);
     assert!(child("qcow_rw", &qcow).status.success());
 }
+
+#[test]
+fn qcow2_create_layout_locks_image_during_init() {
+    const CHILD_ENV: &str = "FYRUN_CREATE_LOCK_CHILD";
+    if let Ok(path) = std::env::var(CHILD_ENV) {
+        fyrun_storage::create_qcow2(&path, 64 << 30, 9, None).unwrap();
+        return;
+    }
+
+    let dir = TempDir::new();
+    let path = dir.0.join("init.qcow2");
+    let exe = std::env::current_exe().unwrap();
+    let test_name = "raw::rw::qcow2_create_layout_locks_image_during_init";
+    let mut creator = std::process::Command::new(&exe)
+        .args(["--exact", test_name, "--nocapture"])
+        .env(CHILD_ENV, &path)
+        .spawn()
+        .unwrap();
+
+    // Poll while creator is still running: as soon as the file appears, opening
+    // it read-write via RAW must fail with a lock conflict until init completes.
+    let mut saw_lock_conflict = false;
+    loop {
+        if path.exists() {
+            match RawImageBackend::open_read_write(&path, 512) {
+                Ok(w) => {
+                    // `_lock` drops right after `create_layout` syncs the final
+                    // header; any opener that gets in must observe the finalized
+                    // QCOW2 magic, never a half-initialized file.
+                    let mut magic = [0u8; 512];
+                    w.read_at(0, &mut magic).unwrap();
+                    assert_eq!(
+                        &magic[..4],
+                        b"QFI\xfb",
+                        "RAW writer opened half-initialized QCOW2 before magic was written"
+                    );
+                    drop(w);
+                    break;
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("cannot lock image") {
+                        saw_lock_conflict = true;
+                    }
+                }
+            }
+        }
+        if creator.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(creator.wait().unwrap().success());
+    assert!(
+        saw_lock_conflict,
+        "expected at least one lock conflict while creator held exclusive lock during init"
+    );
+    let report = fyrun_storage::Qcow2Backend::check(&path).unwrap();
+    assert!(report.valid, "{report:?}");
+}

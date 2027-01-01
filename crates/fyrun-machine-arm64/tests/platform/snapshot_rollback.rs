@@ -120,9 +120,9 @@ fn invalid_ranges_and_late_pci_failure_preserve_ram_and_devices() {
 // Queue a Get Features command with bus mastering off so the source never
 // services it. Enable BME in the saved v1 device section for resume on load.
 fn enable_pending_nvme(snapshot: &mut [u8]) {
-    let start = snapshot.windows(4).position(|w| w == b"NVM1").unwrap();
-    let section = &mut snapshot[start..start + 1076];
-    let (payload, checksum) = section.split_at_mut(1072);
+    let start = snapshot.windows(4).position(|w| w == b"NVM2").unwrap();
+    let section = &mut snapshot[start..start + 1077];
+    let (payload, checksum) = section.split_at_mut(1073);
     assert_eq!(payload[27], 2);
     payload[27] |= 4;
     let mut crc = u32::MAX;

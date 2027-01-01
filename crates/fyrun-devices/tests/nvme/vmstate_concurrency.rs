@@ -26,7 +26,7 @@ fn save(dev: &NvmeController) -> Vec<u8> {
 fn restore_active_queues_phase_features_pci_and_pending_msix() {
     let mut g = Guest::new(false, true);
     assert_eq!(g.dev.device_kind(), "nvme");
-    assert_eq!(g.dev.state_version(), 1);
+    assert_eq!(g.dev.state_version(), 2);
     assert!(g.dev.save_to(&mut Vec::new()).is_err());
     g.dev.config_write(0x10, 4, 0xe1000000).unwrap();
     g.dev.config_write(0x82, 2, 0x8000).unwrap();
@@ -52,7 +52,7 @@ fn restore_active_queues_phase_features_pci_and_pending_msix() {
     g.dev =
         Arc::new(NvmeController::new(g.mem.clone(), g.disk.clone(), g.irq.clone(), 19).unwrap());
     g.dev.quiesce().unwrap();
-    g.dev.load_from(1, &mut bytes.as_slice()).unwrap();
+    g.dev.load_from(2, &mut bytes.as_slice()).unwrap();
     assert_eq!(save(&g.dev), bytes);
     g.dev.resume().unwrap();
     assert_eq!(g.read(0x10), 0x55);
@@ -79,19 +79,19 @@ fn every_truncation_wrong_version_crc_and_invalid_queue_are_transactional() {
     let bytes = save(&g.dev);
     for n in 0..bytes.len() {
         assert!(
-            g.dev.load_from(1, &mut &bytes[..n]).is_err(),
+            g.dev.load_from(2, &mut &bytes[..n]).is_err(),
             "accepted {n}"
         );
         assert_eq!(save(&g.dev), bytes);
     }
-    assert!(g.dev.load_from(2, &mut bytes.as_slice()).is_err());
+    assert!(g.dev.load_from(1, &mut bytes.as_slice()).is_err());
     let mut extra = bytes.clone();
     extra.push(0);
-    assert!(g.dev.load_from(1, &mut extra.as_slice()).is_err());
+    assert!(g.dev.load_from(2, &mut extra.as_slice()).is_err());
     assert_eq!(save(&g.dev), bytes);
     let mut bad = bytes.clone();
     bad[42] ^= 1;
-    assert!(g.dev.load_from(1, &mut bad.as_slice()).is_err());
+    assert!(g.dev.load_from(2, &mut bad.as_slice()).is_err());
     // QID 16 is the last 34-byte record. Reseal to exercise semantic validation.
     for (field, value) in [(8, 1), (10, 8), (14, 17), (24, 65), (30, 17)] {
         let mut bad = bytes.clone();
@@ -109,7 +109,7 @@ fn every_truncation_wrong_version_crc_and_invalid_queue_are_transactional() {
             }
         }
         bad[end..].copy_from_slice(&(!crc).to_le_bytes());
-        assert!(g.dev.load_from(1, &mut bad.as_slice()).is_err());
+        assert!(g.dev.load_from(2, &mut bad.as_slice()).is_err());
         assert_eq!(save(&g.dev), bytes);
     }
     g.dev.resume().unwrap();
@@ -130,7 +130,7 @@ fn bus_master_stalled_work_and_intx_resume_once() {
     g.write(0x14, 0);
     assert!(!g.irq.high.load(SeqCst));
     g.dev.quiesce().unwrap();
-    g.dev.load_from(1, &mut bytes.as_slice()).unwrap();
+    g.dev.load_from(2, &mut bytes.as_slice()).unwrap();
     g.dev.resume().unwrap();
     assert!(g.irq.high.load(SeqCst));
     g.reap(1, 0);
@@ -302,7 +302,7 @@ fn guest_memory_reenters_during_scatter_and_resets_before_second_page() {
     });
     g.dev = Arc::new(NvmeController::new(mem.clone(), g.disk.clone(), g.irq.clone(), 19).unwrap());
     g.dev.quiesce().unwrap();
-    g.dev.load_from(1, &mut bytes.as_slice()).unwrap();
+    g.dev.load_from(2, &mut bytes.as_slice()).unwrap();
     g.dev.resume().unwrap();
     let dev = Arc::downgrade(&g.dev);
     *mem.reset.lock().unwrap() = Some(Arc::new(move || {

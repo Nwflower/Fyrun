@@ -216,16 +216,16 @@ impl Qcow2Backend {
     }
 
     /// Verify every root without opening backing files or modifying the image.
-    /// When the image is dirty and actively locked by a running VM, returns
-    /// `valid = false, in_use = true, incomplete = true` with a warning instead
-    /// of claiming the image is valid.
+    /// Whenever another process/handle holds the exclusive write lock (whether
+    /// dirty or clean), returns `valid = false, in_use = true, incomplete = true`
+    /// with a warning instead of claiming the image is valid.
     pub fn check(path: impl AsRef<Path>) -> Result<Qcow2CheckReport, VmmError> {
         let path = path.as_ref();
         let (file, len) = open_image(path, false)?;
         let mut report = Qcow2CheckReport::default();
         let parsed = Header::read_inspect(&file, len);
         match parsed {
-            Ok((h, true)) => {
+            Ok((h, dirty)) => {
                 report.virtual_size = h.size;
                 report.cluster_size = h.cluster;
                 report.snapshot_count = h.snapshots;
@@ -237,23 +237,18 @@ impl Qcow2Backend {
                     report
                         .warnings
                         .push("image is currently in use; check is incomplete".into());
-                } else {
+                } else if dirty {
                     report
                         .errors
                         .push(invalid("dirty or corrupt image").to_string());
-                }
-            }
-            Ok((h, false)) => {
-                report.virtual_size = h.size;
-                report.cluster_size = h.cluster;
-                report.snapshot_count = h.snapshots;
-                report.backing_file = h.backing.clone();
-                match validate_graph(&file, len, &h, true) {
-                    Ok(count) => {
-                        report.allocated_clusters = count;
-                        report.valid = true;
+                } else {
+                    match validate_graph(&file, len, &h, true) {
+                        Ok(count) => {
+                            report.allocated_clusters = count;
+                            report.valid = true;
+                        }
+                        Err(e) => report.errors.push(e.to_string()),
                     }
-                    Err(e) => report.errors.push(e.to_string()),
                 }
             }
             Err(e) => report.errors.push(e.to_string()),
@@ -456,6 +451,7 @@ pub(super) fn create_layout(
         put_backing(&mut head, path, name)?;
     }
     let file = File::create_new(path).map_err(io_error)?;
+    let _lock = crate::ImageLock::acquire_for_file(&file, path, true)?;
     file.set_len(metadata * c).map_err(io_error)?;
     let mut remaining = metadata;
     for i in 0..blocks {
