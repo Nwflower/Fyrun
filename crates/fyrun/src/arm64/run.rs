@@ -348,10 +348,10 @@ fn execute(
         }),
     );
     let detach_res = machine.uart().set_tx_sink(None);
+    let flush_res = flush_writable_disks(&writable_disks);
     let serial = Arc::try_unwrap(serial).map_err(|_| err("PL011 TX sink still retained"))?;
     let (summary, io_res) = serial.finish(deadline)?;
-    let flush_res = flush_writable_disks(&writable_disks);
-    let outcome = combine(combine(combine(run_res, detach_res), io_res), flush_res)?;
+    let outcome = combine(combine(combine(run_res, detach_res), flush_res), io_res)?;
     let collected = collect_states(&outcome, a.config.vcpu_count)?;
     let stop_label = match stop_cause.load(Ordering::Acquire) {
         STOP_EXPECT => "expect",

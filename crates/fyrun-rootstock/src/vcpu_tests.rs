@@ -184,3 +184,18 @@ fn reclaim_times_out_when_worker_cannot_be_reclaimed() {
         ReclaimOutcome::Joined(_) => panic!("expected reclaim timeout"),
     }
 }
+
+#[test]
+fn bounded_stderr_write_returns_on_timeout_when_sink_blocks() {
+    let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let bg = Arc::clone(&gate);
+    let start = Instant::now();
+    let completed = write_bounded_with(Duration::from_millis(60), move || {
+        let guard = bg.0.lock().unwrap();
+        drop(bg.1.wait_while(guard, |done| !*done).unwrap());
+    });
+    assert!(!completed);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+}

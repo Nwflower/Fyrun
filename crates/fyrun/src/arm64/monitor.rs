@@ -274,11 +274,17 @@ mod imp {
             (run_res, rx_res)
         };
         let detach_res = machine.uart().set_tx_sink(None);
+        let mut service_exit = ServiceExit::default();
+        let service_res = session.finish().map(|res| service_exit = res);
+
+        // Flush guest storage before draining stdout so a full/unread stdout pipe never delays
+        // disk durability. Required order: disk flush -> serial drain -> screenshot -> GPU close.
+        let flush_disks_res = flush_writable_disks(&writable_disks);
+        let flush_avp_res = machine.vmapple().map_or(Ok(()), |avp| avp.flush_storage());
+
         let (summary, io_res) = Arc::try_unwrap(serial)
             .map_err(|_| err("PL011 TX sink still retained"))?
             .finish(deadline)?;
-        let mut service_exit = ServiceExit::default();
-        let service_res = session.finish().map(|res| service_exit = res);
 
         let expect_res = if a.expect.is_some() && !summary.matched {
             Err(err("expected text absent from PL011"))
@@ -295,9 +301,6 @@ mod imp {
             Ok(())
         };
 
-        // Required teardown check order: disk flush -> explicit GPU close -> drop machine -> quiesce.
-        let flush_disks_res = flush_writable_disks(&writable_disks);
-        let flush_avp_res = machine.vmapple().map_or(Ok(()), |avp| avp.flush_storage());
         let gpu = machine.devices().gpu.transport();
         let gpu_close_res = gpu.close();
         let gpu_fault_res = gpu.fault().map_or(Ok(()), Err);

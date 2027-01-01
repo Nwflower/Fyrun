@@ -315,3 +315,92 @@ fn arm64_disks_timeout_expect_reset_and_snapshot_safety() {
         1,
     );
 }
+
+#[test]
+fn arm64_exits_cleanly_when_parent_never_reads_stdout_pipe() {
+    use fyrun_machine_arm64::platform::PL011_BASE;
+    use fyrun_testkit::process::ManagedChild;
+    use std::process::{Command, Stdio};
+
+    const BYTES: u64 = 200_000;
+    let r = Rig::new();
+    r.run_line("img create -f qcow2 blk.qcow2 4MiB", 0);
+
+    let mut flood = Asm::default();
+    flood.mov_imm(10, PL011_BASE);
+    flood.movz(11, u16::from(b'X'), 0);
+    flood.mov_imm(12, BYTES);
+    let loop_idx = flood.0.len();
+    flood.strb(11, 10);
+    flood.sub_imm(12, 12, 1);
+    flood.cmp_imm(12, 0);
+    let back = loop_idx as i32 - flood.0.len() as i32;
+    flood.b_ne(back);
+    flood.psci(PSCI_SYSTEM_OFF);
+    r.write_bin("flood.bin", &flood.bytes());
+
+    let mut run_cases: Vec<(&str, Vec<String>)> = vec![(
+        engines()[0],
+        vec![
+            "arm64".into(),
+            "--image".into(),
+            "flood.bin".into(),
+            "--memory-mib".into(),
+            "32".into(),
+            "--engine".into(),
+            engines()[0].into(),
+            "--virtio-blk".into(),
+            "blk.qcow2".into(),
+            "--serial-log".into(),
+            "flood-smp.log".into(),
+        ],
+    )];
+    #[cfg(all(windows, target_arch = "x86_64", feature = "rootstock"))]
+    if let Ok(mon) = std::env::var("FYRUN_TEST_MONITOR_BIN")
+        && !mon.is_empty()
+    {
+        run_cases.push((
+            "monitor",
+            vec![
+                "arm64".into(),
+                "--image".into(),
+                "flood.bin".into(),
+                "--memory-mib".into(),
+                "64".into(),
+                "--engine".into(),
+                "monitor".into(),
+                "--monitor".into(),
+                mon,
+                "--virtio-blk".into(),
+                "blk.qcow2".into(),
+                "--serial-log".into(),
+                "flood-monitor.log".into(),
+            ],
+        ));
+    }
+
+    for (tag, args) in run_cases {
+        let (unread_stdout, stdout_write) = std::io::pipe().unwrap();
+        let err_path = r.0.join(format!("flood-{tag}.err"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fyrun"));
+        cmd.current_dir(&r.0)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(stdout_write)
+            .stderr(fs::File::create(&err_path).unwrap());
+        let child = ManagedChild::spawn(&mut cmd).unwrap();
+        drop(cmd);
+        // Hold the stdout read end open without reading from it so the OS pipe fills.
+        let outcome = child.wait_or_terminate(Duration::from_secs(15)).unwrap();
+        drop(unread_stdout);
+        let stderr = fs::read_to_string(&err_path).unwrap();
+        assert!(
+            outcome.confirmed_dead_after_drop && !outcome.timed_out,
+            "{tag}: child hung on unread stdout pipe: {stderr}"
+        );
+        assert_eq!(outcome.exit_code, Some(0), "{tag}: {stderr}");
+        let log_name = args.last().unwrap();
+        let log_len = fs::metadata(r.0.join(log_name)).unwrap().len();
+        assert_eq!(log_len, BYTES, "{tag}: serial log incomplete");
+    }
+}

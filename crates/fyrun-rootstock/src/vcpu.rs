@@ -27,6 +27,40 @@ const MAX_AGAINS: u32 = 1000;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const TEARDOWN_RETRY: Duration = Duration::from_millis(1);
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const FATAL_STDERR_TIMEOUT: Duration = Duration::from_millis(250);
+
+fn write_bounded_with(
+    timeout: Duration,
+    write: impl FnOnce() + Send + 'static,
+) -> bool {
+    let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let signal = Arc::clone(&done);
+    if std::thread::Builder::new()
+        .name("arm64-monitor-fatal".into())
+        .spawn(move || {
+            write();
+            *signal.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            signal.1.notify_all();
+        })
+        .is_err()
+    {
+        return false;
+    }
+    let guard = done.0.lock().unwrap_or_else(|p| p.into_inner());
+    let (guard, _) = done
+        .1
+        .wait_timeout_while(guard, timeout, |finished| !*finished)
+        .unwrap_or_else(|p| p.into_inner());
+    *guard
+}
+
+fn write_stderr_bounded(msg: String, timeout: Duration) {
+    let _ = write_bounded_with(timeout, move || {
+        let mut err = std::io::stderr().lock();
+        let _ = err.write_all(msg.as_bytes());
+        let _ = err.flush();
+    });
+}
 
 #[derive(Debug)]
 enum EndState {
@@ -573,14 +607,15 @@ pub(crate) fn run_host(host: Arc<Host>, options: &RunOptions) -> Result<Outcome,
             for e in errors {
                 host.finish_err(e);
             }
-            eprintln!(
-                "FATAL [fyrun] monitor: vCPU worker(s) {stuck:?} did not stop within {}s; terminating without freeing guest memory",
+            let mut msg = format!(
+                "FATAL [fyrun] monitor: vCPU worker(s) {stuck:?} did not stop within {}s; terminating without freeing guest memory\n",
                 TEARDOWN_TIMEOUT.as_secs()
             );
             if let Some(state) = host.end.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-                eprintln!("FATAL [fyrun] monitor: terminal state: {state:?}");
+                msg.push_str(&format!("FATAL [fyrun] monitor: terminal state: {state:?}\n"));
             }
-            let _ = std::io::stderr().flush();
+            // Bound stderr write so a full unread stderr pipe can never block process exit.
+            write_stderr_bounded(msg, FATAL_STDERR_TIMEOUT);
             // Never release guest memory or WHP handles while worker threads may still run.
             std::mem::forget(remaining);
             std::mem::forget(external);

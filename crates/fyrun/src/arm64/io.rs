@@ -15,7 +15,31 @@ type Result<T> = std::result::Result<T, VmmError>;
 const STDOUT_MAX_BYTES: usize = 1 << 20;
 const STDOUT_CHUNK_BYTES: usize = 4096;
 const STDOUT_JOIN_WAIT: Duration = Duration::from_millis(250);
+const STDOUT_FINISH_TIMEOUT: Duration = Duration::from_secs(2);
+const STDERR_DIAG_TIMEOUT: Duration = Duration::from_millis(250);
 const LOG_BUF_BYTES: usize = 64 << 10;
+
+fn write_stderr_bounded(msg: String, timeout: Duration) {
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let signal = Arc::clone(&done);
+    if std::thread::Builder::new()
+        .name("arm64-stderr-diag".into())
+        .spawn(move || {
+            let mut err = io::stderr().lock();
+            let _ = err.write_all(msg.as_bytes());
+            let _ = err.flush();
+            *signal.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            signal.1.notify_all();
+        })
+        .is_ok()
+    {
+        let guard = done.0.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = done
+            .1
+            .wait_timeout_while(guard, timeout, |finished| !*finished)
+            .unwrap_or_else(|p| p.into_inner());
+    }
+}
 
 fn err(msg: impl ToString) -> VmmError {
     VmmError::Device(msg.to_string())
@@ -53,6 +77,19 @@ struct StdoutWorker {
 
 impl StdoutWorker {
     fn spawn() -> Result<Self> {
+        Self::spawn_with_writer(|slice| {
+            let mut out = io::stdout().lock();
+            let n = out.write(slice)?;
+            if n > 0 {
+                out.flush()?;
+            }
+            Ok(n)
+        })
+    }
+
+    fn spawn_with_writer(
+        mut writer: impl FnMut(&[u8]) -> io::Result<usize> + Send + 'static,
+    ) -> Result<Self> {
         let shared = Arc::new(StdoutShared::default());
         let bg = Arc::clone(&shared);
         let handle = std::thread::Builder::new()
@@ -83,16 +120,7 @@ impl StdoutWorker {
                     let mut written = 0usize;
                     let mut write_err: Option<String> = None;
                     while written < chunk.len() {
-                        let res = {
-                            let mut out = io::stdout().lock();
-                            out.write(&chunk[written..]).and_then(|n| {
-                                if n > 0 {
-                                    out.flush()?;
-                                }
-                                Ok(n)
-                            })
-                        };
-                        match res {
+                        match writer(&chunk[written..]) {
                             Ok(0) => {
                                 write_err = Some("stdout write returned 0 bytes".into());
                                 break;
@@ -141,28 +169,26 @@ impl StdoutWorker {
         }
     }
 
-    fn finish(mut self, drain_deadline: Option<Instant>) -> Result<()> {
+    fn finish(self, drain_deadline: Option<Instant>) -> Result<()> {
+        let wait = match drain_deadline {
+            None => STDOUT_FINISH_TIMEOUT,
+            Some(dl) => dl
+                .saturating_duration_since(Instant::now())
+                .clamp(STDOUT_JOIN_WAIT, STDOUT_FINISH_TIMEOUT),
+        };
+        self.finish_within(wait)
+    }
+
+    fn finish_within(mut self, wait: Duration) -> Result<()> {
         let (done, dropped, unwritten, write_err) = {
             let mut q = self.shared.q.lock().unwrap_or_else(|p| p.into_inner());
             q.closed = true;
             self.shared.cv.notify_all();
-            let q = match drain_deadline {
-                None => self
-                    .shared
-                    .cv
-                    .wait_while(q, |st| !st.done)
-                    .unwrap_or_else(|p| p.into_inner()),
-                Some(dl) => {
-                    let wait = dl
-                        .saturating_duration_since(Instant::now())
-                        .max(STDOUT_JOIN_WAIT);
-                    self.shared
-                        .cv
-                        .wait_timeout_while(q, wait, |st| !st.done)
-                        .unwrap_or_else(|p| p.into_inner())
-                        .0
-                }
-            };
+            let (q, _) = self
+                .shared
+                .cv
+                .wait_timeout_while(q, wait, |st| !st.done)
+                .unwrap_or_else(|p| p.into_inner());
             let unwritten = if q.done {
                 0
             } else {
@@ -177,8 +203,11 @@ impl StdoutWorker {
             return Err(err("stdout writer thread panicked"));
         }
         if dropped > 0 || unwritten > 0 {
-            eprintln!(
-                "[fyrun] ARM64 stdout backpressure: dropped_bytes={dropped} unwritten_bytes={unwritten}"
+            write_stderr_bounded(
+                format!(
+                    "[fyrun] ARM64 stdout backpressure: dropped_bytes={dropped} unwritten_bytes={unwritten}\n"
+                ),
+                STDERR_DIAG_TIMEOUT,
             );
         }
         if let Some(msg) = write_err {
@@ -439,5 +468,28 @@ impl Drop for RxWorker {
         if let Err(e) = self.finish() {
             eprintln!("PL011 RX: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdout_finish_bounds_wait_when_writer_blocks() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let bg = Arc::clone(&gate);
+        let worker = StdoutWorker::spawn_with_writer(move |buf| {
+            let guard = bg.0.lock().unwrap();
+            drop(bg.1.wait_while(guard, |released| !*released).unwrap());
+            Ok(buf.len())
+        })
+        .unwrap();
+        worker.push(b"unread-pipe-bytes");
+        let start = Instant::now();
+        worker.finish_within(Duration::from_millis(80)).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
     }
 }
