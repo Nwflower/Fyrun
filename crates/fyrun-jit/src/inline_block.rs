@@ -138,7 +138,7 @@ pub(super) fn flatten<'a>(
                     Ok(Instruction::Eret
                         | Instruction::Svc(_)
                         | Instruction::Smc(_)
-                        | Instruction::Hvc(_)
+                        | Instruction::Hvc(1..)
                         | Instruction::Wfi)
                 );
             nodes.push(node);

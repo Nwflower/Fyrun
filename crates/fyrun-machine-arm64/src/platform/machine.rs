@@ -150,7 +150,6 @@ impl Arm64Machine {
                 standalone: true,
                 addr_map,
                 fw_lease,
-                fw_window: vmapple.is_some() && config.entry_pc < config.platform.ram_base.0,
                 ram_base: config.platform.ram_base.0,
                 ram_size: config.platform.ram_size,
                 vcpu_count: config.vcpu_count,
@@ -473,6 +472,10 @@ impl Platform for Arm64Machine {
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 impl fyrun_jit::JitPlatform for Arm64Machine {
     const INLINE_CORE_REGS: bool = true;
+
+    fn pac_hvc_fast(&self) -> Option<Arc<dyn fyrun_arm64::native::PacHvcFast>> {
+        self.context.pac_hvc_fast()
+    }
 
     fn ram(&self) -> Option<fyrun_jit::Ram<'_>> {
         self.context.ram()

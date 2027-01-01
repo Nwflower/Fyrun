@@ -1,6 +1,6 @@
 //! SIMD encodings are selected only after the decoder validates VectorExt.
 //! Its Kind is private to neon, so use masked instruction fields here.
-use crate::emit::sse::Xmm::{self, *};
+use crate::emit::sse::Xmm::*;
 use crate::emit::x64::{
     Alu::{And, Or, Xor},
     Cc, Encoder,
@@ -28,11 +28,31 @@ impl Encoder {
             return self.neon_ins_elem(pc, w, rd, rn);
         }
         let q = w & (1 << 30) != 0;
+        let signed = w & (1 << 29) == 0;
         let bits = 8 << ((w >> 22) & 3);
         let second = w & (1 << 14) != 0;
         self.guard_fp(pc, w)?;
         self.read_vector(X0, rn);
         match w & 0xbfe0_fc00 {
+            _ if w & 0xffff_fc00 == 0x5ef1_b800 => {
+                self.movdqa(X1, X0);
+                self.psrldq(X1, 8);
+                self.padd(64, X0, X1);
+                self.store_result(rd, false);
+                return Ok(true);
+            }
+            _ if w & 0xffe0_fc00 == 0x5e00_0400 => {
+                // Scalar DUP: align the selected lane to the top, then zero-extend.
+                let imm5 = (w >> 16) as u8 & 31;
+                let bytes = imm5.isolate_lowest_one();
+                let offset = (imm5 - bytes) / 2;
+                self.pslldq(X0, 16 - bytes - offset);
+                self.psrldq(X0, 16 - bytes);
+            }
+            _ if self.compare_zero(w, bits, q) => {
+                self.store_result(rd, q && w & (1 << 28) == 0);
+                return Ok(true);
+            }
             0x0ee0_1c00 => {
                 // ORN
                 self.read_vector(X1, rm);
@@ -65,6 +85,23 @@ impl Encoder {
             }
             _ if w & 0xbfff_fc00 == 0x0e20_5800 => self.count_bytes(),
             _ => match w & 0xbf20_fc00 {
+                0x0e20_8000 | 0x2e20_8000 if bits < 64 => {
+                    self.read_vector(X1, rm);
+                    self.multiply_long(bits, q, signed);
+                    self.read_vector(X1, rd);
+                    self.padd(2 * bits, X0, X1);
+                    // MLAL2 selects the high source halves. Both forms write Q.
+                    self.write_vector(rd);
+                    return Ok(true);
+                }
+                0x0e20_bc00 if bits < 64 || q => {
+                    self.pair_lanes(bits, q, rn, rm);
+                    self.padd(bits, X0, X1);
+                }
+                0x0e20_a400 | 0x2e20_a400 | 0x0e20_ac00 | 0x2e20_ac00 if bits < 64 => {
+                    self.pair_lanes(bits, q, rn, rm);
+                    self.pair_extrema(bits, signed, w & (1 << 11) != 0);
+                }
                 0x0e00_3800 | 0x0e00_7800 => {
                     self.read_vector(X1, rm);
                     if second {
@@ -111,9 +148,12 @@ impl Encoder {
                     0x2e20_0800 => self.rev_lanes(bits, 32),
                     0x0e20_0800 => self.rev_lanes(bits, 64),
                     0x2e20_2800 if bits < 64 => self.uaddlp(bits),
+                    0x0e20_6800 | 0x2e20_6800 if bits < 64 => {
+                        self.adalp(bits, signed, rd);
+                    }
                     0x2e20_4800 if bits < 64 => self.clz_lanes(bits, q),
                     0x0e30_a800 | 0x2e30_a800 | 0x0e31_a800 | 0x2e31_a800 => {
-                        self.extrema_across(bits, q, w & (1 << 29) == 0, w & (1 << 16) != 0);
+                        self.extrema_across(bits, q, signed, w & (1 << 16) != 0);
                     }
                     0x0e31_b800 => self.reduce_lanes(bits, q, |e| e.padd(bits, X0, X1)),
                     0x0e21_2800 => {
@@ -132,32 +172,12 @@ impl Encoder {
         Ok(true)
     }
 
-    fn zip_low(&mut self, bits: u8) {
+    pub(super) fn zip_low(&mut self, bits: u8) {
         match bits {
             8 => self.punpcklbw(X0, X1),
             16 => self.punpcklwd(X0, X1),
             32 => self.punpckldq(X0, X1),
             _ => self.punpcklqdq(X0, X1),
-        }
-    }
-
-    // Pack every other lane to the low qword. Sign extending the selected
-    // sublane first makes PACKSS lossless even for unsigned narrowing.
-    fn compact(&mut self, r: Xmm, bits: u8, odd: bool) {
-        match bits {
-            64 => {
-                if odd {
-                    self.psrldq(r, 8);
-                }
-            }
-            32 => self.pshufd(r, r, if odd { 0xdd } else { 0x88 }),
-            _ => {
-                if !odd {
-                    self.psll_imm(bits * 2, r, bits);
-                }
-                self.psra_imm(bits * 2, r, bits);
-                self.pack_signed(bits, r, r);
-            }
         }
     }
 
@@ -513,11 +533,12 @@ mod tests {
     }
 
     #[test]
-    fn ins_elem_fp_disabled_and_scalar_dup_excluded() -> Result<(), VmmError> {
+    fn ins_elem_and_scalar_dup_fp_disabled() -> Result<(), VmmError> {
         for word in [
             ins_word(0, 3, 7, 1, 2, 0),
             ins_word(1, 2, 5, 4, 4, 1),
             0x6e04_0408,
+            0x5e04_0408,
             ins_word(3, 1, 0, 6, 7, 3),
             // Self no-op (rd == rn && dst == src) must still trap when FP is disabled.
             ins_word(2, 1, 1, 9, 9, 0),
@@ -526,12 +547,22 @@ mod tests {
             cpu.sys.cpacr_el1 = 0;
             parity(&[word], cpu)?;
         }
-        // ScalarDup (0x5e00_0400) must not be lowered by InsElem.
-        let scalar_dup = 0x5e04_0408;
-        assert!(decode(scalar_dup).is_ok());
-        let mut enc = Encoder::default();
-        assert!(!enc.neon_ext(0, scalar_dup, 8, 0, 0)?);
         Ok(())
+    }
+
+    #[test]
+    fn scalar_dup_all_elements_and_aliasing() -> Result<(), VmmError> {
+        for tz in 0..=3 {
+            let mut words = Vec::new();
+            for lane in 0..(16 >> tz) {
+                let imm5 = (2 * lane + 1) << tz;
+                let op = 0x5e00_0400 | (imm5 << 16);
+                words.push(op | (31 << 5) | lane);
+                words.push(op | ((16 + lane) * 33));
+            }
+            parity(&words, base_state())?;
+        }
+        parity(&[0x5e01_0461], base_state())
     }
 
     #[test]

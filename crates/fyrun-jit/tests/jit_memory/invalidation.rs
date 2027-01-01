@@ -1,7 +1,9 @@
 #![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 //! Deterministic regressions for JIT invalidation and concurrent guest memory updates.
 
+mod data_cache;
 mod ic_ivau;
+mod smp_ic;
 
 use crate::common::*;
 use crate::common::{Bus, LeaseBus};
@@ -89,6 +91,7 @@ struct HookBus {
     smp: Arc<AtomicBool>,
     writes: Arc<AtomicU64>,
     ic_on_fetch: Option<(u64, u64, AtomicBool)>,
+    tlbi_on_ic: Option<u64>,
 }
 
 impl Platform for HookBus {
@@ -117,6 +120,14 @@ impl Platform for HookBus {
     }
     fn tlbi_sync(&self) -> Option<&Arc<TlbiBroadcast>> {
         self.hub.as_ref()
+    }
+    fn ic_broadcast(&self, pa: Option<u64>) {
+        if let Some(hub) = &self.hub {
+            hub.broadcast_ic(pa);
+            if let Some(va) = self.tlbi_on_ic {
+                hub.broadcast_tlbi(Invalidate::AllAsidsVa, va >> 12);
+            }
+        }
     }
 }
 
@@ -374,6 +385,7 @@ fn r1_01_concurrent_remote_ic_pa_does_not_mask_local_tlbi() {
         smp: Arc::new(AtomicBool::new(true)),
         writes: Arc::new(AtomicU64::new(0)),
         ic_on_fetch: Some((0x20008, 0x20000, AtomicBool::new(false))),
+        tlbi_on_ic: None,
     };
     let mut jit = Tier1JitEngine::with_arena(default_macos_config(), plat, 0, 1 << 20).unwrap();
     jit.replace_state(s).unwrap();
@@ -408,6 +420,7 @@ fn r1_02_up_to_smp_flip_after_first_dispatch_and_arena_reset() {
             smp: smp.clone(),
             writes: writes.clone(),
             ic_on_fetch: None,
+            tlbi_on_ic: None,
         };
         let mut jit = Tier1JitEngine::with_arena(default_macos_config(), plat, 0, arena).unwrap();
         let mut s = cpu(if pre == 0 { 0x80000 } else { 0 });

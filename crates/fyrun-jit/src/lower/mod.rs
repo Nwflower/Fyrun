@@ -14,6 +14,7 @@ pub(super) mod neon;
 mod neon_across;
 mod neon_ext;
 pub(super) mod neon_fp_idx;
+mod neon_pair;
 mod neon_uaddlp_ushl;
 pub(super) mod pauth;
 pub(super) mod sys;

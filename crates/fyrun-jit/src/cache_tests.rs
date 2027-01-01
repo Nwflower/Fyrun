@@ -81,6 +81,7 @@ fn key(pc: u64, layout: Layout) -> Key {
         crate::CntvctFastPath::Slow,
         false,
         false,
+        false,
         (false, false, false, false),
     );
     Key {

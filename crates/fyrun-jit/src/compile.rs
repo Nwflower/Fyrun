@@ -45,6 +45,7 @@ impl CompileScratch {
         block.code.exits.reserve(128);
         block.code.cold_sites.reserve(512);
         block.code.ibtc_miss_sites.reserve(6);
+        block.code.up_probe_sites.reserve(64);
         block.code.pc_leave_sites.reserve(132);
         scratch
     }
@@ -66,6 +67,7 @@ impl Block {
                 exits: reuse(&mut code.exits),
                 cold_sites: reuse(&mut code.cold_sites),
                 ibtc_miss_sites: reuse(&mut code.ibtc_miss_sites),
+                up_probe_sites: reuse(&mut code.up_probe_sites),
                 leave_sites: reuse(&mut code.leave_sites),
                 pc_leave_sites: reuse(&mut code.pc_leave_sites),
                 collect_stats,
@@ -351,8 +353,14 @@ pub(super) fn lower(
             continue;
         }
         let (word, insn, access, extended) = (node.word, node.insn, node.access, node.extended);
-        let native_ext =
-            matches!(insn, Ok(Instruction::IntExt(i)) if !matches!(i.op, ExtOp::Crc { .. }));
+        let native_ext = match insn {
+            Ok(Instruction::IntExt(IntExt {
+                op: ExtOp::Crc { castagnoli, .. },
+                ..
+            })) => castagnoli && code.simd.sse42,
+            Ok(Instruction::IntExt(_)) => true,
+            _ => false,
+        };
         let cas_loop = insn.ok().and_then(super::lower::lse::CasLoop::decode);
         let cache_zero =
             matches!(insn, Ok(Instruction::CacheZero { .. })) && sys.allow_cache_zero();
@@ -367,6 +375,7 @@ pub(super) fn lower(
                         | Instruction::Exclusive(_)
                         | Instruction::Clrex
                         | Instruction::Atomic(_)
+                        | Instruction::AtomicPair(_)
                         | Instruction::Crypto { .. }
                         | Instruction::Vector { .. }
                         | Instruction::Float(_)
@@ -499,6 +508,12 @@ pub(super) fn lower(
                 code.exclusive_access(pc, word, Some(t), layout)?;
             }
             Ok(Instruction::Clrex) => code.exclusive_access(pc, word, None, layout)?,
+            Ok(Instruction::AtomicPair(p))
+                if p.kind == fyrun_arm64::PairKind::Cas
+                    && (p.bytes == 8 || code.simd.cmpxchg16b) =>
+            {
+                code.casp(pc, word, p, layout, store_guard)?;
+            }
             Ok(Instruction::Atomic(t)) if super::lower::lse::supported(t) => {
                 let from = page.map_or(index, |_| (pc as usize & 4095) / 4);
                 let input = &page.unwrap_or(words)[from..];
@@ -539,12 +554,20 @@ pub(super) fn lower(
                     break;
                 }
             }
+            Ok(Instruction::Hvc(0)) if !sys.user && sys.fast_pac_hvc => code.pac_hvc(pc, word),
             Ok(Instruction::Barrier) => code.barrier(pc, word, smp_mode)?,
+            Ok(Instruction::Dc {
+                rt,
+                invalidate_only,
+            }) if sys.allow_data_cache(invalidate_only) => {
+                code.data_cache(pc, word, rt, invalidate_only, layout)
+            }
+            // The per-engine IC_CLEAN permission gates broadcast elision.
             Ok(Instruction::Ic {
                 kind: fyrun_arm64::IcKind::Va,
                 rt,
                 shareable: true,
-            }) if !smp_mode => code.ic_ivau(pc, word, rt, layout),
+            }) => code.ic_ivau(pc, word, rt, layout),
             Ok(Instruction::Daif { set, mask }) if !sys.user || sys.uma => {
                 code.daif_immediate(pc, set, mask)?;
             }

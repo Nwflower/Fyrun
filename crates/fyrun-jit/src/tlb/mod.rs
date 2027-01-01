@@ -13,7 +13,8 @@ pub const ATOMIC: u32 = 4;
 pub const EXCLUSIVE: u32 = 8;
 pub const GLOBAL: u32 = 16;
 pub const BLOCK: u32 = 32;
-// Readable UP mapping with no compiled or write-evicted code in its granule.
+// Readable mapping with no compiled or write-evicted code in its granule.
+// SMP requires a shared arena and broadcast synchronization.
 // Kept in the existing eligibility byte so Entry remains 32 bytes.
 pub const IC_CLEAN: u32 = 64;
 

@@ -10,6 +10,8 @@ use std::sync::{
 };
 
 mod guarded_lse;
+mod lse_widths;
+mod up_store;
 
 const DATA: u64 = 4096;
 const LDXR: u32 = 0xc85f_7c20; // X0,[X1]

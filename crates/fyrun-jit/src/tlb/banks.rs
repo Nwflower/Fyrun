@@ -4,7 +4,7 @@ use super::{ATOMIC, BLOCK, EXCLUSIVE, GLOBAL, IC_CLEAN, Layout, READ, Slot, WRIT
 use crate::engine::Tier1JitEngine;
 use crate::probe::Invalidation;
 use crate::ram::{CodeWindows, JitPlatform, RamExt, Window};
-use fyrun_arm64::native::Tag;
+use fyrun_arm64::native::{SCTLR_TLB_MASK, Tag, is_pac_hvc_fn};
 use fyrun_arm64::{
     AccessKind, ExecutionStats, Instruction, Interpreter, Invalidate, Platform, StepOutcome,
 };
@@ -154,7 +154,12 @@ pub(crate) struct MmuSnapshot {
     pstate: (u8, bool, bool),
     pub ttbr0: u64,
     pub ttbr1: u64,
-    regs: [u64; 6],
+    sctlr: u64,
+    tcr: u64,
+    mair: u64,
+    cpacr: u64,
+    cntkctl: u64,
+    invalidations: u64,
 }
 
 impl MmuSnapshot {
@@ -164,27 +169,14 @@ impl MmuSnapshot {
             pstate: (c.pstate.el, c.pan, c.uao),
             ttbr0: s.ttbr0_el1,
             ttbr1: s.ttbr1_el1,
-            regs: [
-                s.sctlr_el1,
-                s.tcr_el1,
-                s.mair_el1,
-                s.cpacr_el1,
-                s.cntkctl_el1,
-                vm.stats().tlb_invalidations,
-            ],
+            sctlr: s.sctlr_el1,
+            tcr: s.tcr_el1,
+            mair: s.mair_el1,
+            cpacr: s.cpacr_el1,
+            cntkctl: s.cntkctl_el1,
+            invalidations: vm.stats().tlb_invalidations,
         }
     }
-}
-
-fn is_pac_hvc_fn(id: u64) -> bool {
-    matches!(
-        id,
-        0xc100_0000 | 0xc100_0001 | 0xc100_0003 | 0xc100_0004 | 0xc100_0005
-    )
-}
-
-fn sysreg_flushes_all(id: u16) -> bool {
-    matches!(id, 0xc080 | 0xc082 | 0xc102 | 0xc510 | 0xc708)
 }
 
 impl<P: JitPlatform> Tier1JitEngine<P> {
@@ -198,6 +190,14 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
     fn allow_fast_write(&self, smp: bool) -> bool {
         !smp || (self.vm.platform().exclusive_monitor().is_some()
             && self.vm.platform().tlbi_sync().is_some())
+    }
+
+    fn allow_ic_ivau(&self, smp: bool) -> bool {
+        // Only a shared arena observes every peer's publications and dirty
+        // pages. Its read lock pins that state from cursor sync through RX.
+        // FastTlb::bind clears tags on UP/SMP changes, and the arena and hub
+        // are fixed for the engine lifetime.
+        !smp || (!self.has_private_cache() && self.tlbi_sync.is_some())
     }
 
     pub(crate) fn apply_tlbi(&mut self, kind: Invalidate, operand: u64) {
@@ -238,7 +238,9 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return true;
         }
         let smp = self.vm.platform().is_smp();
-        let (code, ic_clean) = self.cache.data_page_state(page.pa, page.mask, smp);
+        let (code, ic_clean) =
+            self.cache
+                .data_page_state(page.pa, page.mask, self.allow_ic_ivau(smp));
         let Some(mut ram) = self.vm.platform().ram() else {
             if !load {
                 self.clear_fast();
@@ -308,7 +310,9 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             return;
         };
         let smp = self.vm.platform().is_smp();
-        let (code, ic_clean) = self.cache.data_page_state(page.pa, page.mask, smp);
+        let (code, ic_clean) =
+            self.cache
+                .data_page_state(page.pa, page.mask, self.allow_ic_ivau(smp));
         let page_size = (!page.mask + 1) as usize;
         let reject = page.flags == 0
             || (!code
@@ -441,24 +445,47 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && self.vm.local_ic() == LocalIc::None
             && !self.vm.writes_hit(|_| true)
             && MmuSnapshot::capture(&self.vm) == prev_mmu;
-        // Both UAO writes only select FAST vs FAST_EL0 for LDTR/STTR. Dispatch
-        // keys code on UAO and syncs the active IBTC before native re-entry.
+        // UAO and alignment/EL0 access checks specialize the block context.
+        // Dispatch syncs the corresponding IBTC before native re-entry.
         let must_flush = out != StepOutcome::Exception
-            && (insn.is_none()
-                || matches!(insn, Some(Instruction::Smc(_)))
-                || (matches!(insn, Some(Instruction::Hvc(_))) && !pac_hvc_only)
-                || matches!(
-                    insn,
-                    Some(Instruction::System { read: false, register, .. })
-                        if sysreg_flushes_all(register)
-                ));
+            && match insn {
+                None | Some(Instruction::Smc(_)) => true,
+                Some(Instruction::Hvc(_)) => !pac_hvc_only,
+                Some(Instruction::System {
+                    read: false,
+                    register,
+                    ..
+                }) => {
+                    let sys = &self.vm.state().sys;
+                    match register {
+                        0xc080 => (prev_mmu.sctlr ^ sys.sctlr_el1) & SCTLR_TLB_MASK != 0,
+                        0xc102 => prev_mmu.tcr != sys.tcr_el1,
+                        0xc510 => prev_mmu.mair != sys.mair_el1,
+                        0xc082 | 0xc708 => true,
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
         if must_flush {
             self.clear_fast();
-        } else if out != StepOutcome::Exception
-            && replay != Invalidation::Page
-            && !write_evicted
-            && !ic_evicted
-        {
+        } else if out != StepOutcome::Exception && !write_evicted {
+            // Our own IVAU broadcast can evict code during replay. Refill
+            // after both evictions, even then. A concurrent TLBI has already
+            // removed the SoftTlb mapping, so lookup cannot resurrect it.
+            let maintenance = match insn {
+                Some(Instruction::Ic {
+                    kind: IcKind::Va,
+                    rt,
+                    shareable: true,
+                }) if self.allow_ic_ivau(self.vm.platform().is_smp()) => Some((rt, true)),
+                _ if replay == Invalidation::Page || ic_evicted => return,
+                Some(Instruction::Dc {
+                    rt,
+                    invalidate_only,
+                }) => Some((rt, !invalidate_only)),
+                _ => None,
+            };
             if let Some((t, va)) = access {
                 let len = match insn {
                     Some(Instruction::MemExt(fyrun_arm64::MemExt::Structure {
@@ -479,18 +506,10 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 let tlb = self.fast.active_tlb();
                 self.stats.fast_misses += u64::from(tlb.atomic_miss(self.layout(), a));
                 self.refill(va, u64::from(bytes), load, exclusive, false);
-            } else if let Some(Instruction::Ic {
-                kind: IcKind::Va,
-                rt,
-                shareable: true,
-            }) = insn
-                && !self.vm.platform().is_smp()
-            {
-                // A retired IVAU performed an exact read translation without
-                // touching the data. Reuse it to seed cold maintenance loops.
+            } else if let Some((rt, load)) = maintenance {
                 let va = self.vm.state().reg(rt, false);
-                if !self.refill_firmware_slot(va, 1, true) {
-                    self.refill(va, 1, true, false, false);
+                if !self.refill_firmware_slot(va, 1, load) {
+                    self.refill(va, 1, load, false, false);
                 }
             }
         }

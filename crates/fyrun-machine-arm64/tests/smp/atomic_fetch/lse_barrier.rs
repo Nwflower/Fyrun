@@ -216,6 +216,86 @@ fn hardware_lse_and_exclusives_account_for_every_increment() {
 }
 
 #[test]
+fn four_vcpus_mix_subword_lse_ldseta_and_pair_cas_on_one_line() {
+    const N: u64 = 6_000;
+    for wide in [false, true] {
+        if wide && !is_x86_feature_detected!("cmpxchg16b") {
+            continue;
+        }
+        let m = build_machine(TEST_RAM_MIB, 4);
+        let mut a = Asm::new();
+        let casp = 0x082a_7c6c | u32::from(wide) << 30; // CASP 10:11,12:13,[X3]
+        a.emit(casp); // Cold refill with both pairs zero.
+        a.label("loop");
+        a.emit(0x3824_003f); // LDADDB W4,WZR,[X1]
+        a.emit(0x7824_005f); // LDADDH W4,WZR,[X2]
+        a.emit(0xb8a8_3009); // LDSETA W8,W9,[X0]
+        // Remove one only when the counter is exactly one. Count successes
+        // so the final value is known modulo each operand width.
+        for (op, count) in [(0x08a5_7c3f, 17), (0x48a5_7c5f, 18)] {
+            a.mov_reg(5, 4);
+            a.emit(op); // CASB/CASH W5,WZR,[X1/X2]
+            a.cmp_reg(5, 4);
+            a.emit(0x9a80_1400 | count << 16 | count << 5 | count); // CINC count,count,EQ
+        }
+        // Both halves must always agree, including on failed comparisons.
+        a.mov_reg(14, 10);
+        a.add_imm(12, 10, 1);
+        a.mov_reg(13, 12);
+        a.emit(casp);
+        a.cmp_reg(10, 14);
+        a.emit(0x9a90_1610); // CINC X16,X16,EQ
+        a.eor_reg(14, 10, 11);
+        a.orr_reg(15, 15, 14);
+        a.b("loop");
+        let words = a.finish();
+        write_words(m.memory(), ENTRY_PA, &words);
+        let workers: [_; 4] = std::array::from_fn(|id| {
+            let mut cpu = m.initial_cpu_state();
+            cpu.pc = ENTRY_PA;
+            cpu.x[..19].fill(0);
+            cpu.x[0] = DATA_PA + 4;
+            cpu.x[1] = DATA_PA;
+            cpu.x[2] = DATA_PA + 2;
+            cpu.x[3] = DATA_PA + 16;
+            cpu.x[4] = 1;
+            cpu.x[8] = 1 << id;
+            let mut jit = jit_at(&m, id as u16, cpu);
+            assert_eq!(jit.run(1).unwrap().retired, 1);
+            assert_eq!((jit.stats().slow_steps, jit.stats().fast_misses), (1, 1));
+            jit
+        });
+        let start = &Barrier::new(4);
+        let budget = N * (words.len() as u64 - 1);
+        let results = std::thread::scope(|scope| {
+            let threads = workers.map(|mut jit| {
+                scope.spawn(move || {
+                    start.wait();
+                    assert_eq!(jit.run(budget).unwrap().retired, budget);
+                    assert_eq!(jit.stats().slow_steps, 1);
+                    assert_eq!(jit.stats().fast_hits, 6 * N);
+                    assert_eq!(jit.state().x[15], 0, "torn pair");
+                    jit.state().x
+                })
+            });
+            threads.map(|t| t.join().unwrap())
+        });
+        let sum = |r: usize| results.iter().map(|x| x[r]).sum::<u64>();
+        let byte = (4 * N - sum(17)) & 0xff;
+        let half = (4 * N - sum(18)) & 0xffff;
+        assert_eq!(read_u64(m.memory(), DATA_PA), byte | half << 16 | 15 << 32);
+        let commits = sum(16);
+        assert!(commits > 0);
+        if wide {
+            assert_eq!(read_u64(m.memory(), DATA_PA + 16), commits);
+            assert_eq!(read_u64(m.memory(), DATA_PA + 24), commits);
+        } else {
+            assert_eq!(read_u64(m.memory(), DATA_PA + 16), commits | commits << 32);
+        }
+    }
+}
+
+#[test]
 fn software_pair_cas_and_native_ldadd_preserve_the_exact_sum() {
     const N: u64 = 6_000;
     let m = build_machine(TEST_RAM_MIB, 2);

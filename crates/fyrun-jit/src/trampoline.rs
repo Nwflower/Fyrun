@@ -87,6 +87,7 @@ impl TrampolineArgs<'_> {
         ctx.crypto_cpu = cpu;
         ctx.keys = [cpu.keys.ia, cpu.keys.ib, cpu.keys.da, cpu.keys.db];
         ctx.key_ga = cpu.keys.ga;
+        ctx.keys_dirty = false;
         if sync_v {
             ctx.v = cpu.v;
         }

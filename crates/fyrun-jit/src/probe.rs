@@ -4,7 +4,7 @@ use super::cache::{CacheMut, CacheRef, CodeCache, EntryPoint, Key};
 use super::compile::{BlockInput, CompileConfig, CompileScratch, compile_until};
 use super::engine::Tier1JitEngine;
 use super::inline_block::Fetch;
-use super::lower::sys::make_exec_ctx;
+use super::lower::sys::{fp_sysreg_offset, make_exec_ctx};
 use super::ram::{CodeWindows, JitPlatform, RamExt};
 use super::tlb::banks::FastTlbBanks;
 use super::trampoline::{self, TrampolineArgs};
@@ -21,15 +21,21 @@ fn head_exclusive(word: u32) -> bool {
         )
 }
 
-// Only allow ordinary loads and computations with no patched successors.
+// Loads, translation-only cache probes, local FP sysregs and computations with no patched successors.
 // Indirect branches use the caller's store-mode-specific IBTC.
 pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
-    use fyrun_arm64::Instruction::{Branch, IntExt, Integer, Nop};
-    ir.nodes.iter().all(|node| {
-        matches!(
-            node.insn,
-            Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. })
-        ) || node.access.is_some_and(|a| a.transfer.load)
+    use fyrun_arm64::Instruction::{Branch, Dc, Hvc, Ic, IntExt, Integer, Nop, System};
+    ir.nodes.iter().all(|node| match node.insn {
+        Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. } | Dc { .. } | Hvc(0) | Ic { .. }) => {
+            true
+        }
+        Ok(System { read, register, .. }) => fp_sysreg_offset(read, register).is_some(),
+        _ => {
+            node.access.is_some_and(|a| a.transfer.load)
+                || node
+                    .extended
+                    .is_some_and(|e| e.access.transfer.vector && e.access.transfer.load)
+        }
     })
 }
 
@@ -147,6 +153,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             self.vm.pauth_policy(),
             smp,
             self.vm.platform().cntvct_fast_path(),
+            self.jit_ctx.pac_hvc.is_some(),
             lockfree_smp_store,
             watch,
             (
@@ -212,6 +219,7 @@ impl MissCompiler<'_> {
                 self.policy,
                 key.context.smp,
                 platform.cntvct_fast_path(),
+                key.context.mode.fast_pac_hvc,
                 false,
                 key.context.watch,
                 (

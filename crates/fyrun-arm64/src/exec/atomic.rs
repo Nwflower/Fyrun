@@ -165,16 +165,10 @@ impl<P: Platform> Interpreter<P> {
             .cloned()
             .unwrap_or_else(|| self.local_monitor.clone());
         let mask = crate::decode::ones(bytes * 8);
-        let operand = self.cpu.reg(rs, false) & mask;
-        // Flipping the sign bit maps signed order to unsigned order at this width.
-        let bias = u64::from(signed) << (bytes * 8 - 1);
+        let next = crate::atomic::extrema_update(self.cpu.reg(rs, false), bytes, signed, min);
         if release {
             fence(Ordering::Release);
         }
-        let next = |current: u64| {
-            let smaller = (operand ^ bias) < (current ^ bias);
-            if smaller == min { operand } else { current }
-        };
         let len = usize::from(bytes);
         let hw = monitor.with_atomic_ram(
             pa,

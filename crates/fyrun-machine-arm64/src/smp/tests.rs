@@ -509,11 +509,14 @@ mod shared_jit {
                 "arena={size} resets={} flushes={} chains={}",
                 stats.arena_resets, stats.cache_flushes, stats.chained_transitions
             );
-            assert_eq!(jit.machine.tlbi_broadcast_hub().ic_epoch(), 6);
             assert!(stats.chained_transitions > 100);
             if size == 4096 {
                 assert!(stats.arena_resets > 6);
+                // An arena reset can already evict TARGET before the writer patches it,
+                // allowing shared-cache IC_CLEAN to elide a redundant remote broadcast.
+                assert!((1..=6).contains(&jit.machine.tlbi_broadcast_hub().ic_epoch()));
             } else {
+                assert_eq!(jit.machine.tlbi_broadcast_hub().ic_epoch(), 6);
                 assert_eq!(stats.arena_resets, 0);
                 assert!(stats.cache_flushes >= 6);
             }

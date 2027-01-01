@@ -73,6 +73,12 @@ impl Encoder {
         self.xmm_mem(0x66, 0xd6, src, base, disp);
     }
 
+    /// MOVLPD/MOVHPD transfer one qword without touching the other lane.
+    pub(crate) fn mov_qword_lane(&mut self, xmm: Xmm, base: Reg, high: bool, load: bool) {
+        let op = if high { 0x16 } else { 0x12 };
+        self.xmm_mem(0x66, op + u8::from(!load), xmm, base, 0);
+    }
+
     /// `MOVQ dst, src` (64-bit GPR -> XMM, zero-extending upper 64 bits).
     pub fn movq_to_xmm(&mut self, dst: Xmm, src: Reg) {
         self.simd_rr(0x66, true, &[0x0f, 0x6e], dst as u8, src as u8);
@@ -136,6 +142,15 @@ impl Encoder {
 
     pub fn pmullw(&mut self, dst: Xmm, src: Xmm) {
         self.xmm_rr(0x66, 0xd5, dst, src);
+    }
+
+    pub(crate) fn pmulhw(&mut self, dst: Xmm, src: Xmm, signed: bool) {
+        self.xmm_rr(0x66, if signed { 0xe5 } else { 0xe4 }, dst, src);
+    }
+
+    pub(crate) fn pmuldq(&mut self, dst: Xmm, src: Xmm) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x38, 0x28], dst as u8, src as u8);
     }
 
     pub fn pmuludq(&mut self, dst: Xmm, src: Xmm) {
@@ -206,6 +221,10 @@ impl Encoder {
 
     pub fn punpckldq(&mut self, dst: Xmm, src: Xmm) {
         self.xmm_rr(0x66, 0x62, dst, src);
+    }
+
+    pub(crate) fn punpckhdq(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0x66, 0x6a, dst, src);
     }
 
     pub(crate) fn shufps(&mut self, dst: Xmm, src: Xmm, imm: u8) {

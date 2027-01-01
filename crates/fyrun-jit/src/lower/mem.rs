@@ -2,7 +2,7 @@ use crate::ExitEdge;
 use crate::abi::{CTX, EXCL_ACTIVE, EXCL_LINES, FAST, FAST_EL0, SP_REG};
 use crate::emit::sse::Xmm::X0;
 use crate::emit::x64::{Alu::*, Cc, Encoder, Reg, Reg::*, Shift::*};
-use crate::exits::{ExitAction, Misses, Release};
+use crate::exits::{ExitAction, Misses, Release, UpStore};
 use crate::tlb::{ATOMIC, EXCLUSIVE, Entry, Layout, READ, WRITE};
 use fyrun_arm64::{Index, Instruction, MemExt, Operand, Transfer};
 use fyrun_types::VmmError;
@@ -215,10 +215,17 @@ impl Encoder {
             t.second.map(|_| t.bytes)
         };
         self.lookup_span(FAST, 1, last, span.permission, layout, &mut misses.plain);
-        if span.permission == WRITE {
-            debug_assert!(guard != StoreGuard::Smp);
-            // UP helpers refresh EXCL_ACTIVE. No helper can run in this span.
-            self.store_guard(Ax, 0, None, guard, &mut misses)?;
+        debug_assert!(span.permission != WRITE || guard != StoreGuard::Smp);
+        if span.permission == WRITE && guard == StoreGuard::Up {
+            // Guard before FirstOnly, which can still commit the first write.
+            // No helper can publish another reservation inside the group.
+            self.up_store_guard(
+                UpStore::Virtual {
+                    offset: span.min - off,
+                    len: span.end - span.min,
+                },
+                &mut misses,
+            );
         }
         // With alignment checks off, a Normal RAM hit covers even unaligned
         // scalar transfers as long as both edges stay on the matched page.
@@ -416,7 +423,7 @@ impl Encoder {
             &mut misses.plain,
         );
         if permission & WRITE != 0 {
-            self.store_guard(Ax, 0, pair.then_some(bytes), guard, misses)?;
+            self.store_guard(total, pair.then_some(bytes), guard, misses);
         }
         self.host_address();
         Ok(())
@@ -445,7 +452,11 @@ impl Encoder {
         let mut misses = Misses::default();
         self.check_write(Cx, &mut misses);
         let t = access.transfer;
-        if guard == StoreGuard::Smp {
+        if guard == StoreGuard::Up {
+            // The load already converted AX to a host pointer. R8 still
+            // names its entry, but R11 need not hold the guest base.
+            self.up_store_guard(UpStore::Host { len: t.bytes }, &mut misses);
+        } else if guard == StoreGuard::Smp {
             self.get(R11, t.rn, true);
             if t.bytes > 1 {
                 self.mov(Dx, R11, false);
@@ -454,16 +465,11 @@ impl Encoder {
                     .plain
                     .push(self.jump(Some(Cc::NotEqual)), ExitEdge::TlbTagOrAlign);
             }
-        }
-        self.store_guard(
-            R11,
-            access
+            let off = access
                 .fixed()
-                .ok_or(VmmError::Unsupported("non-fixed loop store"))?,
-            None,
-            guard,
-            &mut misses,
-        )?;
+                .ok_or(VmmError::Unsupported("non-fixed loop store"))?;
+            self.smp_store_guard(R11, off, None, &mut misses);
+        }
         self.record_access(misses, pc, word);
         self.transfer_data(access, 0, guard);
         Ok(())
@@ -471,23 +477,30 @@ impl Encoder {
 
     pub(crate) fn store_guard(
         &mut self,
-        base: Reg,
-        off: i32,
+        total: u8,
         second: Option<u8>,
         guard: StoreGuard,
         misses: &mut Misses,
-    ) -> Result<(), VmmError> {
+    ) {
         match guard {
-            StoreGuard::None => return Ok(()),
-            StoreGuard::Up => {
-                self.memory_imm32(Cmp, CTX, EXCL_ACTIVE, 0);
-                misses
-                    .plain
-                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::UpExclActive);
-                return Ok(());
-            }
-            StoreGuard::Smp => {}
+            StoreGuard::None => {}
+            StoreGuard::Up => self.up_store_guard(
+                UpStore::Virtual {
+                    offset: 0,
+                    len: i32::from(total),
+                },
+                misses,
+            ),
+            StoreGuard::Smp => self.smp_store_guard(Ax, 0, second, misses),
         }
+    }
+
+    fn up_store_guard(&mut self, store: UpStore, misses: &mut Misses) {
+        self.memory_imm32(Cmp, CTX, EXCL_ACTIVE, 0);
+        misses.up = Some((self.jump(Some(Cc::NotEqual)), store));
+    }
+
+    fn smp_store_guard(&mut self, base: Reg, off: i32, second: Option<u8>, misses: &mut Misses) {
         // Hash the physical line, never the host or virtual address.
         self.lea(R9, base, off);
         self.physical_address(R9);
@@ -510,7 +523,6 @@ impl Encoder {
         // The acquire must precede the stripe poll, even on a warm TLB.
         self.memory_imm(Cmp, Dx, 0, 0);
         misses.release = Some(Release::Line(self.jump(Some(Cc::NotEqual))));
-        Ok(())
     }
 
     pub(crate) fn stripe_offset(&mut self, pa: Reg) {

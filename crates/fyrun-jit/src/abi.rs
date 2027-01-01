@@ -9,6 +9,7 @@ pub(super) struct EncoderFeatures {
     pub check_irq: bool,
     pub check_tlbi: bool,
     pub bmi2: bool,
+    pub cmpxchg16b: bool,
     pub lzcnt: bool,
     pub avx2: bool,
     pub ssse3: bool,
@@ -16,6 +17,7 @@ pub(super) struct EncoderFeatures {
     pub aes: bool,
     pub sha: bool,
     pub sse41: bool,
+    pub sse42: bool,
     pub pclmulqdq: bool,
     pub f16c: bool,
 }
@@ -30,6 +32,7 @@ impl EncoderFeatures {
             check_irq: false,
             check_tlbi: false,
             bmi2: is_x86_feature_detected!("bmi2"),
+            cmpxchg16b: is_x86_feature_detected!("cmpxchg16b"),
             lzcnt: is_x86_feature_detected!("lzcnt"),
             avx2: avx && is_x86_feature_detected!("avx2"),
             ssse3: is_x86_feature_detected!("ssse3"),
@@ -37,6 +40,7 @@ impl EncoderFeatures {
             aes: is_x86_feature_detected!("aes"),
             sha: is_x86_feature_detected!("sha"),
             sse41: is_x86_feature_detected!("sse4.1"),
+            sse42: is_x86_feature_detected!("sse4.2"),
             pclmulqdq: is_x86_feature_detected!("pclmulqdq"),
             f16c: avx && is_x86_feature_detected!("f16c"),
         }
@@ -225,6 +229,9 @@ pub struct JitContext {
     pub lse_fn: extern "C" fn(*mut JitContext, u64, u32) -> u32,
     pub sp_el1: u64,
     pub spsel: u32,
+    pub keys_dirty: bool,
+    pub pac_hvc: Option<std::sync::Arc<dyn fyrun_arm64::native::PacHvcFast>>,
+    pub pac_hvc_fn: extern "C" fn(&mut JitContext) -> u32,
 }
 
 macro_rules! ctx_off {
@@ -247,7 +254,7 @@ ctx_off!(
     STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY_BIAS => eligibility_bias,
     FP_ENABLED => fp_enabled, PAUTH_FN => pauth_fn, CRYPTO_FN => crypto_fn, NEON_FN => neon_fn,
     IBTC => ibtc, TRAP_FN => trap_fn, ENTRY => entry, FAST_EL0 => fast_el0,
-    SP_EL1 => sp_el1, SPSEL => spsel,
+    SP_EL1 => sp_el1, SPSEL => spsel, PAC_HVC_FN => pac_hvc_fn,
 );
 
 pub(super) fn slot(r: u8) -> i32 {
@@ -366,6 +373,9 @@ impl JitContext {
             sp_el0: 0,
             sp_el1: 0,
             spsel: 0,
+            keys_dirty: false,
+            pac_hvc: None,
+            pac_hvc_fn: super::lower::sys::jit_pac_hvc_helper,
             esr_el1: 0,
             far_el1: 0,
             vbar_el1: 0,
@@ -461,7 +471,22 @@ impl JitContext {
     }
 
     #[inline]
+    pub fn pauth_keys(&self) -> fyrun_arm64::PauthKeys {
+        let [ia, ib, da, db] = self.keys;
+        fyrun_arm64::PauthKeys {
+            ia,
+            ib,
+            da,
+            db,
+            ga: self.key_ga,
+        }
+    }
+
+    #[inline]
     pub fn commit_no_v(&self, cpu: &mut CpuState) {
+        if self.keys_dirty {
+            cpu.keys = self.pauth_keys();
+        }
         cpu.x = self.x;
         cpu.fpsr = self.fpsr;
         cpu.sys.tpidr_el0 = self.tpidr_el0;

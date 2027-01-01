@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "arm64e_lanes.rs"]
+mod lanes;
+
 #[test]
 fn ld2_interleaved_structures() {
     let fill_pattern = |s: &mut CpuState, addr: u64, words: &[u32]| {
@@ -180,13 +183,15 @@ fn ld2_interleaved_structures() {
         );
     }
 
-    // Non-lowered siblings remain on slow path: ST2, LD3, LD4, LD2 reg-post, LD1 lane, LD2R.
+    // Multi-register siblings and register post-index forms stay on the slow path.
     for other in [
-        0x4c00_8820, // ST2 {v0.4s, v1.4s}, [x1]
+        0x4c82_8820, // ST2 {v0.4s, v1.4s}, [x1], x2
         0x4c40_4820, // LD3 {v0.4s, v1.4s, v2.4s}, [x1]
         0x4c40_0820, // LD4 {v0.4s..v3.4s}, [x1]
         0x4cc2_8820, // LD2 {v0.4s, v1.4s}, [x1], x2
-        0x4d40_8020, // LD1 {v0.s}[0], [x1] (lane: Some(0))
+        0x4dc2_8020, // LD1 {v0.s}[2], [x1], x2
+        0x4d82_8020, // ST1 {v0.s}[2], [x1], x2
+        0x4dc2_c820, // LD1R {v0.4s}, [x1], x2
         0x4d60_c820, // LD2R {v0.4s, v1.4s}, [x1] (replicate: true)
     ] {
         check(&[0xf940_0024, other], vectors(), NullCompat, 2);
@@ -361,53 +366,62 @@ fn multi_register_ld1_st1() {
 }
 
 #[test]
-fn multi_register_st1_smp_exclusive_monitor() {
+fn structure_store_exclusive_monitor() {
     use fyrun_types::{Gpa, GuestMemory};
     let st1_4q = ld1_st1_word(false, 1, false, 2, 2, 2, 0); // st1 {v0..v3.4s}, [x2]
     let st1_2q = ld1_st1_word(false, 1, false, 10, 2, 2, 0); // st1 {v0,v1.4s}, [x2]
+    let st2 = 0x4c00_8041; // ST2 {v1.16b, v2.16b}, [x2]
+    let lane = 0x4d00_8441; // ST1 {v1.d}[1], [x2]
     let cases = [
         (st1_4q, 0u64, 0u64, 1u64), // 64B aligned, same line -> invalidated
         (st1_4q, 0, 64, 0),         // 64B aligned, different line -> preserved (fast hit!)
         (st1_4q, 32, 64, 1),        // cross-stripe into reserved line -> invalidated
         (st1_2q, 16, 64, 0),        // [16,48) fits first line -> preserved (fast hit!)
         (st1_2q, 48, 64, 1),        // [48,80) crosses into reserved line -> invalidated
+        (st2, 0, 0, 1),
+        (st2, 32, 64, 0),
+        (st2, 48, 64, 1),
+        (lane, 0, 0, 1),
+        (lane, 56, 64, 0),
     ];
-    for (st1, store_off, res_off, want_fail) in cases {
-        // Warm page, LDXR X3,[X1], ST1 [X2], STXR W4,X5,[X1].
-        let words = [0xf940_0028, 0xc85f_7c23, st1, 0xc804_7c25];
-        let mv = build_machine(4, 2);
-        let mj = build_machine(4, 2);
-        let mut s = vectors();
-        s.pc = ENTRY_PA;
-        s.x[1] = RESULT_PA + res_off;
-        s.x[2] = RESULT_PA + store_off;
-        s.x[5] = 0xdead_beef;
-        for mem in [mv.memory(), mj.memory()] {
-            write_words(mem, ENTRY_PA, &words);
-            mem.write_gpa(Gpa(RESULT_PA), &[0xa5; 128]).unwrap();
+    for vcpus in [1, 2] {
+        for (store, store_off, res_off, want_fail) in cases {
+            // Warm page, LDXR X3,[X1], structure store [X2], STXR W4,X5,[X1].
+            let words = [0xf940_0028, 0xc85f_7c23, store, 0xc804_7c25];
+            let mv = build_machine(4, vcpus);
+            let mj = build_machine(4, vcpus);
+            let mut s = vectors();
+            s.pc = ENTRY_PA;
+            s.x[1] = RESULT_PA + res_off;
+            s.x[2] = RESULT_PA + store_off;
+            s.x[5] = 0xdead_beef;
+            for mem in [mv.memory(), mj.memory()] {
+                write_words(mem, ENTRY_PA, &words);
+                mem.write_gpa(Gpa(RESULT_PA), &[0xa5; 128]).unwrap();
+            }
+            let cfg = config(NullCompat);
+            let mut vm = Interpreter::new(
+                cfg,
+                TranslationMode::SoftTlb,
+                mv.vcpu_platform(0).unwrap(),
+                0,
+            )
+            .unwrap();
+            let mut jit =
+                Tier1JitEngine::with_arena(cfg, mj.vcpu_platform(0).unwrap(), 0, 65536).unwrap();
+            vm.replace_state(s.clone()).unwrap();
+            jit.replace_state(s).unwrap();
+            assert_eq!(vm.run(4).unwrap(), jit.run(4).unwrap());
+            assert_eq!(jit.state(), vm.state());
+            assert_eq!(
+                jit.state().x[4],
+                want_fail,
+                "store_off={store_off} res_off={res_off}"
+            );
+            let (mut rv, mut rj) = ([0u8; 128], [0u8; 128]);
+            mv.memory().read_gpa(Gpa(RESULT_PA), &mut rv).unwrap();
+            mj.memory().read_gpa(Gpa(RESULT_PA), &mut rj).unwrap();
+            assert_eq!(rv, rj);
         }
-        let cfg = config(NullCompat);
-        let mut vm = Interpreter::new(
-            cfg,
-            TranslationMode::SoftTlb,
-            mv.vcpu_platform(0).unwrap(),
-            0,
-        )
-        .unwrap();
-        let mut jit =
-            Tier1JitEngine::with_arena(cfg, mj.vcpu_platform(0).unwrap(), 0, 65536).unwrap();
-        vm.replace_state(s.clone()).unwrap();
-        jit.replace_state(s).unwrap();
-        assert_eq!(vm.run(4).unwrap(), jit.run(4).unwrap());
-        assert_eq!(jit.state(), vm.state());
-        assert_eq!(
-            jit.state().x[4],
-            want_fail,
-            "store_off={store_off} res_off={res_off}"
-        );
-        let (mut rv, mut rj) = ([0u8; 128], [0u8; 128]);
-        mv.memory().read_gpa(Gpa(RESULT_PA), &mut rv).unwrap();
-        mj.memory().read_gpa(Gpa(RESULT_PA), &mut rj).unwrap();
-        assert_eq!(rv, rj);
     }
 }

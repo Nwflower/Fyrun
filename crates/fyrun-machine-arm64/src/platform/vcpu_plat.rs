@@ -45,9 +45,6 @@ pub struct PlatformContext {
     pub(crate) wake: Arc<VcpuWake>,
     pub(crate) ram_lease: RegionLease,
     pub(super) fw_lease: Option<RegionLease>,
-    // Retained for machine.rs struct literal compatibility; dual-window JIT never switches windows.
-    #[allow(dead_code)]
-    pub(super) fw_window: bool,
 }
 
 impl PlatformContext {
@@ -93,7 +90,6 @@ impl PlatformContext {
             monitor: self.monitor.clone(),
             tlbi: self.tlbi.clone(),
             wake: self.wake.clone(),
-            fw_window: self.fw_window,
             fw_lease: self
                 .fw_lease
                 .as_ref()
@@ -334,6 +330,10 @@ impl Platform for PlatformContext {
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 impl fyrun_jit::JitPlatform for PlatformContext {
     const INLINE_CORE_REGS: bool = true;
+
+    fn pac_hvc_fast(&self) -> Option<Arc<dyn fyrun_arm64::native::PacHvcFast>> {
+        self.psci.fast_handler()
+    }
 
     fn ram(&self) -> Option<fyrun_jit::Ram<'_>> {
         Some(match &self.fw_lease {

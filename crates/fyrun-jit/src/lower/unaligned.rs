@@ -417,6 +417,34 @@ mod tests {
     }
 
     #[test]
+    fn up_reservation_on_second_physical_line() -> Result<(), VmmError> {
+        // MMU-off accesses require alignment. Use Normal RAM, mixed
+        // granules and a VA whose stripe differs from the translated PA.
+        // A 4 KiB boundary within a 16 KiB page also rotates the stripe hash.
+        for (upper_16k, boundary) in [(false, 64), (true, 4096)] {
+            let f = setup_mmu(!upper_16k, upper_16k, 1, false)?;
+            for (store, before) in [
+                (0xf81f_81d0, 4), // STUR X16,[X14,#-8]
+                (0xa900_4182, 8), // STP X2,X16,[X12]
+            ] {
+                for hit in [false, true] {
+                    let mut cpu = f.cpu.clone();
+                    cpu.x[1] = f.data_va + boundary + if hit { 0 } else { 64 };
+                    cpu.x[12] = f.data_va + boundary - before;
+                    cpu.x[14] = cpu.x[12] + 8;
+                    cpu.x[16] = 0x1122_3344_5566_7788;
+                    // LDXR X0,[X1] warms the page. STXR W3,X2,[X1] consumes it.
+                    let words = [0xc85f_7c20, store, 0xc803_7c22];
+                    let (state, warm, hot) = run_parity(&f, cpu, &words, 1, 2)?;
+                    assert_eq!(state.x[3], u64::from(hit));
+                    assert_eq!(hot.slow_steps - warm.slow_steps, u64::from(hit));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn smp_lockfree_unaligned_native_and_reserved_reuse_store_coherence() -> Result<(), VmmError> {
         let f = setup_mmu(false, false, 2, false)?;
         let lf = [

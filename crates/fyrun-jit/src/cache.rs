@@ -155,12 +155,12 @@ impl CodeCache {
         }
     }
 
-    pub(super) fn data_page_state(&self, pa: u64, mask: u64, smp: bool) -> (bool, bool) {
+    pub(super) fn data_page_state(&self, pa: u64, mask: u64, allow_ic: bool) -> (bool, bool) {
         let Ok(cache) = self.read() else {
             return (true, false);
         };
         let code = cache.has_code(pa, mask);
-        let ic_clean = !smp
+        let ic_clean = allow_ic
             && !code
             && (cache.dirty_code_pages.is_empty()
                 || (0..=!mask >> 12).all(|i| !cache.dirty_code_pages.contains(&(pa + (i << 12)))));
@@ -205,6 +205,7 @@ pub struct Cache {
     stub_end: usize,
     shared_ibtc_miss: usize,
     shared_retry: usize,
+    up_probe: usize,
     hot_used: usize,
     cold_used: usize,
     tail: Option<Tail>,
@@ -244,6 +245,8 @@ impl Cache {
         stubs.store(CTX, PC, Reg::Ax, 8);
         let shared_leave = stubs.label();
         stubs.leave();
+        let up_probe = stubs.label();
+        stubs.up_probe_leaf()?;
         let stub_end = stubs.label();
         if size <= stub_end {
             return Err(VmmError::InvalidConfig(
@@ -259,6 +262,7 @@ impl Cache {
             stub_end,
             shared_ibtc_miss,
             shared_retry,
+            up_probe,
             hot_used: stub_end,
             cold_used: size,
             tail: None,
@@ -422,6 +426,7 @@ impl Cache {
             self.shared_leave,
             self.shared_ibtc_miss,
             self.shared_retry,
+            self.up_probe,
         )?;
         let (hot, cold) = code.bytes.split_at(hot_len);
         self.arena.write_code(hot_start, hot)?;

@@ -1,7 +1,7 @@
 //! PSCI v1.1 and VMApple CPU services on the ARM64 HVC/SMC conduit.
 use crate::gic::snapshot::{Reader, Writer};
 use crate::gic::state::mpidr_to_vcpu as mpidr_to_vcpu_checked;
-use crate::platform::apple::pac_hvc::PacState;
+use crate::platform::apple::pac_hvc::{PacSnapshot, PacState};
 use crate::platform::codec::{read_pauth, write_pauth};
 use crate::{HvcOutcome, PauthKeys};
 use fyrun_types::{VmStateCodec, VmmError};
@@ -46,7 +46,6 @@ pub struct SecondaryStart {
 }
 
 struct PsciState {
-    pac: Option<PacState>,
     power: Vec<PowerState>,
     starts: Vec<Option<SecondaryStart>>,
     system_off: bool,
@@ -55,7 +54,7 @@ struct PsciState {
 }
 
 pub struct Psci {
-    strict_vmapple_smccc: bool,
+    pac: Option<PacState>,
     state: Mutex<PsciState>,
 }
 
@@ -102,9 +101,8 @@ impl Psci {
             *first = PowerState::On;
         }
         Ok(Arc::new(Self {
-            strict_vmapple_smccc,
+            pac: strict_vmapple_smccc.then(|| PacState::new(ecid, count)),
             state: Mutex::new(PsciState {
-                pac: strict_vmapple_smccc.then(|| PacState::new(ecid, count)),
                 power,
                 starts: vec![None; count],
                 system_off: false,
@@ -121,9 +119,8 @@ impl Psci {
     }
 
     pub(in crate::platform) fn set_pac_ecid(&self, ecid: u64) -> Result<(), VmmError> {
-        if self.strict_vmapple_smccc {
-            let mut st = self.lock()?;
-            st.pac = Some(PacState::new(ecid, st.power.len()));
+        if let Some(pac) = &self.pac {
+            pac.set_ecid(ecid)?;
         }
         Ok(())
     }
@@ -134,16 +131,22 @@ impl Psci {
         x: &mut [u64; 31],
         keys: &mut PauthKeys,
     ) -> Result<bool, VmmError> {
-        if !self.strict_vmapple_smccc || !(VMAPPLE_CPU_INITIALIZE..=0xc100_00ff).contains(&x[0]) {
+        let Some(pac) = &self.pac else {
+            return Ok(false);
+        };
+        if !(VMAPPLE_CPU_INITIALIZE..=0xc100_00ff).contains(&x[0]) {
             return Ok(false);
         }
-        let mut st = self.lock()?;
-        let pac = st
-            .pac
-            .as_mut()
-            .ok_or_else(|| VmmError::Device("missing VMApple PAC state".into()))?;
-        pac.handle(vcpu, x, keys);
+        pac.handle(vcpu, x, keys)?;
         Ok(true)
+    }
+
+    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+    pub(in crate::platform) fn fast_handler(
+        self: &Arc<Self>,
+    ) -> Option<Arc<dyn fyrun_arm64::native::PacHvcFast>> {
+        self.pac.as_ref()?;
+        Some(self.clone())
     }
 
     pub fn handle(&self, vcpu: u16, registers: &mut [u64; 31]) -> Result<HvcOutcome, VmmError> {
@@ -161,7 +164,7 @@ impl Psci {
         let fn_id = registers[0];
         // Register-only callers (including SMC) cannot install keys.
         if (VMAPPLE_CPU_INITIALIZE..=0xc100_00ff).contains(&fn_id) {
-            registers[0] = if !self.strict_vmapple_smccc && fn_id == VMAPPLE_CPU_INITIALIZE {
+            registers[0] = if self.pac.is_none() && fn_id == VMAPPLE_CPU_INITIALIZE {
                 RET_SUCCESS
             } else {
                 RET_NOT_SUPPORTED
@@ -183,11 +186,7 @@ impl Psci {
             PSCI_MIGRATE_INFO_TYPE => registers[0] = 2,
             PSCI_CPU_SUSPEND | PSCI_CPU_SUSPEND_64 => {
                 // VirtualMac accepts a state ID and power type. LinuxVirt is standby-only.
-                let allowed = if self.strict_vmapple_smccc {
-                    0x1_ffff
-                } else {
-                    0
-                };
+                let allowed = if self.pac.is_some() { 0x1_ffff } else { 0 };
                 if registers[1] & !allowed != 0 {
                     registers[0] = RET_INVALID_PARAMS;
                     return Ok(HvcOutcome::Continue);
@@ -252,8 +251,8 @@ impl Psci {
 
     pub(in crate::platform) fn reset(&self) -> Result<(), VmmError> {
         let mut st = self.lock()?;
-        if let Some(pac) = &mut st.pac {
-            pac.reset();
+        if let Some(pac) = &self.pac {
+            pac.reset()?;
         }
         st.power.fill(PowerState::Off);
         st.power[0] = PowerState::On;
@@ -323,7 +322,7 @@ impl VmStateCodec for Psci {
         "psci0".into()
     }
     fn state_version(&self) -> u32 {
-        if self.strict_vmapple_smccc { 3 } else { 2 }
+        if self.pac.is_some() { 3 } else { 2 }
     }
     fn quiesce(&self) -> Result<(), VmmError> {
         Ok(())
@@ -356,8 +355,8 @@ impl VmStateCodec for Psci {
         w.u8(u8::from(st.system_off));
         w.u8(u8::from(st.system_reset));
         w.u16(st.last_cpu_off.unwrap_or(u16::MAX));
-        if let Some(pac) = &st.pac {
-            pac.save(&mut w);
+        if let Some(pac) = &self.pac {
+            pac.save(&mut w)?;
         }
         writer
             .write_all(&w.buf)
@@ -420,16 +419,18 @@ impl VmStateCodec for Psci {
             _ => return Err(VmmError::VmState("invalid PSCI last_cpu_off".into())),
         };
         let pac = (version == 3)
-            .then(|| PacState::load(&mut r, count))
+            .then(|| PacSnapshot::load(&mut r, count))
             .transpose()?;
         if !r.finished() {
             return Err(VmmError::VmState("trailing bytes in PSCI state".into()));
         }
         let mut st = self.lock()?;
-        if pac.is_some() {
-            st.pac = pac;
-        } else if let Some(old) = &mut st.pac {
-            old.reset();
+        if let Some(current) = &self.pac {
+            if let Some(snapshot) = pac {
+                current.restore(snapshot)?;
+            } else {
+                current.reset()?;
+            }
         }
         st.power = power;
         st.starts = starts;
@@ -437,5 +438,20 @@ impl VmStateCodec for Psci {
         st.system_reset = system_reset;
         st.last_cpu_off = last_cpu_off;
         Ok(())
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+impl fyrun_arm64::native::PacHvcFast for Psci {
+    fn handle_pac_hvc(
+        &self,
+        vcpu: u16,
+        x: &mut [u64; 31],
+        keys: &mut PauthKeys,
+    ) -> Result<bool, VmmError> {
+        if !fyrun_arm64::native::is_pac_hvc_fn(x[0]) {
+            return Ok(false);
+        }
+        self.pac_hvc(vcpu, x, keys)
     }
 }

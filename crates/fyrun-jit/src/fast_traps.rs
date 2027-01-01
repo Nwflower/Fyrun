@@ -239,6 +239,7 @@ pub(super) mod tests {
     use std::sync::Arc;
 
     mod pan;
+    mod sctlr;
 
     const K: u64 = 0xffff_ff80_0000_0000;
     const U: u64 = 0x4000;

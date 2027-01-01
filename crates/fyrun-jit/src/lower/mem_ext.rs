@@ -3,7 +3,7 @@ use super::mem::{Access, AddrPolicy, StoreGuard};
 use crate::ExitEdge;
 use crate::abi::FAST;
 use crate::emit::sse::Xmm::{X0, X1, X2};
-use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
+use crate::emit::x64::{Alu, Cc, Encoder, Reg::*, Shift};
 use crate::tlb::Layout;
 use fyrun_arm64::{CpuState, Index, Instruction, IsaExt, MemExt, Operand, PauthPolicy, Transfer};
 use fyrun_types::VmmError;
@@ -13,8 +13,22 @@ enum Kind {
     Unprivileged,
     Ordered,
     Auth(u8),
-    Structure { elem: u8, count: u8 },
-    Ld2(u8),
+    Structure(Structure),
+}
+
+#[derive(Clone, Copy)]
+struct Structure {
+    elem: u8,
+    count: u8,
+    form: Form,
+}
+
+#[derive(Clone, Copy)]
+enum Form {
+    Contiguous,
+    Interleaved2,
+    Lane(u8),
+    Replicate(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -68,42 +82,36 @@ impl Extended {
                 rn,
                 bytes,
                 load,
-                elem,
-                post: post @ (None | Some(31)),
-                count: count @ 1..=4,
-                lane: None,
-                replicate: false,
-                interleaved: false,
-            }) if matches!(bytes, 8 | 16) => {
-                let mut t = scalar(rt, rn, bytes, load);
-                t.vector = true;
-                if post.is_some() {
-                    t.index = Index::Post;
-                    t.offset = Operand::Immediate(u64::from(count) * u64::from(bytes));
-                }
-                (t, false, Kind::Structure { elem, count })
-            }
-            Instruction::MemExt(MemExt::Structure {
-                rt,
-                rn,
-                bytes: bytes @ (8 | 16),
-                load: true,
                 elem: elem @ (1 | 2 | 4 | 8),
                 post: post @ (None | Some(31)),
-                count: 2,
-                lane: None,
-                replicate: false,
-                interleaved: true,
-            }) if matches!((bytes, elem), (8, 1 | 2 | 4) | (16, 1 | 2 | 4 | 8)) => {
-                let mut t = scalar(rt, rn, bytes, true);
+                count: count @ 1..=4,
+                lane,
+                replicate,
+                interleaved,
+            }) => {
+                let form = match (count, lane, replicate, interleaved) {
+                    (_, None, false, false) if matches!(bytes, 8 | 16) => Form::Contiguous,
+                    (2, None, false, true) if matches!(bytes, 8 | 16) && bytes > elem => {
+                        Form::Interleaved2
+                    }
+                    (1, Some(i), false, false) if bytes == elem && i < 16 / elem => Form::Lane(i),
+                    (1, None, true, false) if load && matches!(bytes, 8 | 16) => {
+                        Form::Replicate(bytes)
+                    }
+                    _ => return None,
+                };
+                // Transfer describes memory for both lookup and slow-step refill.
+                // LD1R's destination width is independent of its one-element read.
+                let mut t = scalar(rt, rn, if replicate { elem } else { bytes }, load);
                 t.vector = true;
-                // Mark as a 2-register contiguous span so refill checks 2 * bytes.
-                t.second = Some((rt + 1) & 31);
+                if interleaved {
+                    t.second = Some((rt + 1) & 31);
+                }
                 if post.is_some() {
                     t.index = Index::Post;
-                    t.offset = Operand::Immediate(u64::from(bytes) * 2);
+                    t.offset = Operand::Immediate(u64::from(count * t.bytes));
                 }
-                (t, false, Kind::Ld2(elem))
+                (t, false, Kind::Structure(Structure { elem, count, form }))
             }
             _ => return None,
         };
@@ -177,17 +185,8 @@ impl Encoder {
                 // Authentication only changes high bits, so SP alignment is unchanged.
                 t.bytes
             }
-            Kind::Structure { elem, count } => {
-                return self.structure_access(pc, word, a, elem, count, layout, guard);
-            }
-            Kind::Ld2(elem) => {
-                self.guard_fp(pc, word)?;
-                self.lookup_structure(a, elem, 2 * t.bytes, layout, &mut misses);
-                self.host_address();
-                self.record_access(misses, pc, word);
-                self.deinterleave_ld2(t.rt, t.bytes, elem);
-                self.writeback(t);
-                return Ok(());
+            Kind::Structure(shape) => {
+                return self.structure_access(pc, word, a, shape, layout, guard);
             }
         };
         self.guard_sp(t.rn, layout, &mut misses);
@@ -234,14 +233,12 @@ impl Encoder {
         self.lookup_span(FAST, align, last, a.permission(), layout, &mut misses.plain);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn structure_access(
         &mut self,
         pc: u64,
         word: u32,
         a: Access,
-        elem: u8,
-        count: u8,
+        Structure { elem, count, form }: Structure,
         layout: Layout,
         guard: StoreGuard,
     ) -> Result<(), VmmError> {
@@ -261,20 +258,106 @@ impl Encoder {
                     .plain
                     .push(self.jump(Some(Cc::Above)), ExitEdge::DirectSlow);
             }
-            self.store_guard(Ax, 0, None, guard, &mut misses)?;
+            self.store_guard(total, None, guard, &mut misses);
         }
         self.host_address();
         self.record_access(misses, pc, word);
-        for i in 0..count {
-            let disp = i32::from(i) * i32::from(t.bytes);
-            let reg = (t.rt + i) & 31;
-            self.vector_transfer(Ax, disp, reg, t.bytes, t.load);
+        match form {
+            Form::Contiguous => {
+                for i in 0..count {
+                    let disp = i32::from(i) * i32::from(t.bytes);
+                    let reg = (t.rt + i) & 31;
+                    self.vector_transfer(Ax, disp, reg, t.bytes, t.load);
+                }
+            }
+            Form::Interleaved2 if t.load => self.deinterleave_ld2(t.rt, t.bytes, elem),
+            Form::Interleaved2 => self.interleave_st2(t.rt, t.bytes, elem),
+            Form::Lane(i) => self.transfer_lane(t, i),
+            Form::Replicate(bytes) => {
+                if elem == 8 {
+                    self.movq_load(X0, Ax, 0);
+                    if bytes == 16 {
+                        self.punpcklqdq(X0, X0);
+                    }
+                    self.write_vector(t.rt);
+                } else {
+                    self.load(Cx, Ax, 0, elem, false);
+                    self.splat_gpr(X0, Cx, elem * 8);
+                    self.store_result(t.rt, bytes == 16);
+                }
+            }
         }
         if !t.load && guard == StoreGuard::Smp {
             self.unlock_line();
         }
         self.writeback(t);
         Ok(())
+    }
+
+    fn transfer_lane(&mut self, t: Transfer, lane: u8) {
+        self.read_vector(X0, t.rt);
+        if t.bytes == 8 {
+            self.mov_qword_lane(X0, Ax, lane != 0, t.load);
+        } else if t.load {
+            self.load(Cx, Ax, 0, t.bytes, false);
+            match t.bytes {
+                4 if self.simd.sse41 => self.pinsrd(X0, Cx, lane),
+                4 => {
+                    self.pinsrw(X0, Cx, lane * 2);
+                    self.shift(Shift::Shr, Cx, 16, false);
+                    self.pinsrw(X0, Cx, lane * 2 + 1);
+                }
+                2 => self.pinsrw(X0, Cx, lane),
+                _ if self.simd.sse41 => self.pinsrb_sse41(X0, Cx, lane),
+                _ => {
+                    // SSE2 inserts a word. Keep the byte adjacent to the target.
+                    self.pextrw(R9, X0, lane / 2);
+                    if lane & 1 != 0 {
+                        self.immediate(Alu::And, R9, 0xff);
+                        self.shift(Shift::Shl, Cx, 8, false);
+                    } else {
+                        self.immediate(Alu::And, R9, 0xff00);
+                    }
+                    self.alu(Alu::Or, Cx, R9, false);
+                    self.pinsrw(X0, Cx, lane / 2);
+                }
+            }
+        } else {
+            match t.bytes {
+                4 if self.simd.sse41 => self.pextrd(Cx, X0, lane),
+                2 => self.pextrw(Cx, X0, lane),
+                1 if self.simd.sse41 => self.pextrb_sse41(Cx, X0, lane),
+                _ => {
+                    if lane != 0 {
+                        self.psrldq(X0, lane * t.bytes);
+                    }
+                    self.movd_from_xmm(Cx, X0);
+                }
+            }
+            self.store(Ax, 0, Cx, t.bytes);
+        }
+        if t.load {
+            self.write_vector(t.rt);
+        }
+    }
+
+    fn interleave_st2(&mut self, rt: u8, bytes: u8, elem: u8) {
+        self.read_vector(X0, rt);
+        self.read_vector(X1, (rt + 1) & 31);
+        if bytes == 16 {
+            self.movdqa(X2, X0);
+        }
+        self.zip_low(elem * 8);
+        self.movdqu_store(Ax, 0, X0);
+        if bytes == 16 {
+            match elem {
+                1 => self.punpckhbw(X2, X1),
+                2 => self.punpckhwd(X2, X1),
+                4 => self.punpckhdq(X2, X1),
+                _ => self.punpckhqdq(X2, X1),
+            }
+            self.movdqu_store(Ax, 16, X2);
+        }
     }
 
     fn deinterleave_ld2(&mut self, rt: u8, bytes: u8, elem: u8) {
