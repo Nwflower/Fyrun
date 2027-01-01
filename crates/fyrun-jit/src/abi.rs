@@ -288,12 +288,12 @@ impl Drop for TrapGuard<'_> {
 }
 
 impl JitContext {
-    pub(super) fn bind_bank(&mut self, fast: &super::tlb::banks::FastTlbBanks, empty: bool) {
+    pub(super) fn bind_bank(&mut self, fast: &super::tlb::banks::FastTlbBanks, guarded: bool) {
         self.fast_el0 = fast.el0_entries_ptr();
         self.fast = fast.active_tlb().entries.as_ptr();
         self.eligibility = fast.active_tlb().eligibility.as_ptr();
-        self.ibtc = if empty {
-            EMPTY_IBTC.as_ptr()
+        self.ibtc = if guarded {
+            fast.guarded_ibtc().as_ptr()
         } else {
             fast.active_ibtc().as_ptr()
         };

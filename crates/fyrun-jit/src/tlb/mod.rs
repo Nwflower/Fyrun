@@ -1,5 +1,6 @@
 pub(crate) mod asid_banks;
 pub(crate) mod banks;
+mod ibtc;
 use crate::ExitEdge;
 use crate::abi::{CTX, ELIGIBILITY, FAST};
 use crate::emit::x64::{Alu::*, Cc, Encoder, Reg::*, Shift::*};

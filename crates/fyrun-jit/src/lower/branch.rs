@@ -163,14 +163,14 @@ impl Block {
 
 #[cfg(test)]
 mod tests {
-    use crate::abi::{EMPTY_IBTC, IBTC_MULT, ibtc_set};
+    use crate::abi::{IBTC_MULT, ibtc_set};
     use crate::{JitPlatform, Ram, Tier1JitEngine};
     use fyrun_arm64::Platform;
     use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
     use fyrun_types::{BusAccessResult, Gpa, GuestMemory, VmmError};
 
     #[test]
-    fn colliding_branches_chain_in_both_ways_except_during_guarded_smp() -> Result<(), VmmError> {
+    fn colliding_branches_chain_in_both_ways_in_both_smp_store_modes() -> Result<(), VmmError> {
         // These PCs collide even with the previous 12-bit direct-mapped hash.
         let (a, b) = (RAM_BASE, RAM_BASE + 0x4154);
         let old_slot = |pc: u64| ((pc >> 2) as u32).wrapping_mul(IBTC_MULT) >> 20;
@@ -192,27 +192,33 @@ mod tests {
             let mut jit = Tier1JitEngine::new(m.config().exec_config, m.vcpu_platform(0)?, 0)?;
             jit.enable_telemetry();
             jit.replace_state(cpu)?;
-            assert_eq!(jit.run(128)?.retired, 128);
-            let before = jit.stats();
-            // One initial entry and 999 chains leave no room for a miss or slow step.
-            assert_eq!(jit.run(1_000)?.retired, 1_000);
-            assert_eq!(jit.state().pc, a);
-            assert_eq!(jit.stats().native_entries - before.native_entries, 1);
-            assert_eq!(
-                jit.stats().chained_transitions - before.chained_transitions,
-                999
-            );
-            assert_eq!(jit.stats().slow_steps, before.slow_steps);
-
-            m.monitor()
-                .record_with::<VmmError>(1, a + 0x8_0000, 8, || Ok(0))?
-                .unwrap();
-            let before = jit.stats();
-            assert_eq!(jit.run(9)?.retired, 9);
-            assert_eq!(jit.jit_ctx.ibtc, EMPTY_IBTC.as_ptr());
-            assert_eq!(jit.state().pc, b);
-            assert_eq!(jit.stats().native_entries - before.native_entries, 9);
-            assert_eq!(jit.stats().chained_transitions, before.chained_transitions);
+            for guarded in [false, true] {
+                if guarded {
+                    m.monitor()
+                        .record_with::<VmmError>(1, a + 0x8_0000, 8, || Ok(0))??;
+                }
+                assert_eq!(jit.run(128)?.retired, 128);
+                let before = jit.stats();
+                // One initial entry and 999 chains leave no room for a miss or slow step.
+                assert_eq!(jit.run(1_000)?.retired, 1_000);
+                let table = if guarded {
+                    jit.fast.guarded_ibtc()
+                } else {
+                    jit.fast.active_ibtc()
+                };
+                assert_eq!(jit.jit_ctx.ibtc, table.as_ptr());
+                assert_eq!(jit.state().pc, a);
+                assert_eq!(jit.stats().native_entries - before.native_entries, 1);
+                assert_eq!(
+                    jit.stats().smp_guarded_entries - before.smp_guarded_entries,
+                    u64::from(guarded)
+                );
+                assert_eq!(
+                    jit.stats().chained_transitions - before.chained_transitions,
+                    999
+                );
+                assert_eq!(jit.stats().slow_steps, before.slow_steps);
+            }
             m.monitor().clear_vcpu(1)?;
         }
         Ok(())
