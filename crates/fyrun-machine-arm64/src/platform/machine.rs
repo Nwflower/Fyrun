@@ -241,6 +241,9 @@ impl Arm64Machine {
         self.devices.virtio_input_tablet.injector()
     }
     pub fn gpu_display(&self, index: u32) -> Result<fyrun_devices::virtio::GpuDisplay, VmmError> {
+        if let Some(frame) = self.devices.gpu.native_display(index) {
+            return frame;
+        }
         self.devices.virtio_gpu.gpu_display(index)
     }
     pub fn push_rx_bytes(&self, bytes: &[u8]) -> Result<(), VmmError> {

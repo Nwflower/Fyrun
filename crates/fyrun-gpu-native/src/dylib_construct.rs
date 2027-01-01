@@ -111,6 +111,7 @@ pub struct Arm64Exports {
     pub api: RvgVtable,
     pub library: Option<Arc<HostLibrary>>,
     pub native: RvgNativeExtensions,
+    pub ext: RvgExtensions,
     pub opts: NativeArm64GpuOptions,
 }
 
@@ -155,6 +156,7 @@ impl Arm64Exports {
         let Self {
             api,
             native,
+            ext,
             library,
             opts,
         } = self;
@@ -163,7 +165,7 @@ impl Arm64Exports {
             native,
             library,
             opts,
-            ext: RvgExtensions::default(),
+            ext,
         };
         let prepared = binding.prepare(host, cfg, true)?;
         if let Some(lib) = &prepared.binding.library {
@@ -210,16 +212,21 @@ impl NativeArm64ReimsGpuBackend {
         opts: NativeArm64GpuOptions,
         ram: Option<RegionLease>,
     ) -> Result<Self> {
-        // SAFETY: Caller guarantees native-caps v1 for any matching exports.
+        // SAFETY: Caller guarantees native-caps v1 and pinned extensions for any matching exports.
         let native = library
             .as_ref()
             .map(|lib| unsafe { RvgNativeExtensions::load(lib) })
+            .unwrap_or_default();
+        let ext = library
+            .as_ref()
+            .map(|lib| unsafe { RvgExtensions::load(lib) })
             .unwrap_or_default();
         Arm64Exports {
             api,
             library,
             opts,
             native,
+            ext,
         }
         .create(host, cfg, ram, |_, _, _| Ok(None))
     }
@@ -241,6 +248,7 @@ impl NativeArm64ReimsGpuBackend {
             library: None,
             opts,
             native,
+            ext: RvgExtensions::default(),
         }
         .create(host, cfg, None, |_, _, _| Ok(None))
     }

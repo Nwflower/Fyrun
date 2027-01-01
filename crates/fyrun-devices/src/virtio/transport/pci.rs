@@ -25,8 +25,11 @@ fn page(value: u64, selector: u32) -> u32 {
         _ => 0,
     }
 }
+fn valid_width(len: usize) -> bool {
+    matches!(len, 1 | 2 | 4 | 8)
+}
 fn access(offset: u64, len: usize) -> bool {
-    matches!(len, 1 | 2 | 4 | 8) && offset.is_multiple_of(len as u64)
+    valid_width(len) && offset.is_multiple_of(len as u64)
 }
 
 impl VirtioPci {
@@ -138,9 +141,17 @@ impl VirtioPci {
             if le32(&s.regs.window[8..]) == 0 {
                 return Ok(0);
             }
-            let (a, len) = window(&s.regs, i, n)?;
+            // PCI_CFG describes the transfer width. A narrower PCI read can
+            // select a byte or word within the resulting data register.
+            let (a, len) = window(&s.regs, DATA, 4)?;
+            let start = i - DATA;
+            if start >= len {
+                return Ok(0);
+            }
             drop(s);
-            self.read_bar(a, &mut out[..len], true)?;
+            let mut data = [0; 4];
+            self.read_bar(a, &mut data[..len], true)?;
+            out[..n].copy_from_slice(&data[start..start + n]);
         } else {
             out[..n].copy_from_slice(&self.header(&s)[i..i + n])
         }
@@ -276,9 +287,13 @@ impl VirtioPci {
     }
     fn read_bar(&self, a: u64, out: &mut [u8], indirect: bool) -> Result<()> {
         let mut s = self.lock()?;
+        // The MAC is a packed byte array. A guest may copy it using overlapping
+        // loads (e.g. dwords at 0 and 2). Keep register alignment elsewhere.
+        let net_config = a & !4095 == DEVICE && matches!(self.backend, Backend::Net(..));
         if s.paused
             || (!indirect && s.regs.command & 2 == 0)
-            || !access(a, out.len())
+            || !valid_width(out.len())
+            || (!net_config && !a.is_multiple_of(out.len() as u64))
             || a >= BAR_SIZE
         {
             return Err(fault("BAR read"));

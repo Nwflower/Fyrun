@@ -176,3 +176,91 @@ fn resume_thaws_parked_vcpu_and_is_inert_while_running() {
         worker.join().unwrap().unwrap();
     });
 }
+
+#[test]
+fn native_display_frame_drives_control_info_and_screenshot() {
+    use fyrun_machine_arm64::platform::{
+        Arm64MachineBackends, Arm64MachineConfig, NativeArm64GpuLibrary, NativeArm64GpuOptions,
+        RAM_BASE, gpu_abi::*,
+    };
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static RELEASES: AtomicU32 = AtomicU32::new(0);
+    static BGRX: [u8; 16] = [
+        0x10, 0x20, 0x30, 0x00, 0x40, 0x50, 0x60, 0x00, 0x70, 0x80, 0x90, 0x00, 0xa0, 0xb0, 0xc0,
+        0x00,
+    ];
+    extern "C" fn frame_at(
+        _dev: Handle,
+        display: u32,
+        count: *mut u64,
+        frame: *mut Handle,
+        pixels: *mut *mut u8,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> Status {
+        if display != 0 {
+            return RVG_ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: Caller passes distinct writable out pointers for this synchronous call.
+        unsafe {
+            *count = 7;
+            *frame = std::ptr::without_provenance_mut(0xdead_beef);
+            *pixels = BGRX.as_ptr().cast_mut();
+            *width = 2;
+            *height = 2;
+        }
+        RVG_OK
+    }
+    extern "C" fn release_frame(frame: Handle) {
+        if frame.addr() == 0xdead_beef {
+            RELEASES.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let api = super::fixture::api(Arc::default());
+    let ext = RvgExtensions {
+        display_frame_at: Some(frame_at),
+        display_frame_release: Some(release_frame),
+        ..Default::default()
+    };
+    // SAFETY: Static fixture vtable and display readback callbacks live for the whole test.
+    let lib = unsafe {
+        NativeArm64GpuLibrary::from_static_vtable(api, NativeArm64GpuOptions::default())
+            .with_extensions(ext)
+    };
+    let backends = Arm64MachineBackends {
+        native_gpu: Some(lib),
+        ..Default::default()
+    };
+    let cfg = Arm64MachineConfig::new(RAM_BASE, 16 << 20)
+        .with_pool_room(super::fixture::POOL, super::fixture::config().pool_size);
+    let m = Arc::new(Arm64Machine::new_with_backends(cfg, backends).unwrap());
+    let before = RELEASES.load(Ordering::SeqCst);
+    let frame = m.gpu_display(0).unwrap();
+    assert_eq!(
+        (frame.width, frame.height, frame.active, frame.frame_count),
+        (2, 2, true, 7)
+    );
+    assert_eq!(
+        &frame.rgba[..8],
+        &[0x30, 0x20, 0x10, 0xff, 0x60, 0x50, 0x40, 0xff]
+    );
+    let control = Arm64ControlHandler::new(m);
+    let info = control.display_info().unwrap();
+    assert_eq!(
+        (info.width, info.height, info.active, info.frame_count),
+        (2, 2, true, 7)
+    );
+    let out = std::env::temp_dir().join(format!(
+        "fyrun-arm64-native-shot-{}.png",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&out);
+    let bytes = control.display_screenshot(out.to_str().unwrap()).unwrap();
+    assert!(bytes > 8);
+    let png = std::fs::read(&out).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let _ = std::fs::remove_file(&out);
+    assert_eq!(RELEASES.load(Ordering::SeqCst) - before, 3);
+}

@@ -308,10 +308,73 @@ impl<C> Prepared<C> {
         })
     }
 }
+/// Owned RGBA8888 frame snapshot read back from a native `reims_vgpu` display.
+pub struct NativeDisplayFrame {
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: u64,
+    pub rgba: Vec<u8>,
+}
+
 impl<C, I> Backend<C, I> {
     pub(crate) fn h(&self) -> Handle {
         self.device.h.as_ptr()
     }
+
+    /// Reads back the latest presented scanout for `display` as opaque RGBA8888.
+    pub fn read_display_frame(&self, display: u32) -> Result<NativeDisplayFrame> {
+        struct FrameGuard(Handle, Release);
+        impl Drop for FrameGuard {
+            fn drop(&mut self) {
+                // SAFETY: Sole owned frame handle; NULL is permitted. Pixel reads ended before drop.
+                unsafe { (self.1)(self.0) }
+            }
+        }
+        let (Some(read), Some(release)) = (
+            self.device.ext.display_frame_at,
+            self.device.ext.display_frame_release,
+        ) else {
+            return Err(device("native display readback unavailable"));
+        };
+        let (mut count, mut width, mut height) = (0u64, 0u32, 0u32);
+        let (mut handle, mut pixels) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: The device is live and pinned; out-pointers are distinct writable locals.
+        let code = unsafe {
+            read(
+                self.h(),
+                display,
+                &mut count,
+                &mut handle,
+                &mut pixels,
+                &mut width,
+                &mut height,
+            )
+        };
+        let _frame = FrameGuard(handle, release);
+        status(code, &[])?;
+        let len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n > 0 && n <= isize::MAX as usize)
+            .ok_or_else(|| device("invalid native frame dimensions"))?;
+        if pixels.is_null() || handle.is_null() {
+            return Err(device("empty native GPU frame"));
+        }
+        // SAFETY: A successful call owns width*height immutable BGRX/BGRA pixels until release.
+        let mut rgba = unsafe { std::slice::from_raw_parts(pixels, len) }.to_vec();
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            // Native scanout surfaces are opaque BGRX8888 (macOS Metal leaves byte 3 = 0).
+            pixel[3] = 0xFF;
+        }
+        Ok(NativeDisplayFrame {
+            width,
+            height,
+            frame_count: count,
+            rgba,
+        })
+    }
+
     fn window_status(&self, code: i32) -> Result<()> {
         let code = Status::try_from(code)
             .map_err(|_| device(format!("reims_vgpu window control failed ({code})")))?;
