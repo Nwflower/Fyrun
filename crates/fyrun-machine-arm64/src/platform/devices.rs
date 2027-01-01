@@ -200,6 +200,8 @@ fn blk_id() -> [u8; 20] {
 pub struct Arm64MachineBackends {
     pub vmapple_firmware: Option<Vec<u8>>,
     pub vmapple_aux_disk: Option<Arc<dyn BlockBackend>>,
+    /// Back the writable configuration page with guest memory for direct CPU loads.
+    pub vmapple_cfg_memory: bool,
     pub vmapple_ecid: u64,
     pub vmapple_rng_seed: u32,
     pub wireless: Option<fyrun_host::wireless::WirelessBusPeer>,

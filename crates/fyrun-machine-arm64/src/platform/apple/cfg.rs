@@ -1,15 +1,31 @@
 //! VirtualMac firmware configuration page. Writes never alter reset defaults.
 use crate::platform::{Arm64MachineConfig, NET_MAC};
-use fyrun_types::{BusAccessResult as Access, MmioHandler, VmmError};
-use std::sync::{Mutex, MutexGuard};
+use fyrun_memory::{AlignedBacking, GuestMemoryManager};
+use fyrun_types::{
+    AddressRangeKind, BusAccessResult as Access, Gpa, GuestMemory, MemoryProt, MmioHandler,
+    VmmError,
+};
+use std::sync::{Arc, Mutex};
+
+pub const BASE: Gpa = Gpa(0x0040_0000);
 
 pub const SIZE: usize = 65536;
+enum Page {
+    Local(Mutex<Vec<u8>>),
+    Mapped(Arc<GuestMemoryManager>),
+}
+
 pub struct VmappleCfg {
     initial: Vec<u8>,
-    bytes: Mutex<Vec<u8>>,
+    page: Page,
 }
 impl VmappleCfg {
-    pub(in crate::platform) fn new(config: &Arm64MachineConfig, ecid: u64, seed: u32) -> Self {
+    pub(in crate::platform) fn new(
+        config: &Arm64MachineConfig,
+        ecid: u64,
+        seed: u32,
+        memory: Option<Arc<GuestMemoryManager>>,
+    ) -> Result<Self, VmmError> {
         let mut initial = vec![0; SIZE];
         let count = u32::from(config.vcpu_count);
         for (off, value) in [
@@ -54,36 +70,71 @@ impl VmappleCfg {
         ] {
             initial[off..off + value.len()].copy_from_slice(value);
         }
-        Self {
-            bytes: Mutex::new(initial.clone()),
-            initial,
-        }
-    }
-    pub fn reset(&self) -> Result<(), VmmError> {
-        self.lock()?.copy_from_slice(&self.initial);
-        Ok(())
-    }
-    pub(in crate::platform) fn lock(&self) -> Result<MutexGuard<'_, Vec<u8>>, VmmError> {
-        self.bytes
-            .lock()
-            .map_err(|_| VmmError::Device("CFG lock poisoned".into()))
-    }
-    fn access(&self, off: u64, len: usize, access: impl FnOnce(&mut [u8])) -> Access {
-        let Ok(mut page) = self.lock() else {
-            return Access::Fault;
+        let page = if let Some(mem) = memory {
+            mem.map_region_slice(
+                BASE,
+                Arc::new(AlignedBacking::allocate(SIZE)?),
+                0,
+                SIZE as u64,
+                AddressRangeKind::Reserved,
+                MemoryProt::RW,
+                false,
+            )?;
+            mem.write_gpa(BASE, &initial)?;
+            Page::Mapped(mem)
+        } else {
+            Page::Local(Mutex::new(initial.clone()))
         };
-        if off >= SIZE as u64 || len > SIZE - off as usize || len == 0 {
-            return Access::Fault;
+        Ok(Self { page, initial })
+    }
+
+    pub fn reset(&self) -> Result<(), VmmError> {
+        self.write(0, &self.initial)
+    }
+
+    fn range(off: u64, len: usize) -> Result<std::ops::Range<usize>, VmmError> {
+        if off >= SIZE as u64 || len == 0 || len > SIZE - off as usize {
+            return Err(VmmError::Device("invalid CFG access".into()));
         }
-        access(&mut page[off as usize..off as usize + len]);
-        Access::Handled
+        Ok(off as usize..off as usize + len)
+    }
+
+    pub(super) fn read(&self, off: u64, data: &mut [u8]) -> Result<(), VmmError> {
+        let range = Self::range(off, data.len())?;
+        match &self.page {
+            Page::Local(bytes) => {
+                let bytes = bytes
+                    .lock()
+                    .map_err(|_| VmmError::Device("CFG lock poisoned".into()))?;
+                data.copy_from_slice(&bytes[range]);
+                Ok(())
+            }
+            Page::Mapped(mem) => mem.read_gpa(Gpa(BASE.0 + off), data),
+        }
+    }
+
+    pub(super) fn write(&self, off: u64, data: &[u8]) -> Result<(), VmmError> {
+        let range = Self::range(off, data.len())?;
+        match &self.page {
+            Page::Local(bytes) => {
+                let mut bytes = bytes
+                    .lock()
+                    .map_err(|_| VmmError::Device("CFG lock poisoned".into()))?;
+                bytes[range].copy_from_slice(data);
+                Ok(())
+            }
+            Page::Mapped(mem) => mem.write_gpa(Gpa(BASE.0 + off), data),
+        }
     }
 }
+
 impl MmioHandler for VmappleCfg {
     fn mmio_read(&self, off: u64, data: &mut [u8]) -> Access {
-        self.access(off, data.len(), |bytes| data.copy_from_slice(bytes))
+        self.read(off, data)
+            .map_or(Access::Fault, |()| Access::Handled)
     }
     fn mmio_write(&self, off: u64, data: &[u8]) -> Access {
-        self.access(off, data.len(), |bytes| bytes.copy_from_slice(data))
+        self.write(off, data)
+            .map_or(Access::Fault, |()| Access::Handled)
     }
 }

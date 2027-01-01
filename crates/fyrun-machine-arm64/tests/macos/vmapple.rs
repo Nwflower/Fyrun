@@ -1,4 +1,5 @@
 //! AArch64 firmware probe. Every guest comparison branches to HVC #255 on failure.
+mod cfg;
 mod control;
 use crate::common::{Asm, ICC_EOIR1_EL1, ICC_IAR1_EL1, ICC_IGRPEN1_EL1, ICC_PMR_EL1};
 use fyrun_arm64::{ExitReason, HvcOutcome, Platform};

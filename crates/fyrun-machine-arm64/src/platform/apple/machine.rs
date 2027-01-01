@@ -167,7 +167,8 @@ impl VmappleDevices {
             config,
             backends.vmapple_ecid,
             backends.vmapple_rng_seed,
-        ));
+            backends.vmapple_cfg_memory.then(|| mem.clone()),
+        )?);
         let irq = |intid| Spi {
             intid,
             gic: pci.gic().clone(),
@@ -190,7 +191,7 @@ impl VmappleDevices {
             .take()
             .map(|d| attach_aux(pci, mem.clone(), d))
             .transpose()?;
-        bus.register_mmio(Gpa(0x0040_0000), vmapple_cfg::SIZE as u64, cfg.clone())?;
+        bus.register_mmio(vmapple_cfg::BASE, vmapple_cfg::SIZE as u64, cfg.clone())?;
         bus.register_mmio(Gpa(0x004f_fff8), 8, Arc::new(VmappleDmaConfig))?;
         bus.register_mmio(Gpa(0x2006_0000), 4096, gpio.clone())?;
         bus.register_mmio(Gpa(0x2007_0000), 2, panic.clone())?;
@@ -271,7 +272,8 @@ impl VmStateCodec for VmappleDevices {
         let mut w = Writer::new();
         w.buf.resize(FW_SIZE as usize, 0);
         self.firmware.save(&mut w.buf)?;
-        w.bytes(&self.cfg.lock()?[..]);
+        w.buf.resize(FW_SIZE as usize + vmapple_cfg::SIZE, 0);
+        self.cfg.read(0, &mut w.buf[FW_SIZE as usize..])?;
         for reg in *self.rtc.lock()? {
             w.u64(reg);
         }
@@ -306,7 +308,7 @@ impl VmStateCodec for VmappleDevices {
             return Err(VmmError::VmState("invalid AVP payload".into()));
         }
         self.firmware.restore(&firmware)?;
-        *self.cfg.lock()? = cfg;
+        self.cfg.write(0, &cfg)?;
         *self.rtc.lock()? = rtc;
         *self.sources.lock()? = sources;
         self.panic.restore(events);
