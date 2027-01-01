@@ -315,6 +315,17 @@ impl Encoder {
         self.rex(wide, 0, r, false);
         self.bytes.extend([0x0f, 0xc8 + (r as u8 & 7)]);
     }
+    /// CRC32 EAX, CL/CX/ECX or CRC32 RAX, RCX. Even the REX.W form
+    /// consumes only EAX as the seed and zero-extends the 32-bit result.
+    pub(crate) fn crc32c_ax_cx(&mut self, bytes: u8) {
+        debug_assert!(self.simd.sse42 && matches!(bytes, 1 | 2 | 4 | 8));
+        if bytes == 2 {
+            self.bytes.push(0x66);
+        }
+        self.bytes.push(0xf2);
+        let op = if bytes == 1 { 0xf0 } else { 0xf1 };
+        self.rr(bytes == 8, &[0x0f, 0x38, op], Reg::Ax as u8, Reg::Cx, false);
+    }
     pub(crate) fn scan_reverse(&mut self, r: Reg, wide: bool) {
         if self.simd.lzcnt {
             self.bytes.push(0xf3);

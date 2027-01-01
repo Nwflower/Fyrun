@@ -351,8 +351,14 @@ pub(super) fn lower(
             continue;
         }
         let (word, insn, access, extended) = (node.word, node.insn, node.access, node.extended);
-        let native_ext =
-            matches!(insn, Ok(Instruction::IntExt(i)) if !matches!(i.op, ExtOp::Crc { .. }));
+        let native_ext = match insn {
+            Ok(Instruction::IntExt(IntExt {
+                op: ExtOp::Crc { castagnoli, .. },
+                ..
+            })) => castagnoli && code.simd.sse42,
+            Ok(Instruction::IntExt(_)) => true,
+            _ => false,
+        };
         let cas_loop = insn.ok().and_then(super::lower::lse::CasLoop::decode);
         let cache_zero =
             matches!(insn, Ok(Instruction::CacheZero { .. })) && sys.allow_cache_zero();

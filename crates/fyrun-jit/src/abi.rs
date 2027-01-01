@@ -17,6 +17,7 @@ pub(super) struct EncoderFeatures {
     pub aes: bool,
     pub sha: bool,
     pub sse41: bool,
+    pub sse42: bool,
     pub pclmulqdq: bool,
     pub f16c: bool,
 }
@@ -39,6 +40,7 @@ impl EncoderFeatures {
             aes: is_x86_feature_detected!("aes"),
             sha: is_x86_feature_detected!("sha"),
             sse41: is_x86_feature_detected!("sse4.1"),
+            sse42: is_x86_feature_detected!("sse4.2"),
             pclmulqdq: is_x86_feature_detected!("pclmulqdq"),
             f16c: avx && is_x86_feature_detected!("f16c"),
         }

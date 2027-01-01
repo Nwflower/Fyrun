@@ -144,6 +144,15 @@ impl Encoder {
         self.xmm_rr(0x66, 0xd5, dst, src);
     }
 
+    pub(crate) fn pmulhw(&mut self, dst: Xmm, src: Xmm, signed: bool) {
+        self.xmm_rr(0x66, if signed { 0xe5 } else { 0xe4 }, dst, src);
+    }
+
+    pub(crate) fn pmuldq(&mut self, dst: Xmm, src: Xmm) {
+        debug_assert!(self.simd.sse41);
+        self.simd_rr(0x66, false, &[0x0f, 0x38, 0x28], dst as u8, src as u8);
+    }
+
     pub fn pmuludq(&mut self, dst: Xmm, src: Xmm) {
         self.xmm_rr(0x66, 0xf4, dst, src);
     }

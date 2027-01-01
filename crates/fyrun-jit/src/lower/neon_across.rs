@@ -18,30 +18,54 @@ impl Encoder {
         self.psrldq(X0, 16 - bits / 8);
     }
 
-    pub(crate) fn extrema_across(&mut self, bits: u8, q: bool, signed: bool, min: bool) {
-        // Bias once per reduction to use SSE2's unsigned byte / signed word
-        // extrema and signed dword comparison for the opposite signedness.
+    // Bias once per reduction to use SSE2's unsigned byte / signed word
+    // extrema and signed dword comparison for the opposite signedness.
+    fn bias_extrema(&mut self, bits: u8, signed: bool) -> bool {
         let bias = !self.simd.sse41 && matches!((bits, signed), (8, true) | (16 | 32, false));
         if bias {
             self.imm(Ax, 1 << (bits - 1));
             self.splat_gpr(X2, Ax, bits);
             self.pxor(X0, X2);
         }
-        self.reduce_lanes(bits, q, |e| match (bits, signed ^ bias, min) {
-            (8, false, true) => e.pminub(X0, X1),
-            (8, false, false) => e.pmaxub(X0, X1),
-            (16, true, true) => e.pminsw(X0, X1),
-            (16, true, false) => e.pmaxsw(X0, X1),
-            _ if e.simd.sse41 => e.pminmax_sse41(bits, signed, min, X0, X1),
+        bias
+    }
+
+    fn merge_extrema(&mut self, bits: u8, signed: bool, min: bool) {
+        match (bits, signed, min) {
+            (8, false, true) => self.pminub(X0, X1),
+            (8, false, false) => self.pmaxub(X0, X1),
+            (16, true, true) => self.pminsw(X0, X1),
+            (16, true, false) => self.pmaxsw(X0, X1),
+            _ if self.simd.sse41 => self.pminmax_sse41(bits, signed, min, X0, X1),
             _ => {
                 // Select X1 iff X0 > X1 for minimum, X1 > X0 for maximum.
-                e.movdqa(X2, if min { X0 } else { X1 });
-                e.pcmpgt(32, X2, if min { X1 } else { X0 });
-                e.pxor(X1, X0);
-                e.pand(X1, X2);
-                e.pxor(X0, X1);
+                self.movdqa(X2, if min { X0 } else { X1 });
+                self.pcmpgt(32, X2, if min { X1 } else { X0 });
+                self.pxor(X1, X0);
+                self.pand(X1, X2);
+                self.pxor(X0, X1);
             }
-        });
+        }
+    }
+
+    pub(super) fn pair_extrema(&mut self, bits: u8, signed: bool, min: bool) {
+        let bias = self.bias_extrema(bits, signed);
+        if bias {
+            self.pxor(X1, X2);
+        }
+        self.merge_extrema(bits, signed ^ bias, min);
+        if bias {
+            if bits == 32 {
+                // The dword selection above used X2 as scratch.
+                self.splat_gpr(X2, Ax, bits);
+            }
+            self.pxor(X0, X2);
+        }
+    }
+
+    pub(crate) fn extrema_across(&mut self, bits: u8, q: bool, signed: bool, min: bool) {
+        let bias = self.bias_extrema(bits, signed);
+        self.reduce_lanes(bits, q, |e| e.merge_extrema(bits, signed ^ bias, min));
         if bias {
             // Ax still holds just the sign bit of the scalar lane.
             self.movd_to_xmm(X1, Ax);
@@ -237,6 +261,131 @@ mod tests {
             parity(&[word], state())?;
         }
         for word in [0x6e31_a801, 0x0e20_5863, 0x2f30_1603, 0x5f40_5401] {
+            let mut cpu = state();
+            cpu.sys.cpacr_el1 = 0;
+            parity(&[word], cpu)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn widening_accumulates_both_halves_overflow_and_aliasing() -> Result<(), VmmError> {
+        for size in 0..=2 {
+            for form in [0, Q, U, U | Q] {
+                let mlal = 0x0e20_8000 | form | (size << 22);
+                let adalp = 0x0e20_6800 | form | (size << 22);
+                let mut cpu = state();
+                cpu.v[0] = u128::MAX;
+                cpu.v[1] = 0x8000_0000_ffff_ffff_7fff_ffff_8000_0001;
+                cpu.v[2] = 0x8000_0000_0000_0002_8000_0000_ffff_ffff;
+                cpu.v[3] = cpu.v[1];
+                cpu.v[4] = cpu.v[2];
+                cpu.v[5] = u128::MAX;
+                cpu.v[6] = 0x0101_0101_0101_0101_0101_0101_0101_0101;
+                cpu.v[7] = u128::MAX;
+                parity(
+                    &[
+                        0x6e20_5bff, // Dirty X3 before signed SSE2 multiplication borrows it.
+                        mlal | (6 << 16) | (6 << 5),
+                        mlal | (2 << 16) | (1 << 5) | 10,
+                        mlal | (2 << 16) | (3 << 5) | 3,
+                        mlal | (4 << 16) | (1 << 5) | 4,
+                        mlal | (5 << 16) | (5 << 5) | 5,
+                        adalp | (6 << 5) | 7,
+                        adalp | (1 << 5) | 1,
+                        adalp | (2 << 5) | 11,
+                        adalp | (31 << 5) | 31,
+                    ],
+                    cpu,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pairwise_extrema_and_addp_lane_order_and_wrap() -> Result<(), VmmError> {
+        for base in [
+            0x0e20_a400,
+            0x2e20_a400,
+            0x0e20_ac00,
+            0x2e20_ac00,
+            0x0e20_bc00,
+        ] {
+            for q in [0, Q] {
+                for size in 0..=3 {
+                    let op = base | q | (size << 22);
+                    if size == 3 && (base != 0x0e20_bc00 || q == 0) {
+                        assert_eq!(decode(op), Err(DecodeFault::Undefined));
+                        continue;
+                    }
+                    let mut cpu = state();
+                    cpu.v[0] = u128::MAX;
+                    cpu.v[1] = 0x0000_0001_ffff_ffff_8000_0000_7fff_ffff;
+                    cpu.v[2] = 0x7fff_0000_8000_ffff_0000_0000_ffff_fffe;
+                    parity(
+                        &[
+                            op | (1 << 16) | (1 << 5) | 4,
+                            op | (2 << 16) | (1 << 5) | 10,
+                            op | (2 << 16) | (1 << 5) | 2,
+                            op | (3 << 16) | (1 << 5) | 1,
+                            op,
+                        ],
+                        cpu,
+                    )?;
+                }
+            }
+        }
+        let mut cpu = state();
+        cpu.v[0] = u128::MAX;
+        cpu.v[1] = (1 << 64) | u128::from(u64::MAX);
+        parity(&[0x5ef1_b800, 0x5ef1_b83f, 0x5ef1_b842], cpu)
+    }
+
+    #[test]
+    fn compare_zero_all_conditions_vector_and_scalar() -> Result<(), VmmError> {
+        for base in [
+            0x0e20_9800,
+            0x0e20_a800,
+            0x2e20_8800,
+            0x0e20_8800,
+            0x2e20_9800,
+        ] {
+            for (size, form) in [
+                (0, 0),
+                (0, Q),
+                (1, 0),
+                (1, Q),
+                (2, 0),
+                (2, Q),
+                (3, Q),
+                (3, Q | SCALAR),
+            ] {
+                let op = base | form | (size << 22);
+                let mut cpu = state();
+                cpu.v[0] = 0;
+                cpu.v[1] = 0x0000_0000_0000_0001_8000_0000_0000_0000;
+                cpu.v[2] = 0xffff_ffff_ffff_ffff_0000_0001_0000_0000;
+                cpu.v[3] = 0x8000_0000_0000_0000_0000_0000_0000_0000;
+                parity(&[op, op | 33, op | 66, op | 99, op | (4 << 5) | 31], cpu)?;
+            }
+            assert_eq!(decode(base | (3 << 22)), Err(DecodeFault::Undefined));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pairwise_and_compare_fp_guard() -> Result<(), VmmError> {
+        for word in [
+            0x2ea2_8020,
+            0x6ea2_8020,
+            0x6ea0_6820,
+            0x2ea1_a424,
+            0x4ea0_9863,
+            0x5ee0_9820,
+            0x5ef1_b800,
+            0x4ee2_bc20,
+        ] {
             let mut cpu = state();
             cpu.sys.cpacr_el1 = 0;
             parity(&[word], cpu)?;
