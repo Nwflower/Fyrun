@@ -125,8 +125,8 @@ pub(super) fn enter(
     // RSI/RDI and R12..R15, and XMM0..15, preserves RSP and all ABI nonvolatile
     // registers, touches only fixed repr(C) context fields and checked RAM inside
     // this live slice or region lease. Structure MOVQ/MOVDQU allow unaligned
-    // operands after verifying line containment and the guest element alignment
-    // rule. Helper calls align RSP to 16 bytes with Win64 32-byte shadow space and
+    // operands after verifying page containment (and single-line containment
+    // for SMP stores) and the guest element alignment rule. Helper calls align RSP to 16 bytes with Win64 32-byte shadow space and
     // receive the live exclusive JitContext pointer. All shared flag pointers
     // reference live Arc-owned atomics or static ZERO_* sentinels and are read
     // only with aligned loads. `monitor` borrows a live ExclusiveMonitor pinning

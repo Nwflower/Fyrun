@@ -416,7 +416,11 @@ fn contiguous_structures() {
     check(&[0x4c007020, 0x4c407022], s.clone(), NullCompat, 2);
     s.sys.cpacr_el1 = 0;
     check(&[0x4cdf7020], s, NullCompat, 1);
-    for rare in [0x4c40a020, 0x4c408020, 0x4cc27020] {
-        check(&[0xf9400024, rare], vectors(), NullCompat, 2);
-    }
+    // Multi-register LD1 and interleaved LD2 now hit natively after the warming load.
+    check(&[0xf9400024, 0x4c40a020], vectors(), NullCompat, 1);
+    check(&[0xf9400024, 0x4c408020], vectors(), NullCompat, 1);
+    check(&[0xf9400024, 0x4cc27020], vectors(), NullCompat, 2);
 }
+
+#[path = "arm64e_structures.rs"]
+mod structures;

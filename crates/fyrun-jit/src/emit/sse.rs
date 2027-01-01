@@ -200,8 +200,17 @@ impl Encoder {
         self.xmm_rr(0x66, 0x61, dst, src);
     }
 
+    pub(crate) fn punpckhwd(&mut self, dst: Xmm, src: Xmm) {
+        self.xmm_rr(0x66, 0x69, dst, src);
+    }
+
     pub fn punpckldq(&mut self, dst: Xmm, src: Xmm) {
         self.xmm_rr(0x66, 0x62, dst, src);
+    }
+
+    pub(crate) fn shufps(&mut self, dst: Xmm, src: Xmm, imm: u8) {
+        self.simd_rr(0, false, &[0x0f, 0xc6], dst as u8, src as u8);
+        self.bytes.push(imm);
     }
 
     pub(crate) fn punpckhqdq(&mut self, dst: Xmm, src: Xmm) {

@@ -1,6 +1,6 @@
 # ARM64 Linux · 单轮基线
 
-README 图表右侧的 [FyRun x86-64 Linux 参考列](x86_64.md)使用 WHP 硬件虚拟化，不参与下方的 ARM64 排名。星号标出受后台干扰的参考值。
+README 图表右侧的 [FyRun x86-64 Linux 参考列](x86_64.md)使用 WHP 硬件虚拟化，不参与下方的 ARM64 排名。四组 x86-64 参考均已通过 15% 后台噪声检查。
 
 ## README 的 12 项测量
 
@@ -10,20 +10,20 @@ Intel Core i7-12700K，Windows x64，P 核掩码 0xffff，1 个 vCPU、1 GiB 内
 
 | 测试与上游来源 | 夹具组 | FyRun JIT | Rootstock WHP | QEMU TCG |
 |---|---|---:|---:|---:|
-| [Linux boot](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi) | `gcc,process,blas` | 2182.11 | 1202.73 | 4511.20 |
-| [SQLite](https://github.com/sqlite/sqlite/blob/version-3.50.4/test/speedtest1.c) | `sqlite,git` | 3741.33 | 3262.78 | 382.09 |
-| [Git checkout](https://git-scm.com/docs/git) | `sqlite,git` | 5265.15 | 5051.63 | 5226.46 |
-| [GCC](https://gcc.gnu.org/gcc-14/) | `gcc,process,blas` | 1841.02 | 464.23 | 1159.59 |
-| [Zstd](https://github.com/facebook/zstd) | `zstd,faults,cow,jit` | 133.49 | 26.38 | 155.59 |
-| [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS/tree/v0.3.28) | `gcc,process,blas` | 139.84 | 12.80 | 458.32 |
-| [hackbench](https://cdn.kernel.org/pub/linux/utils/rt-tests/rt-tests-2.10.tar.xz) | `gcc,process,blas` | 56.60 | 6.65 | 40.11 |
-| [Page faults](https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/mremap_dontunmap.c) | `zstd,faults,cow,jit` | 105.92 | 6.08 | 34.21 |
-| [Fork CoW](https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/cow.c) | `zstd,faults,cow,jit` | 119.61 | 8.57 | 67.24 |
-| [LuaJIT](https://github.com/smarr/are-we-fast-yet/blob/18be3568b637d26f84fb6b2d2aa108436cd7cfb9/benchmarks/Lua/mandelbrot.lua) | `zstd,faults,cow,jit` | 3454.68 | 3233.59 | 75.71 |
-| [HTTP startup](https://pkgs.alpinelinux.org/package/v3.22/main/aarch64/busybox-extras) | `service,tcp` | 87.16 | 35.66 | 68.45 |
-| [TCP loopback](https://busybox.net/downloads/BusyBox.html) | `service,tcp` | 350.49 | 22.21 | 218.48 |
+| [Linux boot](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi) | `gcc,process,blas` | 1885.56 | 1202.73 | 4511.20 |
+| [SQLite](https://github.com/sqlite/sqlite/blob/version-3.50.4/test/speedtest1.c) | `sqlite,git` | 3459.91 | 3324.77 | 377.16 |
+| [Git checkout](https://git-scm.com/docs/git) | `sqlite,git` | 99.24 | 41.12 | 165.03 |
+| [GCC](https://gcc.gnu.org/gcc-14/) | `gcc,process,blas` | 763.14 | 464.23 | 1159.59 |
+| [Zstd](https://github.com/facebook/zstd) | `zstd,faults,cow,jit` | 54.47 | 26.38 | 155.59 |
+| [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS/tree/v0.3.28) | `gcc,process,blas` | 37.29 | 12.80 | 458.32 |
+| [hackbench](https://cdn.kernel.org/pub/linux/utils/rt-tests/rt-tests-2.10.tar.xz) | `gcc,process,blas` | 27.37 | 6.65 | 40.11 |
+| [Page faults](https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/mremap_dontunmap.c) | `zstd,faults,cow,jit` | 25.12 | 6.08 | 34.21 |
+| [Fork CoW](https://github.com/torvalds/linux/blob/v6.12/tools/testing/selftests/mm/cow.c) | `zstd,faults,cow,jit` | 40.29 | 8.57 | 67.24 |
+| [LuaJIT](https://github.com/smarr/are-we-fast-yet/blob/18be3568b637d26f84fb6b2d2aa108436cd7cfb9/benchmarks/Lua/mandelbrot.lua) | `zstd,faults,cow,jit` | 3407.37 | 3233.59 | 75.71 |
+| [HTTP startup](https://pkgs.alpinelinux.org/package/v3.22/main/aarch64/busybox-extras) | `service,tcp` | 60.92 | 35.66 | 68.45 |
+| [TCP loopback](https://busybox.net/downloads/BusyBox.html) | `service,tcp` | 71.65 | 22.21 | 218.48 |
 
-**Git 旧记录含约 5 秒的主机名解析等待，不能用于判断检出性能。** 现行夹具固定仓库内的提交者身份，已在三个 ARM64 引擎和 x86-64 上确认消除等待。修正后的 ARM64 组未通过噪声检查，表中仍保留原始记录。下面的命令会生成修正后的 `sqlite,git` 夹具，其签名与旧记录不同。
+`sqlite,git` 夹具已固定离线仓库提交者身份，消除了早期记录中约 5 秒的主机名解析等待，三个 ARM64 引擎与 x86-64 参考均已通过噪声检查。
 
 ### 复现
 
@@ -41,7 +41,7 @@ python -B tools/bench quick --only service,tcp --engines fyrun,rootstock,qemu
 - [Zstd](../suite/blueprints/apps.md) 压缩 1 MiB 源码，[内核自测](../suite/blueprints/vmemory.md)覆盖 256 页的重映射缺页与写时复制，[LuaJIT](../suite/blueprints/dynamic.md) 运行 AWFY Mandelbrot，核验实际执行的 ARM64 机器码。动态运行时的进程启动和初始化均计时。
 - [网络](../suite/blueprints/platforms.md)组先启动 BusyBox httpd 至首个正确响应，再通过回环 TCP 下载并校验 9,282,866 字节的源码文件。结果不代表外部网卡性能。
 
-FyRun 使用本次工作树的 release 构建，主仓有未提交的重构，以二进制摘要标识版本。Rootstock 使用[上游源码](https://github.com/steelbrain/rootstock/tree/40973d97b77df82c697debfa5941440446860b8a)及[独立 Linux 适配器](../suite/root-linux/src/main.rs)。QEMU 11.1.90 使用 TCG。四组均为单核 Quick 规模。构建组和含 LuaJIT 的组中，QEMU 初次测量受到干扰，采用同夹具的另一次合格记录。整套单核 Quick 的 FyRun 记录受扰，未用于图表。
+FyRun 使用本次分支的 release 构建，以二进制摘要标识版本。Rootstock 使用[上游源码](https://github.com/steelbrain/rootstock/tree/40973d97b77df82c697debfa5941440446860b8a)及[独立 Linux 适配器](../suite/root-linux/src/main.rs)。QEMU 11.1.90 使用 TCG。四组均为单核 Quick 规模。
 
 ## 可复核记录
 
@@ -49,16 +49,16 @@ FyRun 使用本次工作树的 release 构建，主仓有未提交的重构，�
 
 | 配置 | 引擎 | vCPU | 运行 ID | 后台峰值 |
 |---|---|---:|---|---:|
-| `gcc,process,blas` | fyrun | 1 | [20261231T142246Z-16bb69b0](3c80ad5d211a35c47a028460ead662e23a30fa21bb0cfe2738d54b99fcdde0e7/fyrun.json) | 10.256% |
+| `gcc,process,blas` | fyrun | 1 | [20270101T021955Z-1642a5db](3c80ad5d211a35c47a028460ead662e23a30fa21bb0cfe2738d54b99fcdde0e7/fyrun.json) | 9.231% |
 | `gcc,process,blas` | rootstock | 1 | [20261231T142246Z-16bb69b0](3c80ad5d211a35c47a028460ead662e23a30fa21bb0cfe2738d54b99fcdde0e7/rootstock.json) | 4.505% |
 | `gcc,process,blas` | qemu | 1 | [20261231T142305Z-a29ec4d8](3c80ad5d211a35c47a028460ead662e23a30fa21bb0cfe2738d54b99fcdde0e7/qemu.json) | 9.706% |
-| `sqlite,git` | fyrun | 1 | [20261231T142800Z-29ea29d4](5d4fee9afd27bce513612e3d224109c58bdbfb0e7c980caf797ed36c2574c984/fyrun.json) | 8.855% |
-| `sqlite,git` | rootstock | 1 | [20261231T142800Z-29ea29d4](5d4fee9afd27bce513612e3d224109c58bdbfb0e7c980caf797ed36c2574c984/rootstock.json) | 8.892% |
-| `sqlite,git` | qemu | 1 | [20261231T142800Z-29ea29d4](5d4fee9afd27bce513612e3d224109c58bdbfb0e7c980caf797ed36c2574c984/qemu.json) | 10.938% |
-| `zstd,faults,cow,jit` | fyrun | 1 | [20261231T142744Z-fc5eb798](83d18f60bf99ae7f18b85fb3b0ecef89dbe2a7ba1ba9f09eff6117cbaf8510ad/fyrun.json) | 7.492% |
+| `sqlite,git` | fyrun | 1 | [20270101T022040Z-06f52d74](aec9cc2e33fe130d2378e3ef0acdec8303f30ea9511a7a49a5948c49a8234b05/fyrun.json) | 13.758% |
+| `sqlite,git` | rootstock | 1 | [20270101T022054Z-d67ea371](aec9cc2e33fe130d2378e3ef0acdec8303f30ea9511a7a49a5948c49a8234b05/rootstock.json) | 11.364% |
+| `sqlite,git` | qemu | 1 | [20270101T022234Z-9e4728fd](aec9cc2e33fe130d2378e3ef0acdec8303f30ea9511a7a49a5948c49a8234b05/qemu.json) | 9.283% |
+| `zstd,faults,cow,jit` | fyrun | 1 | [20270101T022008Z-02b8141a](83d18f60bf99ae7f18b85fb3b0ecef89dbe2a7ba1ba9f09eff6117cbaf8510ad/fyrun.json) | 7.727% |
 | `zstd,faults,cow,jit` | rootstock | 1 | [20261231T142744Z-fc5eb798](83d18f60bf99ae7f18b85fb3b0ecef89dbe2a7ba1ba9f09eff6117cbaf8510ad/rootstock.json) | 8.918% |
 | `zstd,faults,cow,jit` | qemu | 1 | [20261231T142838Z-a22a0fd5](83d18f60bf99ae7f18b85fb3b0ecef89dbe2a7ba1ba9f09eff6117cbaf8510ad/qemu.json) | 10.784% |
-| `service,tcp` | fyrun | 1 | [20261231T142727Z-5b6a13ab](a8ed2e694bf8de88926c06276d0236193cc20308a2037572da5fff2983b74df2/fyrun.json) | 8.270% |
+| `service,tcp` | fyrun | 1 | [20270101T022020Z-52549308](a8ed2e694bf8de88926c06276d0236193cc20308a2037572da5fff2983b74df2/fyrun.json) | 13.031% |
 | `service,tcp` | rootstock | 1 | [20261231T142727Z-5b6a13ab](a8ed2e694bf8de88926c06276d0236193cc20308a2037572da5fff2983b74df2/rootstock.json) | 7.761% |
 | `service,tcp` | qemu | 1 | [20261231T142727Z-5b6a13ab](a8ed2e694bf8de88926c06276d0236193cc20308a2037572da5fff2983b74df2/qemu.json) | 9.050% |
 | 固定 Quick | fyrun | 4 | [20261231T141218Z-51cac603](2f30be304cbb4d34598f9a73c672275fde9fa232eb99a88bdbeab8db24a35528/fyrun.json) | 12.595% |

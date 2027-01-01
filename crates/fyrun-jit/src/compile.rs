@@ -538,6 +538,11 @@ pub(super) fn lower(
                 }
             }
             Ok(Instruction::Barrier) => code.barrier(pc, word, smp_mode)?,
+            Ok(Instruction::Ic {
+                kind: fyrun_arm64::IcKind::Va,
+                rt,
+                shareable: true,
+            }) if !smp_mode => code.ic_ivau(pc, word, rt, layout),
             Ok(Instruction::Daif { set, mask }) if !sys.user || sys.uma => {
                 code.daif_immediate(pc, set, mask)?;
             }

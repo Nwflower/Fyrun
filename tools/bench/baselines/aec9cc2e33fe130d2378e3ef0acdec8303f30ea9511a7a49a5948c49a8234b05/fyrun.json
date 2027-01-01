@@ -1,0 +1,50 @@
+{
+  "run": "20270101T022040Z-06f52d74",
+  "status": "OK",
+  "engine": "fyrun",
+  "cores": 1,
+  "rotation": null,
+  "noise_samples": 9,
+  "noisy_samples": 0,
+  "signature": "aec9cc2e33fe130d2378e3ef0acdec8303f30ea9511a7a49a5948c49a8234b05",
+  "times": {
+    "boot": 1541.214,
+    "sqlite_main": 3459.9141,
+    "git_checkout": 99.2408
+  },
+  "artifacts": {
+    "wave2-all10.exe": "c4baebb127bbd4558c88610addcefe6ccde59fb226863650c99f19f47d074b83"
+  },
+  "protocol": "fyrun-serial-1",
+  "host": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700K",
+    "system": "Windows-10-10.0.19045-SP0",
+    "logical": 20,
+    "mask": "0xffff"
+  },
+  "fixture": "fe9a750980ac424952af735537d773a0ad665e5bac6644d6afecaa541bd1c270",
+  "level": "quick",
+  "rounds": 1,
+  "warmup": false,
+  "preflight_cpu_pct": 2.98,
+  "peak_background_cpu_pct": 13.758,
+  "wall_ms": 5227.1423,
+  "idle": null,
+  "sources": {
+    "boot": {
+      "version": "Alpine 6.12.115-0-rpi",
+      "source": "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/netboot/vmlinuz-rpi",
+      "variant": "adapted"
+    },
+    "sqlite_main": {
+      "version": "3.50.4",
+      "source": "https://github.com/sqlite/sqlite/blob/version-3.50.4/test/speedtest1.c",
+      "variant": "upstream"
+    },
+    "git_checkout": {
+      "version": "Git 2.49.1 / SQLite 3.50.4",
+      "source": "https://git-scm.com/docs/git",
+      "variant": "adapted"
+    }
+  }
+}
