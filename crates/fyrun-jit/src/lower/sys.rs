@@ -32,6 +32,7 @@ pub(crate) struct SysMode {
     spsel: bool,
     pub(crate) uma: bool,
     pub(crate) check_irq: bool,
+    pub(crate) check_isr: bool,
     pub(crate) check_tlbi: bool,
     counters: u8,
     no_dze: bool,
@@ -43,7 +44,7 @@ impl SysMode {
         cpu: &CpuState,
         path: CntvctFastPath,
         lockfree_smp_store: bool,
-        (irq, check_tlbi, core_regs): (bool, bool, bool),
+        (irq, check_tlbi, core_regs, check_isr): (bool, bool, bool, bool),
     ) -> (Self, Option<Arc<dyn fyrun_arm64::CounterSource>>) {
         let (source, timer) = match path {
             CntvctFastPath::Slow => (Source::Slow, None),
@@ -54,6 +55,7 @@ impl SysMode {
             source,
             core_regs,
             lockfree_smp_store,
+            check_isr,
             check_tlbi,
             ..Default::default()
         };
@@ -146,7 +148,7 @@ pub(crate) fn make_exec_ctx(
     cntvct: CntvctFastPath,
     lockfree_smp_store: bool,
     watch: bool,
-    polls: (bool, bool, bool),
+    polls: (bool, bool, bool, bool),
 ) -> (IbtcContext, Option<Arc<dyn fyrun_arm64::CounterSource>>) {
     let (mode, timer) = SysMode::new(cpu, cntvct, lockfree_smp_store, polls);
     let ctx = IbtcContext {
@@ -284,6 +286,15 @@ impl Encoder {
     ) -> Result<bool, VmmError> {
         let el1_core = !mode.user && mode.core_regs;
         let daif = mode.core_regs && (!mode.user || mode.uma);
+        if id == timer::ISR_EL1 && read && !mode.user && mode.check_isr {
+            self.stage_flags();
+            self.load(R11, CTX, ISR_PENDING, 8, false);
+            self.load(Ax, R11, 0, 4, false);
+            self.alu_immediate(Alu::And, Ax, 7, false);
+            self.slow_exit(Some(Cc::NotEqual), pc, word);
+            self.put(rt, false, Ax);
+            return Ok(true);
+        }
         if id == 0xc212 && read && el1_core {
             if rt != 31 {
                 let reg = self.allocate(rt, true);

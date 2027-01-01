@@ -111,6 +111,11 @@ pub trait Platform {
     fn irq_flag(&self, _vcpu: u16) -> Option<Arc<AtomicU32>> {
         None
     }
+    /// Per-vCPU atomic hint for the `MRS Xt, ISR_EL1` JIT fast path.
+    /// `flag & 0x7 == 0` (no IRQ, FIQ, or pending LPI) must imply `isr_el1(vcpu) == Ok(0)`.
+    fn isr_flag(&self, _vcpu: u16) -> Option<Arc<AtomicU32>> {
+        None
+    }
     /// Shared cross-vCPU exclusive reservation monitor (`None` uses per-vCPU local monitor).
     fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
         None

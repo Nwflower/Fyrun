@@ -419,6 +419,9 @@ impl Platform for Arm64Machine {
     fn irq_flag(&self, vcpu: u16) -> Option<Arc<std::sync::atomic::AtomicU32>> {
         self.context.irq_flag(vcpu)
     }
+    fn isr_flag(&self, vcpu: u16) -> Option<Arc<std::sync::atomic::AtomicU32>> {
+        self.context.isr_flag(vcpu)
+    }
     fn exclusive_monitor(&self) -> Option<&Arc<ExclusiveMonitor>> {
         self.context.exclusive_monitor()
     }
