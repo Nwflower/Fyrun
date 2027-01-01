@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 import shutil
 import sys
 import threading
@@ -60,7 +61,52 @@ def host(mask):
     )
 
 
-def command(engine, spec, archive, timeout, kernel=IMAGE):
+def cpu_hz():
+    return 10000000 if os.name == "nt" else os.sysconf("SC_CLK_TCK")
+
+
+def parse_jit_stats(stderr_text):
+    stats = None
+    for line in stderr_text.splitlines():
+        if "[fyrun] jit_stats " not in line:
+            continue
+        parsed = {}
+        for key, raw in re.findall(r"([a-z0-9_]+)=([0-9]+(?:\.[0-9]+)?)", line):
+            parsed[key] = float(raw) if "." in raw else int(raw)
+        if parsed:
+            stats = parsed
+    return stats
+
+
+def structural_metrics(jit_stats, cpu_ms=None):
+    if not jit_stats:
+        return None
+    insns = jit_stats.get("guest_insns", 0)
+    entries = jit_stats.get("native_entries", 0)
+    slow = jit_stats.get("slow_steps", 0)
+    blocks = jit_stats.get("compiled_blocks", 0)
+    emitted = jit_stats.get("emitted_code_bytes", 0)
+    hits = jit_stats.get("fast_tlb_hits", 0)
+    misses = jit_stats.get("fast_tlb_misses", 0)
+    resets = jit_stats.get("arena_resets", 0)
+    compile_ms = jit_stats.get("compile_ms", 0.0)
+    tlb_total = hits + misses
+    out = dict(
+        guest_insns=insns,
+        insns_per_entry=round(insns / entries, 2) if entries else None,
+        slow_per_1k_insns=round(slow * 1e3 / insns, 4) if insns else None,
+        compiled_per_1b_insns=round(blocks * 1e9 / insns, 1) if insns else None,
+        bytes_per_block=round(emitted / blocks, 1) if blocks else None,
+        fast_tlb_miss_pct=round(misses * 100.0 / tlb_total, 4) if tlb_total else None,
+        arena_resets_per_1b_insns=round(resets * 1e9 / insns, 3) if insns else None,
+        compile_ms=round(compile_ms, 3),
+    )
+    if cpu_ms is not None and cpu_ms > 0:
+        out["compile_pct_of_cpu"] = round(compile_ms * 100.0 / cpu_ms, 2)
+    return out
+
+
+def command(engine, spec, archive, timeout, kernel=IMAGE, jit_stats=False):
     linux = archive is not None
     files = engine_files(engine, linux)
     args = [str(f) for f in files]
@@ -102,6 +148,8 @@ def command(engine, spec, archive, timeout, kernel=IMAGE):
         ]
         if linux:
             args += ["--realtime", "--cmdline", spec["cmdline"], "--initrd", str(archive)]
+        if jit_stats:
+            args += ["--emit-jit-stats"]
     elif engine == "rootstock":
         if linux:
             args += [str(kernel), str(archive), spec["cmdline"], cores, mem, str(timeout)]
@@ -161,7 +209,9 @@ def execute(cmd, out, timeout, mask, on_line=None):
     out.mkdir(parents=True, exist_ok=True)
     samples = {}
     events = []
+    event_cpu_ms = []
     errors = []
+    hz = cpu_hz()
 
     def drain(stream, filename, serial):
         try:
@@ -175,7 +225,9 @@ def execute(cmd, out, timeout, mask, on_line=None):
                         samples[line.split()[1]] = dict(ms=ms, ticks=tree.cpu_ticks())
                     if serial and (line.startswith("FYBENCH ") or on_line):
                         if not on_line or on_line(line, ms):
-                            events.append([line.strip(), round(ms, 4)])
+                            stripped = line.strip()
+                            events.append([stripped, round(ms, 4)])
+                            event_cpu_ms.append([stripped, round(tree.cpu_ticks() * 1000 / hz, 4)])
                     dest.write(line)
                     if serial:
                         dest.flush()
@@ -197,6 +249,7 @@ def execute(cmd, out, timeout, mask, on_line=None):
                     t.start()
                 rc = tree.wait(deadline)
                 elapsed = (time.perf_counter_ns() - start) * 1e-6
+                final_cpu_ms = round(tree.cpu_ticks() * 1000 / hz, 4)
                 tree.kill()
             for t in readers:
                 t.join(5)
@@ -208,7 +261,9 @@ def execute(cmd, out, timeout, mask, on_line=None):
         cmd=cmd,
         rc=rc,
         wall_ms=round(elapsed, 4),
+        process_cpu_ms=final_cpu_ms,
         events=events,
+        event_cpu_ms=event_cpu_ms,
         noise=monitor.summary(),
         cpu_samples=samples,
     )
@@ -277,4 +332,31 @@ def validate(spec, events):
         last = passed
     if expect("DONE") < last or next(queue, None):
         raise ValueError("unexpected completion")
+    return result
+
+
+def validate_cpu(spec, event_cpu_ms):
+    """Per-job host process CPU time (GetProcessTimes / Job accounting), resistant to preemption."""
+    if not event_cpu_ms:
+        return {}
+    queue = iter(event_cpu_ms)
+
+    def expect(tag):
+        line, t = next(queue, ("missing", None))
+        if line != "FYBENCH " + tag:
+            return None
+        return t
+
+    ready = expect("READY")
+    if ready is None:
+        return {}
+    result = {"boot": round(max(0.0, ready), 4)}
+    for j in spec["jobs"]:
+        n = j["name"]
+        begin = expect("BEGIN " + n)
+        end = expect("END " + n)
+        passed = expect("PASS " + n)
+        if begin is None or end is None or passed is None:
+            return {}
+        result[n] = round(max(0.0, end - begin), 4)
     return result

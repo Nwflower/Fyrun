@@ -200,8 +200,13 @@ def report(record, dest):
                 "",
             ]
         if "wall_ms" in r:
+            cpu_part = (
+                f"，进程 CPU 时间 {r['process_cpu_ms'] / 1000:.2f} 秒"
+                if r.get("process_cpu_ms") is not None
+                else ""
+            )
             lines += [
-                f"总耗时 {r['wall_ms'] / 1000:.2f} 秒，运行前宿主 CPU {r.get('preflight')}%，运行中后台 CPU 峰值 {r.get('peak')}%。",
+                f"总耗时 {r['wall_ms'] / 1000:.2f} 秒{cpu_part}，运行前宿主 CPU {r.get('preflight')}%，运行中后台 CPU 峰值 {r.get('peak')}%。",
                 "",
             ]
         if "idle" in r:
@@ -218,18 +223,25 @@ def report(record, dest):
         if "disk_payload_sha256" in r:
             lines += [f"独立临时盘前 4 MiB SHA-256 `{r['disk_payload_sha256']}`。", ""]
         refs = r.get("comparisons", {})
-        cols = ["项目", "版本与来源", "类别", "ms", "历史范围（ms）"] + [
-            (
-                f"[{k}]({back}{v['run']}/report.md) 耗时变化"
-                if (RUNS / v["run"] / "report.md").exists()
-                else f"{k} 耗时变化"
-            )
-            for k, v in refs.items()
-        ]
+        has_cpu = bool(r.get("cpu_times"))
+        cols = (
+            ["项目", "版本与来源", "类别", "ms"]
+            + (["CPU ms"] if has_cpu else [])
+            + ["历史范围（ms）"]
+            + [
+                (
+                    f"[{k}]({back}{v['run']}/report.md) 耗时变化"
+                    if (RUNS / v["run"] / "report.md").exists()
+                    else f"{k} 耗时变化"
+                )
+                for k, v in refs.items()
+            ]
+        )
         lines += ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
         for j in record["cases"]:
             n = j["name"]
             value = None if n == "idle_window" else r.get("times", {}).get(n)
+            cpu_val = None if n == "idle_window" else r.get("cpu_times", {}).get(n)
             label = j["version"].replace("|", "/")
             source = j.get("source")
             if source:
@@ -240,12 +252,28 @@ def report(record, dest):
                 label,
                 j["variant"],
                 f"{value:.2f}" if value is not None else r.get("skips", {}).get(n, "—"),
-                f"{h['min_ms']:.2f}–{h['max_ms']:.2f} (n={h['n']})" if h else "—",
             ]
+            if has_cpu:
+                row.append(f"{cpu_val:.2f}" if cpu_val is not None else "—")
+            row.append(f"{h['min_ms']:.2f}–{h['max_ms']:.2f} (n={h['n']})" if h else "—")
             for comp in refs.values():
                 a = comp["pairs"].get(n)
                 row.append(f"{a['delta_pct']:+.2f}% {a['signal']}" if a else "—")
             lines += ["| " + " | ".join(row) + " |"]
+        if r.get("structural"):
+            st = r["structural"]
+            lines += [
+                "",
+                "无噪音结构指标（跨机器统一）："
+                f" `guest_insns={st.get('guest_insns')}`"
+                f" · `insns/entry={st.get('insns_per_entry')}`"
+                f" · `slow/1K={st.get('slow_per_1k_insns')}`"
+                f" · `blocks/1B={st.get('compiled_per_1b_insns')}`"
+                f" · `bytes/block={st.get('bytes_per_block')}`"
+                f" · `fastTLB_miss={st.get('fast_tlb_miss_pct')}%`"
+                f" · `resets/1B={st.get('arena_resets_per_1b_insns')}`"
+                f" · `compile_ms={st.get('compile_ms')}`",
+            ]
         lines += [""]
     (dest / "report.md").write_text("\n".join(lines) + "\n", encoding="utf8")
 
