@@ -10,7 +10,7 @@ enum Kind {
     Unprivileged,
     Ordered,
     Auth(u8),
-    Structure(u8),
+    Structure { elem: u8, count: u8 },
 }
 
 #[derive(Clone, Copy)]
@@ -66,18 +66,18 @@ impl Extended {
                 load,
                 elem,
                 post: post @ (None | Some(31)),
-                count: 1,
+                count: count @ 1..=4,
                 lane: None,
                 replicate: false,
                 interleaved: false,
-            }) => {
+            }) if matches!(bytes, 8 | 16) => {
                 let mut t = scalar(rt, rn, bytes, load);
                 t.vector = true;
                 if post.is_some() {
                     t.index = Index::Post;
-                    t.offset = Operand::Immediate(bytes.into());
+                    t.offset = Operand::Immediate(u64::from(count) * u64::from(bytes));
                 }
-                (t, false, Kind::Structure(elem))
+                (t, false, Kind::Structure { elem, count })
             }
             _ => return None,
         };
@@ -151,17 +151,8 @@ impl Encoder {
                 // Authentication only changes high bits, so SP alignment is unchanged.
                 t.bytes
             }
-            Kind::Structure(elem) => {
-                self.guard_fp(pc, word)?;
-                self.get(Ax, t.rn, true);
-                // A single line proves both page containment and single-stripe store coverage.
-                self.mov(Cx, Ax, false);
-                self.immediate(Alu::And, Cx, 63);
-                self.immediate(Alu::Cmp, Cx, 64 - i32::from(t.bytes));
-                misses.plain.push(self.jump(Some(Cc::Above)));
-                // MMU-off accesses require element alignment. Translated device
-                // pages have no fast permissions. Normal RAM follows SCTLR.A.
-                if layout.check_alignment { elem } else { 1 }
+            Kind::Structure { elem, count } => {
+                return self.structure_access(pc, word, a, elem, count, layout, guard);
             }
         };
         if t.rn == 31 && layout.check_sp {
@@ -182,6 +173,68 @@ impl Encoder {
         self.fast_address_guarded(align, false, a.permission(), layout, guard, &mut misses)?;
         self.record_access(misses, pc, word);
         self.transfer_data(a, 0, guard);
+        if t.index != Index::Offset {
+            self.put(t.rn, true, R11);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn structure_access(
+        &mut self,
+        pc: u64,
+        word: u32,
+        a: Access,
+        elem: u8,
+        count: u8,
+        layout: Layout,
+        guard: StoreGuard,
+    ) -> Result<(), VmmError> {
+        let t = a.transfer;
+        let mut misses = crate::exits::Misses::default();
+        self.guard_fp(pc, word)?;
+        self.get(Ax, t.rn, true);
+        if t.rn == 31 && layout.check_sp {
+            self.test_al(15);
+            misses.plain.push(self.jump(Some(Cc::NotEqual)));
+        }
+        let total = count * t.bytes;
+        if t.index == Index::Post {
+            self.lea(R11, Ax, i32::from(total));
+        }
+        // MMU-off accesses require element alignment. Translated device
+        // pages have no fast permissions. Normal RAM follows SCTLR.A.
+        let align = if layout.check_alignment { elem } else { 1 };
+        let last = (total > align).then_some(total - align);
+        self.lookup_span(
+            crate::abi::FAST,
+            align,
+            last,
+            a.permission(),
+            layout,
+            &mut misses.plain,
+        );
+        if !t.load {
+            // An SMP store guard locks one 64-byte physical line; multi-line
+            // writes fall back so every covered reservation is invalidated.
+            if guard == StoreGuard::Smp && total > 1 {
+                self.mov(Cx, Ax, false);
+                self.immediate(Alu::And, Cx, 63);
+                self.immediate(Alu::Cmp, Cx, 64 - i32::from(total));
+                misses.plain.push(self.jump(Some(Cc::Above)));
+            }
+            self.store_guard(Ax, 0, None, guard, &mut misses)?;
+        }
+        self.host_address();
+        self.record_access(misses, pc, word);
+        for i in 0..count {
+            let disp = i32::from(i) * i32::from(t.bytes);
+            let reg = (t.rt + i) & 31;
+            self.vector_transfer(Ax, disp, reg, t.bytes, t.load);
+        }
+        if !t.load && guard == StoreGuard::Smp {
+            self.unlock_line();
+        }
         if t.index != Index::Offset {
             self.put(t.rn, true, R11);
         }

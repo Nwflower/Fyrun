@@ -489,7 +489,7 @@ impl Encoder {
         self.bytes.extend([0; 4]);
     }
 
-    fn vector_transfer(&mut self, base: Reg, disp: i32, reg: u8, bytes: u8, load: bool) {
+    pub(super) fn vector_transfer(&mut self, base: Reg, disp: i32, reg: u8, bytes: u8, load: bool) {
         if load {
             match bytes {
                 16 => self.movdqu_load(X0, base, disp),

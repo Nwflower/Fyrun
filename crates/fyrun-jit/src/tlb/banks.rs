@@ -472,7 +472,17 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             && !ic_evicted
         {
             if let Some((t, va)) = access {
-                let len = u64::from(t.bytes) * if t.second.is_some() { 2 } else { 1 };
+                let len = match insn {
+                    Some(Instruction::MemExt(fyrun_arm64::MemExt::Structure {
+                        count,
+                        bytes,
+                        interleaved: false,
+                        lane: None,
+                        replicate: false,
+                        ..
+                    })) => u64::from(count) * u64::from(bytes),
+                    _ => u64::from(t.bytes) * if t.second.is_some() { 2 } else { 1 },
+                };
                 let unprivileged = t.index == fyrun_arm64::Index::Unprivileged;
                 if unprivileged || !self.refill_firmware_slot(va, len, t.load) {
                     self.refill(va, len, t.load, false, unprivileged);
