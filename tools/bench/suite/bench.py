@@ -69,6 +69,7 @@ def linux_run(e, folder, spec, directory, timeout, mask, r, jit_stats=False):
     r.update(data, peak=data["noise"]["peak_net_background_cpu_pct"])
     check_artifacts(r["artifacts"])
     stderr_text = (folder / "stderr.log").read_text("utf8")
+    r["execution"] = runner.execution(e, spec, cmd, stderr_text)
     if data["rc"] != 0:
         if e == "rootstock" and "bits of address" in stderr_text:
             r.update(
@@ -198,7 +199,7 @@ def parser():
         help="wait for 10 consecutive quiet seconds before launch, never repeat a benchmark",
     )
     p.add_argument("--timeout", type=int, help="positive seconds per external launch")
-    p.add_argument("--run", help="archived run ID for pin/compare")
+    p.add_argument("--run", nargs="+", help="one archived run to pin, one or more to compare")
     p.add_argument("--plan", action="store_true", help="prepare and inspect without executing")
     p.add_argument(
         "--jit-stats",
@@ -240,17 +241,20 @@ def validate_request(args):
 
 def archived_run(args, engines):
     a = args.action
-    if not args.run or not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", args.run):
+    if not args.run or any(not re.fullmatch(r"[0-9]+T[0-9]+Z-[a-f0-9]+", v) for v in args.run):
         raise ValueError("provide --run ID")
-    d = results.RUNS / args.run
+    if len(args.run) > 1:
+        if a == "pin":
+            raise ValueError("pin accepts exactly one run")
+        return results.compare_runs(args.run)
+    d = results.RUNS / args.run[0]
     record = load(d / "result.json")
     if a == "pin":
         for e in engines:
             if e not in record["engines"] or record["engines"][e]["status"] != "OK":
                 raise ValueError("only a quiet completed run can be pinned: " + e)
-        for e in engines:
-            results.promote(record, e)
-        print("Pinned", args.run, *engines)
+        results.promote(record, *engines)
+        print("Pinned", args.run[0], *engines)
     else:
         results.comparisons(record)
         target = d / "comparison"
@@ -388,8 +392,9 @@ def execute(args):
         rounds=1,
         prepare_s=round(time.monotonic() - start, 3),
     )
-    if isinstance(spec, dict) and spec.get("arch") == "x86_64":
-        record["arch"] = "x86_64"
+    if prepared.directory is not None:
+        record["arch"] = spec.get("arch", "arm64")
+        record["guest"] = results.guest_identity(spec)
     timeout = (
         args.timeout
         or {"quick": 150, "standard": 900, "full": 7200, "micro": 90, "macos": 540}[level]

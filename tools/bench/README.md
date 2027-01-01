@@ -71,6 +71,7 @@ python -B tools/bench quick --engines fyrun,rootstock,qemu --wait-quiet 180
 python -B tools/bench replay --fixture <夹具指纹前缀>
 python -B tools/bench pin --run <合格记录ID> --engines fyrun
 python -B tools/bench compare --run <记录ID>
+python -B tools/bench compare --run <记录ID1> <记录ID2> <记录ID3>
 ~~~
 
 尖括号及内容换成命令打印的 ID。Windows 默认绑定 P 核，可用 --affinity 指定掩码。--wait-quiet 以秒为上限，在每个引擎启动前等待连续 10 秒宿主 CPU 不超过 10%，超时跳过启动并报错。等待时间单列。运行中每 0.5 秒检查扣除被测进程树后的后台 CPU，任一采样或启动前 CPU 超过 15% 时标为 NOISY。缺失采样同样不能用于比较。校验失败、缺少标记、超时、未正常关机或二进制变化均使整次引擎结果失效。退出码 0 仍需核对噪声状态，1 表示执行失败，2 表示存在未支持项目或参数错误。
@@ -78,6 +79,16 @@ python -B tools/bench compare --run <记录ID>
 - `.debug/bench/fixtures/<SHA-256>/` 封存 fixture.json 与 guest.cpio。所有引擎复用同一份输入，重放检查清单、内核和镜像摘要。--refresh 从依赖重新装配。
 - `.debug/bench/runs/<ID>/` 保存 result.json、report.md、串口及退出日志。measurements.json 提供省略本机路径、进程名和命令行的摘要。启动从创建进程到客体 READY。单项使用宿主单调时钟接收 BEGIN 和 END 的间隔。整机耗时含校验和关机。短任务对串口和系统调度敏感。
 - pin 仅接受 OK，保存可移植摘要至 `.debug/bench/baselines/<签名>/`。本机基线优先，其次读取[仓库基线](baselines/README.md)。签名必须匹配宿主、绑核、夹具、协议与档位。新采集自动对照，compare 可离线复核。负百分比表示耗时缩短。历史范围仅用于识别波动，不生成额外轮次。
+
+### 离线汇总多次 Linux 测量
+
+用同一份夹具分别执行多次 `replay`，再把所有运行 ID 传给 `compare --run`。单个 ID 仍与固定基线比较。多个 ID 在第一条记录的 `comparison/` 下生成 `distributions.json` 和 `distributions.md`，保留原始记录和较慢的有效样本。重复 ID 会报错。全部被排除时仍写报告，命令返回 1。
+
+每组固定程序摘要、请求及实际后端、宿主和绑核、内存、vCPU、架构、PAuth、内核和客体摘要、夹具、负载规模、缓存状态及是否启用性能计数。报告列出组间变化的字段。比较 1、4、8 核时固定 `--kernel virt` 并分别采集，每种核数单列。单项报告样本数、中位数、中位绝对偏差（MAD）及范围。编译毫秒、慢退出和退出分析计数按整次启动分别汇总，未输出的计数器不补零。
+
+若记录含有 `cpu_times`，报告另列各项宿主进程 CPU 时间（CPU ms），仅统计有读数的样本。使用 `--jit-stats` 采集的 FyRun ARM64 记录单独分组，即使日志缺少计数器也不会混入普通计时。单轮结构指标仍在各自的 `report.md` 中。
+
+当前采集每次新启进程，`cold` 指翻译缓存冷启动，不代表清空了宿主页缓存。离线报告会把明确标记的 `warm`、`persisted` 记录分别分组。FyRun ARM64 从命令行读取请求，从运行结束的引擎记录读取实际后端。只有选择日志、发生后端回退、身份不全、噪声超标或串口校验失败的记录均列出原因。旧记录缺少这些证据时仍可单独查看。常规冷启动可继续与匹配的旧基线比较。Rootstock 适配器目前没有提供完整的执行和 PAuth 证据。
 
 ## ARM64 架构实验
 
