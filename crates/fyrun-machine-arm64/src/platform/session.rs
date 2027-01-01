@@ -14,7 +14,7 @@ use std::{path::Path, sync::Arc};
 
 type Result<T> = std::result::Result<T, VmmError>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct WindowOptions {
     pub title: Option<String>,
     pub fullscreen: bool,

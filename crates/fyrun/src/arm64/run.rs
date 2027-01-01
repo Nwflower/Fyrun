@@ -1,6 +1,8 @@
 //! ARM64 command policy, host I/O, watchdog, and outcome reporting.
 use super::args::{Arm64Args, plan_placement};
 use super::io::{SerialSink, flush_writable_disks};
+use super::monitor;
+use super::select::{SelectedEngine, resolve_runtime};
 pub(super) use super::snapshot::{PAGE, combine, publish_with, save_snapshot, validate_new_target};
 use super::telemetry;
 use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
@@ -89,6 +91,7 @@ fn classify_exit(
 fn run_with_watchdog(
     session: &mut RunningSession,
     a: &Arm64Args<'_>,
+    engine: SmpEngineKind,
     deadline: Option<Instant>,
     stop_cause: &Arc<AtomicU8>,
     stop_sent: &Arc<AtomicBool>,
@@ -145,7 +148,7 @@ fn run_with_watchdog(
             let _guard = DoneGuard(&done);
             telemetry::run(a.telemetry_log, a.config.vcpu_count, |live| {
                 let options = RunOptions {
-                    engine: a.engine,
+                    engine,
                     trace: trace.clone(),
                     jit_stats: a.emit_jit_stats,
                     exit_profiling: a.emit_jit_stats || a.telemetry_log.is_some(),
@@ -209,7 +212,7 @@ fn report_diagnostics(outcome: &SmpRunOutcome, cause: u8) {
     }
 }
 
-fn validate_outputs_and_disks(a: &Arm64Args<'_>) -> Result<()> {
+pub(super) fn validate_outputs_and_disks(a: &Arm64Args<'_>) -> Result<()> {
     for (lbl, p) in [
         ("boot framebuffer", a.boot.ppm),
         ("snapshot", a.save_state),
@@ -226,27 +229,22 @@ fn validate_outputs_and_disks(a: &Arm64Args<'_>) -> Result<()> {
     ensure_distinct_disks(a.boot.aux.as_ref(), a.virtio_blk.as_ref())
 }
 
-fn select_engine(
-    a: &mut Arm64Args<'_>,
+fn validate_smp_engine(
+    engine: &mut SmpEngineKind,
+    requested: &'static str,
     machine: &fyrun_machine_arm64::Arm64Machine,
-) -> Result<&'static str> {
-    let effective = a.engine.for_machine(machine);
-    let requested = if a.engine_explicit {
-        engine_name(a.engine)
-    } else {
-        "auto"
-    };
-    if effective != a.engine {
-        if a.engine_explicit {
+) -> Result<()> {
+    let effective = engine.for_machine(machine);
+    if effective != *engine {
+        if requested != "auto" {
             return Err(VmmError::InvalidConfig(format!(
                 "ARM64 requested_engine={requested} actual_engine=none: SSE2 profile on AVX2 host requires --engine interp"
             )));
         }
         eprintln!("[fyrun] ARM64 automatic selection: SSE2 profile on AVX2 host requires interp");
-        a.engine = effective;
+        *engine = effective;
     }
-    effective.validate(machine)?;
-    Ok(requested)
+    effective.validate(machine)
 }
 
 fn report_whp(outcome: &SmpRunOutcome, whp_reported: &mut bool) {
@@ -286,6 +284,9 @@ fn collect_states(outcome: &SmpRunOutcome, cpus: u16) -> Result<Vec<CpuState>> {
 
 fn execute(
     mut a: Arm64Args<'_>,
+    mut engine: SmpEngineKind,
+    requested: &'static str,
+    reason: &'static str,
     plan: super::args::Placement,
     library: Option<Arc<fyrun_host::HostLibrary>>,
     whp_reported: &mut bool,
@@ -337,7 +338,7 @@ fn execute(
         super::args::install_blobs(machine, &a, kernel, initrd_range, &mut zeros)
     })?;
     let machine = Arc::clone(session.machine());
-    let requested = select_engine(&mut a, &machine)?;
+    validate_smp_engine(&mut engine, requested, &machine)?;
     let session = match a.load_state {
         Some(path) => session.restore(path, &zeros)?,
         None => session,
@@ -379,7 +380,8 @@ fn execute(
     let run_res = (|| {
         let mut rx = serial.start_rx(a.boot.rx.take_steps(), Arc::clone(machine.uart()))?;
         machine.uart().set_tx_sink(Some(serial.attach_tx_sink()))?;
-        let run_res = run_with_watchdog(&mut session, &a, deadline, &stop_cause, &stop_sent);
+        let run_res =
+            run_with_watchdog(&mut session, &a, engine, deadline, &stop_cause, &stop_sent);
         combine(
             run_res,
             rx.as_mut().map_or(Ok(()), |worker| worker.finish()),
@@ -390,8 +392,8 @@ fn execute(
         report_diagnostics(outcome, stop_cause.load(Ordering::Acquire));
     }
     eprintln!(
-        "[fyrun] ARM64 requested_engine={requested} selected_engine={} simd_cap={:?} restore={}",
-        engine_name(a.engine),
+        "[fyrun] ARM64 requested_engine={requested} selected_engine={} reason=\"{reason}\" simd_cap={:?} restore={}",
+        engine_name(engine),
         machine.host_simd_cap(),
         a.load_state.is_some()
     );
@@ -437,7 +439,7 @@ fn execute(
     eprintln!(
         "[fyrun] ARM64 cpus={} engine={} {summary_reason:?} PL011={} matched={} stop={stop_label}",
         a.config.vcpu_count,
-        engine_name(a.engine),
+        engine_name(engine),
         summary.count,
         summary.matched,
     );
@@ -445,7 +447,29 @@ fn execute(
 }
 
 pub fn run(a: Arm64Args<'_>) -> std::result::Result<ExitCode, AppError> {
-    let whp = a.engine == SmpEngineKind::Whp;
+    let requested = a.engine.label();
+    let (smp_engine, reason) = {
+        let (selected, opened, reason) = resolve_runtime(&a)?;
+        match selected {
+            SelectedEngine::Monitor => {
+                let opened = opened.ok_or_else(|| {
+                    AppError::Runtime("monitor selected without an opened monitor image".into())
+                })?;
+                return monitor::run(a, opened, requested, reason);
+            }
+            SelectedEngine::Smp(engine) => (engine, reason),
+        }
+    };
+    run_smp(a, smp_engine, requested, reason)
+}
+
+fn run_smp(
+    a: Arm64Args<'_>,
+    engine: SmpEngineKind,
+    requested: &'static str,
+    reason: &'static str,
+) -> std::result::Result<ExitCode, AppError> {
+    let whp = engine == SmpEngineKind::Whp;
     let restore = a.load_state.is_some();
     if whp {
         eprintln!(
@@ -454,7 +478,21 @@ pub fn run(a: Arm64Args<'_>) -> std::result::Result<ExitCode, AppError> {
         );
     }
     let mut whp_reported = false;
-    let result = launch_arm64(a, &mut whp_reported);
+    let plan =
+        plan_placement(&a, PAGE as u64, false).map_err(|e| AppError::Runtime(e.to_string()))?;
+    if a.xnu
+        && super::args::is_macho(&plan.image)
+        && (a.load_addr.is_some() || a.entry_pc.is_some())
+    {
+        return Err(AppError::Cli(
+            "Mach-O supplies its own segment addresses and entry".into(),
+        ));
+    }
+    let result = crate::shared::native_gpu::launch(a.devices.gpu, "--reims-gpu-lib", |lib, _| {
+        execute(a, engine, requested, reason, plan, lib, &mut whp_reported)
+    })
+    .map(ExitCode::from)
+    .map_err(|e| AppError::Runtime(e.to_string()));
     if whp
         && !whp_reported
         && let Err(err) = &result
@@ -464,24 +502,4 @@ pub fn run(a: Arm64Args<'_>) -> std::result::Result<ExitCode, AppError> {
         );
     }
     result
-}
-
-fn launch_arm64(
-    a: Arm64Args<'_>,
-    whp_reported: &mut bool,
-) -> std::result::Result<ExitCode, AppError> {
-    let plan = plan_placement(&a, PAGE as u64).map_err(|e| AppError::Runtime(e.to_string()))?;
-    if a.xnu
-        && super::args::is_macho(&plan.image)
-        && (a.load_addr.is_some() || a.entry_pc.is_some())
-    {
-        return Err(AppError::Cli(
-            "Mach-O supplies its own segment addresses and entry".into(),
-        ));
-    }
-    crate::shared::native_gpu::launch(a.devices.gpu, "--reims-gpu-lib", |library, _| {
-        execute(a, plan, library, whp_reported)
-    })
-    .map(ExitCode::from)
-    .map_err(|e| AppError::Runtime(e.to_string()))
 }

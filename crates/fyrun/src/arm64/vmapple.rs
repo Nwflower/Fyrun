@@ -185,6 +185,7 @@ pub(crate) const RX_HELP: &str = r"  --send <text>          Queue PL011 RX text 
   --send-after <p>=<t>   Queue text after literal PL011 TX pattern, in script order
   --send-delay-ms <ms>   Delay before each injection (0..=60000, default 500)";
 
+#[derive(Clone)]
 pub(crate) struct ScriptedRxStep {
     pub pattern: Option<Vec<u8>>,
     pub bytes: Vec<u8>,

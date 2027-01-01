@@ -9,7 +9,8 @@ pub(super) struct Pending<'a> {
     pub(super) dtb_out: Option<&'a Path>,
     pub(super) cpus: u16,
     pub(super) memory_mib: u64,
-    pub(super) engine: SmpEngineKind,
+    pub(super) engine: EngineRequest,
+    pub(super) monitor: Option<&'a Path>,
     pub(super) pauth: PauthPolicy,
     pub(super) budget: Option<u64>,
     pub(super) control: Option<ControlEndpointSpec>,
@@ -39,7 +40,8 @@ pub(super) struct Pending<'a> {
     pub(super) expect: Option<&'a str>,
     pub(super) timeout: Option<Duration>,
     pub(super) explicit_board: bool,
-    pub(super) engine_explicit: bool,
+    pub(super) explicit_slice_budget: bool,
+    pub(super) explicit_jit_stats: bool,
 }
 impl Default for Pending<'_> {
     fn default() -> Self {
@@ -52,7 +54,8 @@ impl Default for Pending<'_> {
             dtb_out: None,
             cpus: 1,
             memory_mib: DEFAULT_MEMORY_MIB,
-            engine: default_engine(),
+            engine: EngineRequest::Auto,
+            monitor: None,
             pauth: PauthPolicy::FullQarma5,
             budget: None,
             control: None,
@@ -82,7 +85,8 @@ impl Default for Pending<'_> {
             expect: None,
             timeout: None,
             explicit_board: false,
-            engine_explicit: false,
+            explicit_slice_budget: false,
+            explicit_jit_stats: false,
         }
     }
 }
@@ -269,6 +273,8 @@ impl<'a> Pending<'a> {
         self.validate_xnu()?;
         let plugin = self.channels()?;
         let config = self.validate_layout()?;
+        let explicit_pool = self.pool.is_some();
+        let explicit_budget = self.budget.is_some();
         let budget = self
             .budget
             .unwrap_or(if self.timeout.is_some() || self.control.is_some() {
@@ -298,7 +304,11 @@ impl<'a> Pending<'a> {
             cmdline: self.cmdline,
             dtb_out: self.dtb_out,
             engine: self.engine,
-            engine_explicit: self.engine_explicit,
+            monitor: self.monitor,
+            explicit_pool,
+            explicit_budget,
+            explicit_slice_budget: self.explicit_slice_budget,
+            explicit_jit_stats: self.explicit_jit_stats,
             budget,
             slice_budget: self.slice_budget,
             control: self.control,

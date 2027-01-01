@@ -3,15 +3,16 @@ pub(super) use super::placement::{
     Placement, install_blobs, install_xnu, is_macho, plan_placement,
 };
 mod pending;
+use super::select::EngineRequest;
 use super::vmapple::{BootOptions, parse_addr};
 use crate::shared::cli_args::{AppError, EXIT_OK};
 use fyrun_control::protocol::ControlEndpointSpec;
 use fyrun_devices::virtio::GpuDisplayConfig;
 use fyrun_host::net::PortForwardSpec;
+use fyrun_machine_arm64::PauthPolicy;
 use fyrun_machine_arm64::platform::{
     Arm64MachineConfig, Arm64MachineProfile, RAM_BASE, vmapple_misc::FW_SIZE,
 };
-use fyrun_machine_arm64::{PauthPolicy, SmpEngineKind};
 use fyrun_types::{MemoryLayout, TuningProfile};
 use pending::Pending;
 use std::{collections::HashSet, path::Path, process::ExitCode, time::Duration};
@@ -44,8 +45,10 @@ fn usage() -> String {
   --dtb-out <path>       Write generated FDT (.dtb) to a new file atomically
   --cpus <1..=64>        vCPU count (default 1)
   --memory-mib <MiB>     Guest RAM in MiB, >= {MIN_MEMORY_MIB} (default {DEFAULT_MEMORY_MIB})
-  --engine <jit|interp|whp>  Default jit on x86_64 Windows/Linux, interp elsewhere
+  --engine <auto|jit|interp|whp|monitor>  Default auto (monitor/jit on x86_64, interp elsewhere)
                          whp is experimental and requires Windows x64, linux-virt, one vCPU
+                         monitor requires Windows x64 with feature rootstock and a monitor image
+  --monitor <path>       Override Rootstock Monitor image (default ../share/rootstock.bin or rootstock.bin)
   --pauth <full|impdef|null>  Pointer authentication policy (default full, QARMA5)
   --control <spec>       JSON-lines v1 on stdio, pipe:\\.\pipe\<name> or unix:<path>
   --profile <path>       Validated JSON TuningProfile (up to 64 KiB)
@@ -101,8 +104,16 @@ pub struct Arm64Args<'a> {
     pub initrd: Option<&'a Path>,
     pub cmdline: Option<&'a str>,
     pub dtb_out: Option<&'a Path>,
-    pub engine: SmpEngineKind,
-    pub engine_explicit: bool,
+    pub engine: EngineRequest,
+    pub monitor: Option<&'a Path>,
+    #[cfg_attr(
+        not(all(windows, target_arch = "x86_64", feature = "rootstock")),
+        allow(dead_code)
+    )]
+    pub explicit_pool: bool,
+    pub explicit_budget: bool,
+    pub explicit_slice_budget: bool,
+    pub explicit_jit_stats: bool,
     pub budget: u64,
     pub slice_budget: u64,
     pub realtime: bool,
@@ -121,25 +132,16 @@ pub struct Arm64Args<'a> {
     pub timeout: Option<Duration>,
 }
 
-fn default_engine() -> SmpEngineKind {
-    #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
-    {
-        SmpEngineKind::Jit
-    }
-    #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
-    {
-        SmpEngineKind::Interpreter
-    }
-}
-
-fn parse_engine(raw: &str) -> Result<SmpEngineKind, String> {
+fn parse_engine(raw: &str) -> Result<EngineRequest, String> {
     match raw {
-        "interp" => Ok(SmpEngineKind::Interpreter),
-        "whp" => Ok(SmpEngineKind::Whp),
+        "auto" => Ok(EngineRequest::Auto),
+        "interp" => Ok(EngineRequest::Interp),
+        "whp" => Ok(EngineRequest::Whp),
+        "monitor" => Ok(EngineRequest::Monitor),
         "jit" => {
             #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
             {
-                Ok(SmpEngineKind::Jit)
+                Ok(EngineRequest::Jit)
             }
             #[cfg(not(all(target_arch = "x86_64", any(windows, target_os = "linux"))))]
             {
@@ -147,7 +149,7 @@ fn parse_engine(raw: &str) -> Result<SmpEngineKind, String> {
             }
         }
         other => Err(format!(
-            "invalid --engine {other:?} (expected jit, interp or whp)"
+            "invalid --engine {other:?} (expected auto, jit, interp, whp or monitor)"
         )),
     }
 }
@@ -255,6 +257,7 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
                 options.memory_mib = mib;
             }
             "--engine" => options.engine = parse_engine(value()?)?,
+            "--monitor" => options.monitor = Some(Path::new(value()?)),
             "--pauth" => options.pauth = parse_pauth(value()?)?,
             "--control" => {
                 options.control = Some(parse_control(value()?)?);
@@ -348,8 +351,9 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         }
     }
 
-    options.engine_explicit = seen.contains("--engine");
     options.explicit_board = seen.contains("--machine-profile");
+    options.explicit_slice_budget = seen.contains("--slice-budget");
+    options.explicit_jit_stats = seen.contains("--emit-jit-stats");
     options.resolve().map(Some)
 }
 

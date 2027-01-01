@@ -48,7 +48,11 @@ fn read_bounded_file(path: &Path, label: &str, max_bytes: u64) -> Result<Vec<u8>
     Ok(data)
 }
 
-pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, VmmError> {
+pub(crate) fn plan_placement(
+    a: &Arm64Args<'_>,
+    page: u64,
+    no_its: bool,
+) -> Result<Placement, VmmError> {
     let dev = |msg: &str| VmmError::Device(msg.to_owned());
     use fyrun_machine_arm64::platform::Arm64MachineProfile;
     let mut cfg = a.config.clone();
@@ -151,7 +155,7 @@ pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, 
     let cmdline = a.cmdline.map(str::to_owned);
     let probe = FdtChosen {
         cmdline: cmdline.clone(),
-        no_its: false,
+        no_its,
         initrd_range: initrd_data.as_ref().map(|_| (RAM_BASE, RAM_BASE)),
     };
     let probe_fdt = build_vmapple_fdt_with_chosen(&cfg.platform, cfg.vcpu_count, &probe)?;

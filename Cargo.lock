@@ -63,6 +63,7 @@ dependencies = [
  "fyrun-hypervisor-whp",
  "fyrun-machine-arm64",
  "fyrun-machine-x86",
+ "fyrun-rootstock",
  "fyrun-storage",
  "fyrun-testkit",
  "fyrun-types",

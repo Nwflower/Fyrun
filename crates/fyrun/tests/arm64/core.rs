@@ -1,4 +1,5 @@
 //! End-to-end tests for `fyrun arm64` and `fyrun run --arch arm64`.
+mod monitor;
 mod whp;
 
 use fyrun_machine_arm64::platform::{FDT_MAGIC, RAM_BASE, parse_header};
