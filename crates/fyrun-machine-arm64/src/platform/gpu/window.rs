@@ -1,10 +1,11 @@
 //! ARM64 display 0. Native callbacks can arrive before the machine or its control server exists.
+mod input;
+
 use crate::platform::{
-    Arm64ControlHandler, NativeArm64ReimsGpuBackend,
+    Arm64ControlHandler, Arm64Machine, NativeArm64ReimsGpuBackend,
     gpu_abi::*,
     gpu_dylib::{Result, device},
 };
-use crate::smp::VcpuWake;
 use fyrun_control::protocol::{
     CAP_DISPLAY_FIRST_FRAME, CAP_DISPLAY_WINDOW_STATE, CAP_INPUT_HOTKEY, ControlError,
     ControlEvent, ControlEventHub, ControlHandler, DisplayFirstFrameEvent, DisplayInfoSnapshot,
@@ -25,7 +26,7 @@ use std::{
 
 #[derive(Default)]
 struct State {
-    wake: Option<Arc<VcpuWake>>,
+    input: Option<Arc<input::WindowInput>>,
     closed: bool,
     shutdown: bool,
     cookie: Option<usize>,
@@ -44,10 +45,12 @@ impl State {
         self.frame = None;
     }
 
-    fn stop(&mut self) {
-        self.shutdown = true;
-        if let Some(wake) = &self.wake {
-            wake.request_stop();
+    fn stop(mut state: MutexGuard<'_, Self>) {
+        state.shutdown = true;
+        let input = state.input.clone();
+        drop(state);
+        if let Some(input) = input {
+            input.wake.request_stop();
         }
     }
 }
@@ -75,12 +78,15 @@ impl NativeWindow {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn attach(&self, wake: Arc<VcpuWake>) {
+    pub fn attach_machine(&self, machine: &Arc<Arm64Machine>) {
+        let input = Arc::new(input::WindowInput::new(machine));
         let mut state = self.lock();
-        if state.shutdown {
-            wake.request_stop();
+        state.input = Some(input);
+        let shutdown = state.shutdown;
+        drop(state);
+        if shutdown {
+            machine.wake().request_stop();
         }
-        state.wake = Some(wake);
     }
 
     /// Called after the whole machine restore commits. The producer has bound
@@ -97,7 +103,7 @@ impl NativeWindow {
     }
 
     pub(in crate::platform) fn boot_closed(&self) {
-        self.lock().stop();
+        State::stop(self.lock());
     }
 
     pub fn shutdown_requested(&self) -> bool {
@@ -177,11 +183,11 @@ impl Window for WindowRegistration {
         RvgWindowCallbacks {
             struct_size: size_of::<RvgWindowCallbacks>() as u32,
             ctx: std::ptr::without_provenance_mut(self.0),
-            pointer: None,
-            key: None,
+            pointer: Some(input::pointer),
+            key: Some(input::key),
             close: Some(close),
-            scroll: None,
-            resume: None,
+            scroll: Some(input::scroll),
+            resume: Some(input::resume),
         }
     }
 
@@ -250,7 +256,7 @@ impl Window for WindowRegistration {
     }
 }
 
-fn dispatch(ctx: Handle, display: u32, f: impl FnOnce(&NativeWindow, &mut State)) {
+fn dispatch(ctx: Handle, display: u32, f: impl FnOnce(&NativeWindow, MutexGuard<'_, State>)) {
     if display != 0 {
         return;
     }
@@ -261,33 +267,33 @@ fn dispatch(ctx: Handle, display: u32, f: impl FnOnce(&NativeWindow, &mut State)
             .get(&ctx.addr())
             .cloned();
         if let Some(window) = window {
-            let mut state = window.lock();
+            let state = window.lock();
             if state.cookie == Some(ctx.addr()) && !state.closed {
-                f(&window, &mut state);
+                f(&window, state);
             }
         }
     })
 }
 
 extern "C" fn created(ctx: Handle, display: u32, kind: u32, handle: Handle) {
-    dispatch(ctx, display, |w, s| {
+    dispatch(ctx, display, |w, mut s| {
         if s.created {
             s.next_generation();
             s.fullscreen = false;
         }
         s.created = true;
         s.hwnd = (kind == 1 && !handle.is_null()).then_some(handle.addr() as u64);
-        w.publish(s);
+        w.publish(&s);
     })
 }
 extern "C" fn fullscreen(ctx: Handle, display: u32, enabled: u8) {
-    dispatch(ctx, display, |w, s| {
+    dispatch(ctx, display, |w, mut s| {
         s.fullscreen = enabled != 0;
-        w.publish(s);
+        w.publish(&s);
     })
 }
 extern "C" fn first_frame(ctx: Handle, display: u32, width: u32, height: u32) {
-    dispatch(ctx, display, |w, s| {
+    dispatch(ctx, display, |w, mut s| {
         if w.events.publish_first_frame_for_gen(
             s.generation,
             DisplayFirstFrameEvent {
@@ -310,19 +316,19 @@ extern "C" fn exit_hotkey(ctx: Handle, display: u32) {
                 .publish_hotkey("native_exit_menu", chord.canonical())
                 || !w.managed)
         {
-            s.stop();
+            State::stop(s);
         }
     })
 }
 extern "C" fn close(ctx: Handle) {
-    dispatch(ctx, 0, |w, s| {
+    dispatch(ctx, 0, |w, mut s| {
         s.closed = true;
         s.created = false;
         s.fullscreen = false;
         s.hwnd = None;
         s.frame = None;
-        w.publish(s);
-        s.stop();
+        w.publish(&s);
+        State::stop(s);
     })
 }
 

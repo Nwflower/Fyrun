@@ -80,9 +80,6 @@ impl LaunchOptions {
             backends.vsock = Some(Arc::new(StreamBridge::new(cid, endpoint)?));
         }
         let mut machine = Arm64Machine::new_with_backends(config, backends)?;
-        if let Some(w) = &window {
-            w.attach(machine.wake().clone());
-        }
         if let Some(name) = self.console_port {
             machine
                 .devices()
@@ -92,9 +89,13 @@ impl LaunchOptions {
                 .console_add_port(1, &name)?;
         }
         install(&mut machine)?;
+        let machine = Arc::new(machine);
+        if let Some(w) = &window {
+            w.attach_machine(&machine);
+        }
         Ok(PreparedSession {
             cpu_start: CpuStart::Cold,
-            machine: Arc::new(machine),
+            machine,
             window,
             boot_window,
             control: self.control,

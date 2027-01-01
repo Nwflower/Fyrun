@@ -4,8 +4,8 @@ pub mod server;
 pub mod vsock;
 use crate::platform::{Arm64Machine, snapshot};
 use fyrun_control::protocol::{
-    CONTROL_PROTOCOL_VERSION, ControlError, ControlHandler, DisplayInfoSnapshot, PortForwardInfo,
-    StatusSnapshot, VmInfoSnapshot,
+    CAP_VM_LOAD_STATE, CONTROL_PROTOCOL_VERSION, ControlError, ControlHandler, DisplayInfoSnapshot,
+    PortForwardInfo, StatusSnapshot, VmInfoSnapshot,
 };
 use fyrun_types::{BlockBackend, GuestArch, VmmError};
 use std::path::Path;
@@ -70,6 +70,10 @@ impl Arm64ControlHandler {
 }
 
 impl ControlHandler for Arm64ControlHandler {
+    fn capabilities(&self) -> Vec<String> {
+        vec![CAP_VM_LOAD_STATE.into()]
+    }
+
     fn info(&self) -> VmInfoSnapshot {
         VmInfoSnapshot {
             protocol: CONTROL_PROTOCOL_VERSION,
@@ -109,8 +113,14 @@ impl ControlHandler for Arm64ControlHandler {
         }
     }
     fn shutdown_acpi(&self) -> Rpc<()> {
-        // No ACPI PM button on vmapple. Both v1 modes request orderly worker teardown.
-        self.stop(SHUTDOWN)
+        let Some(apple) = self.machine.vmapple() else {
+            return self.stop(SHUTDOWN);
+        };
+        // Let the guest finish shutdown via PSCI SYSTEM_OFF.
+        let _guard = self.active()?;
+        apple.gpio.trigger_power_button().map_err(failure)?;
+        self.machine.wake().notify_all();
+        Ok(())
     }
     fn shutdown_force(&self) -> Rpc<()> {
         self.stop(SHUTDOWN)
