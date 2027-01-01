@@ -247,9 +247,15 @@ mod tests {
 
     #[test]
     fn disabled_snapshots_omit_capability_and_reject_save() {
-        let machine = Arc::new(Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 16 << 20)).unwrap());
+        let machine =
+            Arc::new(Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 16 << 20)).unwrap());
         let default_handler = Arm64ControlHandler::new(machine.clone());
-        assert!(default_handler.capabilities().iter().any(|c| c == CAP_VM_LOAD_STATE));
+        assert!(
+            default_handler
+                .capabilities()
+                .iter()
+                .any(|c| c == CAP_VM_LOAD_STATE)
+        );
 
         let no_snap = Arm64ControlHandler::new(machine).with_snapshots_supported(false);
         assert!(no_snap.capabilities().is_empty());
