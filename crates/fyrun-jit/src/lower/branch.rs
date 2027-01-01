@@ -230,7 +230,7 @@ mod tests {
             }
             fn sysreg_write(&mut self, _: u16, id: u16, v: u64) -> Result<bool, VmmError> {
                 self.1.push((id, v));
-                Ok(id == 0xc201)
+                Ok(matches!(id, 0xc201 | 0xc210))
             }
         }
         impl<P: JitPlatform> JitPlatform for HookPlat<P> {
@@ -241,19 +241,23 @@ mod tests {
         let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20))?;
         let mut s = m.initial_cpu_state();
         (s.sys.elr_el1, s.x[15]) = (0x1234_5678, 0x1111);
+        // MSR ELR_EL1, X15; MSR SPSel, #0; MSR SPSel, X15.
+        // Only register forms pass through the platform hook.
+        let code = [0xd518_402fu32, 0xd500_40bf, 0xd518_420f];
         m.memory()
-            .write_gpa(Gpa(s.pc), &0xd518_402fu32.to_le_bytes())?; // MSR ELR_EL1, X15
+            .write_gpa(Gpa(s.pc), code.map(u32::to_le_bytes).as_flattened())?;
         let mut hj = Tier1JitEngine::new(
             m.config().exec_config,
             HookPlat(m.vcpu_platform(0)?, Vec::new()),
             0,
         )?;
         hj.replace_state(s)?;
-        assert_eq!(hj.run(1)?.retired, 1);
-        assert_eq!(hj.platform().1, vec![(0xc201, 0x1111)]);
+        assert_eq!(hj.run(3)?.retired, 3);
+        assert_eq!(hj.platform().1, [(0xc201, 0x1111), (0xc210, 0x1111)]);
+        assert!(!hj.state().pstate.spsel);
         assert_eq!(
             (hj.state().sys.elr_el1, hj.stats().slow_steps),
-            (0x1234_5678, 1)
+            (0x1234_5678, 2)
         );
         Ok(())
     }

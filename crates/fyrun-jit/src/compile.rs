@@ -548,6 +548,7 @@ pub(super) fn lower(
             Ok(Instruction::Daif { set, mask }) if !sys.user || sys.uma => {
                 code.daif_immediate(pc, set, mask)?;
             }
+            Ok(Instruction::SelectSp(value)) if !sys.user => code.select_sp(value)?,
             Ok(Instruction::CacheZero { rt }) if sys.allow_cache_zero() => {
                 code.cache_zero(pc, word, rt, layout, store_guard)?;
             }

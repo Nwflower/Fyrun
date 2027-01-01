@@ -223,6 +223,8 @@ pub struct JitContext {
     pub fast_el0: *const Entry,
     // Append to preserve existing offsets in the other store modes.
     pub lse_fn: extern "C" fn(*mut JitContext, u64, u32) -> u32,
+    pub sp_el1: u64,
+    pub spsel: u32,
 }
 
 macro_rules! ctx_off {
@@ -245,6 +247,7 @@ ctx_off!(
     STATUS => status_mxcsr, FPSR => fpsr, EXCL_ACTIVE => excl_active, ELIGIBILITY => eligibility,
     FP_ENABLED => fp_enabled, PAUTH_FN => pauth_fn, CRYPTO_FN => crypto_fn, NEON_FN => neon_fn,
     IBTC => ibtc, TRAP_FN => trap_fn, ENTRY => entry, FAST_EL0 => fast_el0,
+    SP_EL1 => sp_el1, SPSEL => spsel,
 );
 
 pub(super) fn slot(r: u8) -> i32 {
@@ -351,6 +354,8 @@ impl JitContext {
             spsr_el1: 0,
             elr_el1: 0,
             sp_el0: 0,
+            sp_el1: 0,
+            spsel: 0,
             esr_el1: 0,
             far_el1: 0,
             vbar_el1: 0,
@@ -377,8 +382,9 @@ impl JitContext {
         (self.sctlr_el1, self.tpidr_el0, self.tpidrro_el0) =
             (s.sctlr_el1, s.tpidr_el0, s.tpidrro_el0);
         (self.tpidr_el1, self.cntfrq_el0, self.spsr_el1) = (s.tpidr_el1, s.cntfrq_el0, s.spsr_el1);
-        (self.elr_el1, self.sp_el0, self.esr_el1, self.far_el1) =
-            (s.elr_el1, cpu.sp_el0, s.esr_el1, s.far_el1);
+        (self.elr_el1, self.esr_el1, self.far_el1) = (s.elr_el1, s.esr_el1, s.far_el1);
+        (self.sp_el0, self.sp_el1) = (cpu.sp_el0, cpu.sp_el1);
+        self.spsel = u32::from(cpu.pstate.spsel);
         (self.vbar_el1, self.ttbr0_el1, self.ttbr1_el1) = (s.vbar_el1, s.ttbr0_el1, s.ttbr1_el1);
         (self.tcr_el1, self.mair_el1) = (s.tcr_el1, s.mair_el1);
         self.daif_bits = u64::from(cpu.pstate.daif & 15) << 6;
@@ -436,6 +442,15 @@ impl JitContext {
     }
 
     #[inline]
+    pub(super) fn commit_sp(&self, cpu: &mut CpuState) {
+        // The pinned SP is authoritative for the active bank, including EL0.
+        cpu.sp_el0 = self.sp_el0;
+        cpu.sp_el1 = self.sp_el1;
+        cpu.pstate.spsel = self.spsel != 0;
+        cpu.put(31, true, self.sp);
+    }
+
+    #[inline]
     pub fn commit_no_v(&self, cpu: &mut CpuState) {
         cpu.x = self.x;
         cpu.fpsr = self.fpsr;
@@ -447,9 +462,7 @@ impl JitContext {
         cpu.sys.elr_el1 = self.elr_el1;
         cpu.sys.esr_el1 = self.esr_el1;
         cpu.sys.far_el1 = self.far_el1;
-        // Write sp_el0 before active SP so EL0 / EL1t always keeps ctx.sp authoritative.
-        cpu.sp_el0 = self.sp_el0;
-        cpu.put(31, true, self.sp);
+        self.commit_sp(cpu);
         cpu.pstate.daif = (self.daif_bits >> 6) as u8 & 15;
         cpu.pstate.nzcv = self.nzcv.iter().rev().fold(0, |n, b| (n << 1) | b);
         cpu.pc = self.pc;
