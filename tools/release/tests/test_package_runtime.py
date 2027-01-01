@@ -83,6 +83,104 @@ class PackageRuntimeTests(unittest.TestCase):
                 self.assertIn(f"{prefix}/bin/fyrun", names)
                 self.assertNotIn(f"{prefix}/bin/reims-vmm", names)
 
+    def test_windows_fyrun_bundles_arm64_restore_and_graphics_assets(self):
+        with tempfile.TemporaryDirectory(prefix="fyrun-pkg-arm64-") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "fyrun.exe"
+            fake_bin.write_bytes(b"FAKE-FYRUN")
+            gpu_dll = root / "reims_vgpu_c.dll"
+            gpu_dll.write_bytes(b"FAKE-VGPU-DLL")
+            gpu_rom = root / "ReimsGraphics.rom"
+            gpu_rom.write_bytes(b"FAKE-ROM")
+            restore_exe = root / "reims-restore.exe"
+            restore_exe.write_bytes(b"FAKE-RESTORE-EXE")
+            graphics_elf = root / "ReimsGraphics.elf"
+            graphics_elf.write_bytes(b"\x7fELF-FAKE-GRAPHICS")
+            assets_dir = root / "prebuilt-arm64e"
+            for bundle_name, binary_rel in package_runtime.ARM64_KEXT_BUNDLES:
+                bdir = assets_dir / bundle_name
+                (bdir / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)
+                (bdir / "Contents" / "Info.plist").write_text("<plist/>", encoding="utf-8")
+                (bdir / Path(binary_rel)).write_bytes(b"MACHO-ARM64E")
+
+            out_dir = root / "dist"
+            res = package_runtime.package_runtime(
+                fake_bin,
+                out_dir,
+                repo_root=package_runtime.ROOT,
+                kind="fyrun",
+                fmt="zip",
+                plat="windows-x86_64",
+                commit="1234abc",
+                full_commit="1234abc" + "0" * 33,
+                include_source=False,
+                gpu_dll=gpu_dll,
+                gpu_rom=gpu_rom,
+                arm64_restore_exe=restore_exe,
+                arm64_assets_dir=assets_dir,
+                arm64_graphics_elf=graphics_elf,
+            )
+            with zipfile.ZipFile(res["archive"], "r") as zf:
+                names = set(zf.namelist())
+                prefix = "fyrun-runtime-windows-x86_64-1234abc"
+                expected_rels = (
+                    "bin/fyrun.exe",
+                    "bin/reims_vgpu_c.dll",
+                    "bin/reims-restore.exe",
+                    "share/ReimsGraphics.rom",
+                    "share/arm64/ReimsGraphics.elf",
+                    "share/arm64/Graft-arm64e.kext/Contents/Info.plist",
+                    "share/arm64/Graft-arm64e.kext/Contents/MacOS/Graft",
+                    "share/arm64/ReimsGraphics.kext/Contents/Info.plist",
+                    "share/arm64/ReimsGraphics.kext/Contents/MacOS/ReimsGraphics",
+                    "share/arm64/RgfxGate.kext/Contents/Info.plist",
+                    "share/arm64/RgfxGate.kext/Contents/MacOS/RgfxGate",
+                )
+                manifest = json.loads(zf.read(f"{prefix}/manifest.json").decode("utf-8"))
+                for rel in expected_rels:
+                    self.assertIn(f"{prefix}/{rel}", names)
+                    self.assertIn(rel, manifest["sha256"])
+                self.assertEqual(manifest["kind"], "fyrun")
+                self.assertEqual(manifest["dll_count"], 1)
+                self.assertIn("x86-macos-q35", manifest["capabilities"])
+                self.assertIn("arm64-macos-vmapple", manifest["capabilities"])
+                self.assertIn("arm64-macos-restore", manifest["capabilities"])
+
+    def test_windows_fyrun_rejects_incomplete_arm64_assets(self):
+        with tempfile.TemporaryDirectory(prefix="fyrun-pkg-bad-") as tmp:
+            root = Path(tmp)
+            fake_bin = root / "fyrun.exe"
+            fake_bin.write_bytes(b"FAKE-FYRUN")
+            bad_assets = root / "bad-assets"
+            bad_assets.mkdir()
+            (bad_assets / "ReimsGraphics.elf").write_bytes(b"\x7fELF")
+            with self.assertRaises(FileNotFoundError):
+                package_runtime.package_runtime(
+                    fake_bin,
+                    root / "dist",
+                    repo_root=package_runtime.ROOT,
+                    kind="fyrun",
+                    plat="windows-x86_64",
+                    commit="bad0001",
+                    full_commit="bad0001" + "0" * 33,
+                    include_source=False,
+                    arm64_assets_dir=bad_assets,
+                )
+            with self.assertRaises(ValueError):
+                rom = root / "ReimsGraphics.rom"
+                rom.write_bytes(b"ROM")
+                package_runtime.package_runtime(
+                    fake_bin,
+                    root / "dist",
+                    repo_root=package_runtime.ROOT,
+                    kind="fyrun",
+                    plat="windows-x86_64",
+                    commit="bad0002",
+                    full_commit="bad0002" + "0" * 33,
+                    include_source=False,
+                    gpu_rom=rom,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
