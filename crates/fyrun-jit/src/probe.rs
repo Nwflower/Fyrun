@@ -30,7 +30,12 @@ pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
             true
         }
         Ok(System { read, register, .. }) => fp_sysreg_offset(read, register).is_some(),
-        _ => node.access.is_some_and(|a| a.transfer.load),
+        _ => {
+            node.access.is_some_and(|a| a.transfer.load)
+                || node
+                    .extended
+                    .is_some_and(|e| e.access.transfer.vector && e.access.transfer.load)
+        }
     })
 }
 

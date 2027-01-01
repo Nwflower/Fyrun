@@ -55,7 +55,7 @@ fn smp_reuses_only_store_independent_unlinked_paths() -> Result<(), VmmError> {
     let pc = cpu.pc;
     cpu.x[1] = RAM_BASE + 0x8000;
     cpu.x[30] = pc;
-    // ADD; RET, ADD; B back, STR; RET. Only the first path can be shared.
+    // Only the unlinked computations and loads can be shared.
     let words = [
         0x9100_0400u32,
         0xd65f_03c0,
@@ -63,12 +63,21 @@ fn smp_reuses_only_store_independent_unlinked_paths() -> Result<(), VmmError> {
         0x17ff_ffff,
         0xf900_0020,
         0xd65f_03c0,
+        0x4d40_8420, // LD1 {v0.d}[1], [x1]
+        0xd65f_03c0,
+        0x4d40_c020, // LD1R {v0.16b}, [x1]
+        0xd65f_03c0,
+        0x4d00_8420, // ST1 {v0.d}[1], [x1]
+        0xd65f_03c0,
+        0x4c00_8020, // ST2 {v0.16b, v1.16b}, [x1]
+        0xd65f_03c0,
     ];
+    cpu.sys.cpacr_el1 = 3 << 20;
     m.memory()
         .write_gpa(Gpa(pc), words.map(u32::to_le_bytes).as_flattened())?;
     let mut jit = Tier1JitEngine::new(m.config().exec_config, m.vcpu_platform(0)?, 0)?;
     jit.replace_state(cpu)?;
-    for offset in [0, 8, 16] {
+    for offset in [0, 8, 16, 24, 32, 40, 48] {
         jit.vm.native_entry().cpu.pc = pc + offset;
         assert_eq!(jit.run(2)?.retired, 2);
         let before = jit.stats().compiled_blocks;
@@ -80,7 +89,12 @@ fn smp_reuses_only_store_independent_unlinked_paths() -> Result<(), VmmError> {
         jit.vm.native_entry().cpu.pc = pc + offset;
         assert_eq!(jit.run(2)?.retired, 2);
         m.monitor().clear_vcpu(1)?;
-        assert_eq!(jit.stats().compiled_blocks - before, u64::from(offset != 0));
+        let shared = matches!(offset, 0 | 24 | 32);
+        assert_eq!(
+            jit.stats().compiled_blocks - before,
+            u64::from(!shared),
+            "offset={offset}"
+        );
     }
     Ok(())
 }

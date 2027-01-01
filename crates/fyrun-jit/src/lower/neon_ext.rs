@@ -132,7 +132,7 @@ impl Encoder {
         Ok(true)
     }
 
-    fn zip_low(&mut self, bits: u8) {
+    pub(super) fn zip_low(&mut self, bits: u8) {
         match bits {
             8 => self.punpcklbw(X0, X1),
             16 => self.punpcklwd(X0, X1),
