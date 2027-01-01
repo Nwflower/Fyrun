@@ -18,6 +18,7 @@ members = [
     "crates/fyrun-jit",
     "crates/fyrun-machine-x86",
     "crates/fyrun-machine-arm64",
+    "crates/fyrun-rootstock",
     "crates/fyrun-testkit",
 ]
 default-members = ["crates/fyrun"]
@@ -50,6 +51,7 @@ fyrun-arm64 = { path = "crates/fyrun-arm64" }
 fyrun-jit = { path = "crates/fyrun-jit" }
 fyrun-machine-x86 = { path = "crates/fyrun-machine-x86" }
 fyrun-machine-arm64 = { path = "crates/fyrun-machine-arm64" }
+fyrun-rootstock = { path = "crates/fyrun-rootstock" }
 fyrun-testkit = { path = "crates/fyrun-testkit" }
 smoltcp = { version = "0.14", default-features = false, features = [
     "std",

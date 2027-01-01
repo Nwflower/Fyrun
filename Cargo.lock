@@ -228,6 +228,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fyrun-rootstock"
+version = "0.1.0"
+dependencies = [
+ "fyrun-machine-arm64",
+ "fyrun-memory",
+ "fyrun-types",
+ "windows-sys",
+]
+
+[[package]]
 name = "fyrun-storage"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,18 @@
+[package]
+name = "fyrun-rootstock"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+fyrun-machine-arm64.workspace = true
+fyrun-memory.workspace = true
+fyrun-types.workspace = true
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Hypervisor",
+    "Win32_System_Memory",
+] }
