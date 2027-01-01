@@ -71,6 +71,13 @@ impl Drop for Rig {
 fn diagnostic_exits_keep_summary_and_report_architectural_state() {
     fn first_diagnostic(stderr: &str) -> &str {
         let mut lines = stderr.lines();
+        assert!(
+            lines
+                .next()
+                .expect("missing ARM64 engine selection line")
+                .starts_with("[fyrun] ARM64 requested_engine="),
+            "{stderr}"
+        );
         if cfg!(feature = "jit-stats") {
             assert!(
                 lines
