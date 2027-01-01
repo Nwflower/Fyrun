@@ -15,7 +15,7 @@ use fyrun_devices::PciSlot;
 use fyrun_devices::nvme::{NVME_BAR0_SIZE, NvmeController};
 use fyrun_devices::usb::{XHCI_BAR0_SIZE, XhciController};
 use fyrun_devices::virtio::{
-    BAR_SIZE as VIRTIO_BAR_SIZE, GpuDisplayConfig, RngProfile, VirtioInput, VirtioPci,
+    BAR_SIZE as VIRTIO_BAR_SIZE, GpuDisplayConfig, NetProfile, RngProfile, VirtioInput, VirtioPci,
 };
 use fyrun_devices::wireless::{BAR_SIZE as WLAN_BAR_SIZE, ReimsWlan};
 use fyrun_memory::GuestMemoryManager;
@@ -300,7 +300,12 @@ pub fn attach_all_with_backends(
     attach_virtio(pci, blk_slot, &virtio_blk)?;
 
     let net_slot = PciSlot::VirtioNet as u8;
-    let virtio_net = Arc::new(VirtioPci::net(
+    let net_profile = if pci.gic().v2m().is_some() {
+        NetProfile::Vmapple
+    } else {
+        NetProfile::Standard
+    };
+    let virtio_net = Arc::new(VirtioPci::net_with_profile(
         mem_dyn.clone(),
         pci.intx_sink(net_slot),
         pci.intx_gsi(net_slot, 0),
@@ -308,6 +313,7 @@ pub fn attach_all_with_backends(
             .net
             .unwrap_or_else(|| Arc::new(LoopbackNet::default())),
         backends.net_mac.unwrap_or(NET_MAC),
+        net_profile,
     )?);
     attach_virtio(pci, net_slot, &virtio_net)?;
 

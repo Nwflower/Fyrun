@@ -513,3 +513,34 @@ fn register_widths_and_unreachable_dma() {
     m.write_u64(BDIF + 0x408, RAM_BASE).unwrap();
     assert_eq!(m.vmapple().unwrap().bdif.dma_faults(), 2);
 }
+
+#[test]
+fn vmapple_nic_omits_control_queue_while_linux_keeps_standard() {
+    let slot = u64::from(fyrun_devices::PciSlot::VirtioNet as u8);
+    let read_nic = |m: &mut Arm64Machine, ecam: u64| -> (u32, u16) {
+        let base = ecam + (slot << 15);
+        // Select common config word 0 (device_feature_select = 0), read device_feature[31:0].
+        m.write_u32(base + 0x9c, 0).unwrap();
+        m.write_u32(base + 0xa0, 4).unwrap();
+        m.write_u32(base + 0xa4, 0).unwrap();
+        m.write_u32(base + 0x9c, 4).unwrap();
+        m.write_u32(base + 0xa0, 4).unwrap();
+        let features_lo = m.read_u32(base + 0xa4).unwrap();
+        // Read num_queues (common config offset 18, 2 bytes).
+        m.write_u32(base + 0x9c, 18).unwrap();
+        m.write_u32(base + 0xa0, 2).unwrap();
+        let queues = m.read_u16(base + 0xa4).unwrap();
+        (features_lo, queues)
+    };
+    const CONTROL_BITS: u32 = (1 << 17) | (1 << 18) | (1 << 23) | (1 << 2);
+
+    let mut apple = machine(vec![]);
+    let (apple_features, apple_queues) = read_nic(&mut apple, 0x4000_0000);
+    assert_eq!(apple_features & CONTROL_BITS, 0);
+    assert_eq!(apple_queues, 2);
+
+    let mut linux = crate::common::build_machine(8, 1);
+    let (linux_features, linux_queues) = read_nic(&mut linux, crate::common::ECAM_BASE);
+    assert_eq!(linux_features & CONTROL_BITS, CONTROL_BITS);
+    assert_eq!(linux_queues, 3);
+}
