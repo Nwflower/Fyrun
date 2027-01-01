@@ -31,6 +31,7 @@ pub struct Machine {
     pub(crate) notify_on_resume: bool,
     pub(crate) gpu_rom_size: u32,
     pub(crate) memory: Memory,
+    pub(crate) vars: Option<crate::firmware_vars::VarsStore>,
     pub(crate) failed_load: bool,
     pub(crate) rejected_load: bool,
     pub(crate) wireless: Option<crate::wireless::Work>,
@@ -137,6 +138,7 @@ impl Machine {
             gpu_rom_size: 0,
             topology,
             memory,
+            vars: None,
             failed_load: false,
             rejected_load: false,
             wireless: None,
@@ -278,8 +280,8 @@ impl Machine {
         gsi: u32,
     ) -> Result<()> {
         self.idle()?;
-        if !matches!(slot, PciSlot::NvmeSystem | PciSlot::NvmeOpenCore) || gsi >= 24 {
-            return Err(invalid("NVMe slot or GSI"));
+        if gsi >= 24 {
+            return Err(invalid("NVMe GSI"));
         }
         let (routed, irq) = self.pci_irq(slot, 0)?;
         // Direct-boot callers may still supply a board-specific IRQ. A firmware
@@ -392,7 +394,14 @@ impl Machine {
             return Ok(());
         }
         self.closed = true;
-        let stopped = self.pause().map(drop);
+        let stopped = self.pause().and_then(|reason| {
+            if matches!(reason, Run::Shutdown | Run::Reboot)
+                && let Some(store) = self.vars.take()
+            {
+                store.flush(self.memory())?;
+            }
+            Ok(())
+        });
         self.cpus.clear();
         let gpu = if let Some(gpu) = self.gpu.take() {
             catch_unwind(AssertUnwindSafe(|| gpu.close())).unwrap_or_else(|_| {

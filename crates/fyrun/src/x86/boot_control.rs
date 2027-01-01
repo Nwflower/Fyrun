@@ -15,7 +15,7 @@ use fyrun_control::protocol::{
 use fyrun_host::IpcAddress;
 use fyrun_host::net::BoundPortForward;
 use fyrun_host::window::{AgentCursorState, WindowThread};
-use fyrun_machine_x86::{ControlServer, MachineControlHandle};
+use fyrun_machine_x86::{ControlServer, MachineControlHandle, X86NativeWindow};
 use fyrun_types::VmmError;
 
 /// Converts bound host port forwards into Control Plane wire payloads.
@@ -36,6 +36,7 @@ pub(crate) struct BootControlHandler {
     agent_cursor: Arc<Mutex<AgentCursorState>>,
     events: Arc<ControlEventHub>,
     window: Option<WindowThread>,
+    native_window: Option<Arc<X86NativeWindow>>,
     capabilities: Vec<String>,
 }
 
@@ -48,13 +49,60 @@ impl BootControlHandler {
         stop: Arc<AtomicBool>,
         escape: Arc<AtomicBool>,
     ) -> Result<Arc<Self>, VmmError> {
-        let agent_cursor = Arc::new(Mutex::new(AgentCursorState::default()));
+        Self::build(
+            inner,
+            display,
+            None,
+            Arc::new(Mutex::new(AgentCursorState::default())),
+            args,
+            priority,
+            stop,
+            escape,
+        )
+    }
+
+    pub fn with_native_window(
+        inner: Arc<MachineControlHandle>,
+        display: Option<(String, BootWindowHandles)>,
+        native_window: Option<Arc<X86NativeWindow>>,
+        agent_cursor: Arc<Mutex<AgentCursorState>>,
+        args: &WindowArgs,
+        priority: bool,
+        stop: Arc<AtomicBool>,
+        escape: Arc<AtomicBool>,
+    ) -> Result<Arc<Self>, VmmError> {
+        Self::build(
+            inner,
+            display,
+            native_window,
+            agent_cursor,
+            args,
+            priority,
+            stop,
+            escape,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        inner: Arc<MachineControlHandle>,
+        display: Option<(String, BootWindowHandles)>,
+        native_window: Option<Arc<X86NativeWindow>>,
+        agent_cursor: Arc<Mutex<AgentCursorState>>,
+        args: &WindowArgs,
+        priority: bool,
+        stop: Arc<AtomicBool>,
+        escape: Arc<AtomicBool>,
+    ) -> Result<Arc<Self>, VmmError> {
         let events = Arc::new(ControlEventHub::new());
         let mut capabilities = vec![CAP_VM_LOAD_STATE.into()];
         if priority {
             capabilities.push(CAP_MEMORY_PRIORITY_HIGH.into());
         }
-        let window = if let Some((title, handles)) = display {
+        let window = if let Some(native) = &native_window {
+            native.attach(inner.clone(), escape)?;
+            None
+        } else if let Some((title, handles)) = display {
             capabilities.extend([
                 CAP_DISPLAY_WINDOW_STATE.into(),
                 CAP_DISPLAY_FIRST_FRAME.into(),
@@ -79,6 +127,7 @@ impl BootControlHandler {
             agent_cursor,
             events,
             window,
+            native_window,
             capabilities,
         }))
     }
@@ -86,6 +135,9 @@ impl BootControlHandler {
     pub fn finish(self: Arc<Self>) -> Result<(), VmmError> {
         let this = Arc::try_unwrap(self)
             .map_err(|_| VmmError::Device("active window control clients".into()))?;
+        if let Some(native) = this.native_window {
+            native.finish();
+        }
         if let Some(w) = this.window {
             w.stop();
             w.join()?;
@@ -96,10 +148,17 @@ impl BootControlHandler {
 
 impl ControlHandler for BootControlHandler {
     fn capabilities(&self) -> Vec<String> {
-        self.capabilities.clone()
+        let mut caps = self.capabilities.clone();
+        if let Some(native) = &self.native_window {
+            caps.extend(native.capabilities());
+        }
+        caps
     }
 
     fn events_since(&self, cursor: u64) -> (Vec<ControlEvent>, u64) {
+        if let Some(native) = &self.native_window {
+            return native.events_since(cursor);
+        }
         self.events.events_since(cursor)
     }
 
@@ -112,6 +171,9 @@ impl ControlHandler for BootControlHandler {
     }
 
     fn display_window_snapshot(&self) -> Option<(DisplayWindowState, Option<u64>)> {
+        if let Some(native) = &self.native_window {
+            return native.snapshot();
+        }
         let event = self.window.as_ref()?.presentation_snapshot();
         let state = DisplayWindowState {
             window_created: event.window_created,
@@ -166,6 +228,11 @@ impl ControlHandler for BootControlHandler {
     }
 
     fn display_info(&self) -> Option<DisplayInfoSnapshot> {
+        if let Some(native) = &self.native_window
+            && let Some(info) = native.display_info()
+        {
+            return Some(info);
+        }
         self.inner.display_info()
     }
 

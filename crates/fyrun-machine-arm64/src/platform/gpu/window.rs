@@ -1,6 +1,6 @@
 //! ARM64 display 0. Native callbacks can arrive before the machine or its control server exists.
 use crate::platform::{
-    Arm64ControlHandler, NativeArm64ReimsGpuBackend,
+    Arm64ControlHandler,
     gpu_abi::*,
     gpu_dylib::{Result, device},
 };
@@ -30,7 +30,7 @@ struct State {
     shutdown: bool,
     cookie: Option<usize>,
     hooks_registered: bool,
-    deferred_fullscreen: Option<Weak<NativeArm64ReimsGpuBackend>>,
+    deferred_fullscreen: Option<Weak<dyn ReimsGpuBackend>>,
     generation: u64,
     created: bool,
     fullscreen: bool,
@@ -189,7 +189,7 @@ impl Window for WindowRegistration {
     /// h belongs to gpu, with matching live native-window exports and this registration.
     unsafe fn install(
         &self,
-        gpu: &Arc<NativeArm64ReimsGpuBackend>,
+        gpu: &Arc<dyn ReimsGpuBackend>,
         h: Handle,
         set: Option<SetHooks>,
         loads_snapshot: bool,

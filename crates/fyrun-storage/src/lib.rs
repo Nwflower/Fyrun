@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 mod async_io;
+mod inflate;
 mod memory_image;
 pub use memory_image::MemoryImageBackend;
 #[allow(unsafe_code)] // OS event handles and eventfd duplication.
@@ -11,6 +12,7 @@ pub use qcow2::img as qcow2_img;
 pub use qcow2::snap::Qcow2SnapshotInfo;
 #[allow(unsafe_code)] // Native file handles and sparse file operations.
 mod raw;
+pub mod vmdk;
 
 pub use async_io::{AsyncBlockEngine, AsyncBlockSource, AsyncIoDriverKind, AsyncReadBlockEngine};
 pub use qcow2::img::{

@@ -31,8 +31,21 @@ pub enum PciSlot {
     VirtioVsock = 0x12,
     VirtioFs = 0x13,
     VirtioConsole = 0x14,
+    NvmeExtra1 = 0x15,
+    NvmeExtra2 = 0x16,
+    NvmeExtra3 = 0x17,
+    NvmeExtra4 = 0x18,
     ReimsWlan = 0x1c,
     Ich9Lpc = 0x1f,
+}
+
+impl PciSlot {
+    pub const NVME_EXTRAS: [Self; 4] = [
+        Self::NvmeExtra1,
+        Self::NvmeExtra2,
+        Self::NvmeExtra3,
+        Self::NvmeExtra4,
+    ];
 }
 
 #[cfg(test)]

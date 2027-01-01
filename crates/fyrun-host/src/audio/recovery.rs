@@ -39,6 +39,14 @@ impl<T> Endpoint<T> {
         }
     }
 
+    pub fn lost() -> Self {
+        Self {
+            current: None,
+            retry: Instant::now() + FIRST,
+            delay: FIRST,
+        }
+    }
+
     pub fn run<R>(
         &mut self,
         now: Instant,

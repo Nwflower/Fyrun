@@ -13,16 +13,16 @@ const HD: DisplayMode = DisplayMode {
 pub fn generate_edid(display: u32, mode: Option<DisplayMode>) -> Result<Vec<u8>, VmmError> {
     let mode = mode.unwrap_or(HD);
     if display >= MAX_DISPLAYS
-        || !(640..=5120).contains(&mode.width)
-        || !(480..=2880).contains(&mode.height)
+        || !(640..=65535).contains(&mode.width)
+        || !(480..=65535).contains(&mode.height)
         || !matches!(mode.refresh_hz, 60 | 120)
     {
         return Err(error("invalid EDID display or timing"));
     }
-    let panel = Timing::new(mode);
+    let panel = Timing::new(mode).ok_or_else(|| error("invalid EDID display or timing"))?;
     let extended = !panel.fits_base();
     let cea = mode.width > HD.width || mode.height > HD.height;
-    let mm = |pixels| (pixels * 254u32 + 1100) / 2200;
+    let mm = |pixels: u32| ((u64::from(pixels) * 254 + 1100) / 2200).min(4095) as u32;
     let size = [mm(mode.width), mm(mode.height)];
     let mut base = [0; BLOCK];
     base[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
@@ -30,7 +30,7 @@ pub fn generate_edid(display: u32, mode: Option<DisplayMode>) -> Result<Vec<u8>,
     base[10..12].copy_from_slice(&super::PCI_DEVICE_ID.to_le_bytes());
     base[12..16].copy_from_slice(&(display + 1).to_le_bytes());
     base[16..21].copy_from_slice(&[1, 36, 1, 4, 0xa5]); // 2026, EDID 1.4, 8-bit DP
-    base[21..23].copy_from_slice(&size.map(|mm| ((mm + 5) / 10) as u8));
+    base[21..23].copy_from_slice(&size.map(|mm| ((mm + 5) / 10).min(255) as u8));
     base[23] = 120; // gamma 2.20
     base[24] = if extended { 0x04 } else { 0x06 }; // sRGB, native if first DTD
     base[25..35].copy_from_slice(&[0xee, 0x91, 0xa3, 0x54, 0x4c, 0x99, 0x26, 0x0f, 0x50, 0x54]);
@@ -43,18 +43,19 @@ pub fn generate_edid(display: u32, mode: Option<DisplayMode>) -> Result<Vec<u8>,
     });
     let first = if !extended {
         panel
-    } else if slower.fits_base() {
-        slower
+    } else if let Some(s) = slower.filter(|s| s.fits_base()) {
+        s
     } else {
         Timing::new(DisplayMode {
             width: 2560,
             height: 1440,
             ..HD
         })
+        .ok_or_else(|| error("invalid fallback EDID display or timing"))?
     };
     first.dtd(&mut base[54..72], size);
-    if mode.refresh_hz == 120 && !extended {
-        slower.dtd(&mut base[72..90], size);
+    if mode.refresh_hz == 120 && !extended && let Some(s) = slower {
+        s.dtd(&mut base[72..90], size);
     } else {
         base[75] = 0x10; // dummy descriptor
     }
@@ -124,7 +125,7 @@ struct Timing {
 impl Timing {
     // Inputs are bounded by generate_edid. Use a 460 us minimum vertical
     // blank for virtual reduced-blanking modes. Round the clock only once.
-    fn new(mode: DisplayMode) -> Self {
+    fn new(mode: DisplayMode) -> Option<Self> {
         let DisplayMode {
             width,
             height,
@@ -135,30 +136,43 @@ impl Timing {
             (1920, 1080, _) => ([280, 45], [88, 4], [44, 5], 6),
             (3840, 2160, _) => ([560, 90], [176, 8], [88, 10], 6),
             _ => {
-                let duty = 460 * refresh_hz;
-                let lines = (height * duty).div_ceil(1_000_000 - duty);
-                let vsync = if width * 10 == height * 16 { 6 } else { 5 };
+                let duty = 460 * u64::from(refresh_hz);
+                let lines = (u64::from(height) * duty).div_ceil(1_000_000 - duty);
+                let lines = u32::try_from(lines).ok()?;
+                let vsync = if u64::from(width) * 10 == u64::from(height) * 16 {
+                    6
+                } else {
+                    5
+                };
                 ([160, lines.max(15)], [48, 3], [32, vsync], 2)
             }
         };
-        let hz = (width + blank[0]) * (height + blank[1]) * refresh_hz;
-        let clock = if (width, height, refresh_hz) == (640, 480, 60) {
-            2518
+        if blank[0] > 65535 || blank[1] > 65535 {
+            return None;
+        }
+        let hz = u64::from(width + blank[0]) * u64::from(height + blank[1]) * u64::from(refresh_hz);
+        let clock_10khz = if (width, height, refresh_hz) == (640, 480, 60) {
+            2518u64
         } else {
             (hz + 5000) / 10000
         };
-        Self {
+        // DisplayID Type VII encodes pixel clock - 1 in 24-bit kHz (<= 16,777,216 kHz).
+        if clock_10khz == 0 || clock_10khz * 10 > (1u64 << 24) {
+            return None;
+        }
+        let clock = u32::try_from(clock_10khz).ok()?;
+        Some(Self {
             mode,
             clock,
             blank,
             front,
             sync,
             polarity,
-        }
+        })
     }
 
     fn fits_base(self) -> bool {
-        self.mode.width <= 4095 && self.clock <= u16::MAX.into()
+        self.mode.width <= 4095 && self.mode.height <= 4095 && self.clock <= u16::MAX.into()
     }
 
     fn dtd(self, d: &mut [u8], [mm_x, mm_y]: [u32; 2]) {

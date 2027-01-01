@@ -239,6 +239,7 @@ struct NvmeState {
 }
 
 pub struct NvmeController {
+    identity: u8,
     state: Mutex<NvmeState>,
     drained: Condvar,
     mem: Arc<dyn GuestMemory>,
@@ -262,6 +263,7 @@ impl NvmeController {
             return Err(VmmError::InvalidConfig("NVMe sector exceeds MDTS".into()));
         }
         Ok(Self {
+            identity: 0,
             state: Mutex::new(NvmeState::new()),
             drained: Condvar::new(),
             mem,
@@ -270,6 +272,21 @@ impl NvmeController {
             irq,
             irq_gsi,
         })
+    }
+
+    /// Keep the original Identify responses of both legacy boot controllers.
+    /// Extra media have stable identities even when a boot disk is absent.
+    pub fn for_slot(mut self, slot: crate::PciSlot) -> Result<Self, VmmError> {
+        use crate::PciSlot;
+        self.identity = match slot {
+            PciSlot::NvmeSystem | PciSlot::NvmeOpenCore => 0,
+            _ => PciSlot::NVME_EXTRAS
+                .iter()
+                .position(|&s| s == slot)
+                .map(|i| i as u8 + 2)
+                .ok_or_else(|| VmmError::InvalidConfig("not an NVMe slot".into()))?,
+        };
+        Ok(self)
     }
 
     fn state(&self) -> Result<MutexGuard<'_, NvmeState>, VmmError> {

@@ -63,6 +63,10 @@ fn attach(devices: Devices, backends: &mut Arm64MachineBackends, opts: &Options<
     if let Some(cable) = devices.cable {
         backends.host_usb = Some(Box::new(cable));
     }
+    #[cfg(windows)]
+    if let Some(usb_host) = devices.usb_host {
+        backends.host_usb = Some(Box::new(usb_host));
+    }
     if let Some((tag, root, ro)) = opts.export {
         backends.virtio_fs = Some(FsExport {
             tag: tag.into(),

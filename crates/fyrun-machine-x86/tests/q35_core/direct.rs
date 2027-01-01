@@ -187,10 +187,11 @@ fn four_block_slots_restore_independently() {
 }
 
 #[test]
-fn bar_budget_includes_all_fourteen_ordinary_functions() {
+fn bar_budget_includes_all_virtio_six_nvme_and_xhci() {
     use fyrun_core::MachineBlueprint;
     use fyrun_types::MemoryLayout;
-    for (extra, fits) in [(304, false), (396, false), (400, true)] {
+    // 14 x 32 KiB VirtIO, 6 x 16 KiB NVMe and 16 KiB xHCI.
+    for (extra, fits) in [(400, false), (556, false), (560, true)] {
         let layout = MemoryLayout {
             pci_mmio32_size: (1284 << 20) + 4096 + (extra << 10),
             ..MemoryLayout::macos_q35()

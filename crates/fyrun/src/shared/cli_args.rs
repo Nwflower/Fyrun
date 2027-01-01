@@ -84,7 +84,8 @@ pub(crate) fn print_usage() {
 Boot options:
   --kernel <path>                    Linux bzImage (mutually exclusive with --firmware-code)
   --firmware-code <path>             UEFI firmware code (OVMF_CODE_4M.fd / OVMF.fd)
-  --firmware-vars <path>             Optional UEFI NVRAM vars file
+  --firmware-vars <path>             Save UEFI NVRAM on shutdown/reset
+  --firmware-vars-readonly           Keep NVRAM changes in guest memory only
   --initrd <path>                    Optional initial ramdisk
   --bootconfig <path>                Append Linux/Android bootconfig file to initrd
   --bootconfig-param <line>          Append one bootconfig line (repeatable)
@@ -128,6 +129,7 @@ pub(crate) struct BootArgs {
     pub(crate) kernel_path: Option<PathBuf>,
     pub(crate) firmware_code_path: Option<PathBuf>,
     pub(crate) firmware_vars_path: Option<PathBuf>,
+    pub(crate) firmware_vars_readonly: bool,
     pub(crate) initrd_path: Option<PathBuf>,
     pub(crate) bootconfig_path: Option<PathBuf>,
     pub(crate) bootconfig_params: Vec<String>,
@@ -186,6 +188,7 @@ impl Default for BootArgs {
             kernel_path: None,
             firmware_code_path: None,
             firmware_vars_path: None,
+            firmware_vars_readonly: false,
             initrd_path: None,
             bootconfig_path: None,
             bootconfig_params: Vec::new(),
@@ -231,6 +234,7 @@ pub(crate) fn parse_boot_args(args: &[String]) -> Result<Option<BootArgs>, AppEr
             "--firmware-vars" => {
                 b.firmware_vars_path = Some(PathBuf::from(next_arg(args, &mut i)?));
             }
+            "--firmware-vars-readonly" => b.firmware_vars_readonly = true,
             "--initrd" => b.initrd_path = Some(PathBuf::from(next_arg(args, &mut i)?)),
             "--bootconfig" => b.bootconfig_path = Some(PathBuf::from(next_arg(args, &mut i)?)),
             "--bootconfig-param" => b.bootconfig_params.push(next_arg(args, &mut i)?.to_owned()),
@@ -372,6 +376,11 @@ fn validate_boot_args(b: &BootArgs) -> Result<(), AppError> {
     if b.kernel_path.is_none() && b.firmware_code_path.is_none() {
         return Err(AppError::Cli(
             "either --kernel or --firmware-code is required".into(),
+        ));
+    }
+    if b.firmware_vars_readonly && b.firmware_vars_path.is_none() {
+        return Err(AppError::Cli(
+            "--firmware-vars-readonly requires --firmware-vars".into(),
         ));
     }
     if b.firmware_vars_path.is_some() && b.firmware_code_path.is_none() {

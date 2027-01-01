@@ -35,7 +35,8 @@ pub(in crate::virtio) struct Params {
 }
 impl Params {
     pub fn parse(b: &[u8]) -> std::result::Result<Self, u32> {
-        if b.len() != 16 || b[15] != 0 {
+        // Ignore the trailing padding byte (b[15]), matching QEMU virtio-snd.
+        if b.len() != 16 {
             return Err(BAD_MSG);
         }
         let format = match b[13] {

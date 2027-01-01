@@ -123,10 +123,13 @@ fn modern_vsock_and_net_configuration() -> Res<()> {
     let f = 7 | 1 << 11 | 1 << 12 | 1 << 17;
     assert_eq!(g.d.offered_features() & f, f);
     setup(&g.d, VERSION_1 | f);
-    assert_eq!(g.d.config_read(0x90, 4)?, 12);
+    assert_eq!(g.d.config_read(0x90, 4)?, 17);
     assert_eq!(read(&g.d, DEVICE + 8, 2), 1);
     assert_eq!(read(&g.d, DEVICE + 10, 2), 1500);
-    assert_eq!(g.d.mmio_read(DEVICE + 12, &mut [0]), Fault);
+    assert_eq!(g.d.offered_features() & (1 << 63), 0);
+    assert_eq!(read(&g.d, DEVICE + 12, 4), u64::from(u32::MAX));
+    assert_eq!(read(&g.d, DEVICE + 16, 1), 0xff);
+    assert_eq!(g.d.mmio_read(DEVICE + 17, &mut [0]), Fault);
     Ok(())
 }
 

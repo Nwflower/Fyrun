@@ -1,9 +1,11 @@
 """Unit tests for the FyRun portable runtime packager."""
+import hashlib
 import json
 import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -69,7 +71,6 @@ class PackageRuntimeTests(unittest.TestCase):
                 fake_bin,
                 out_dir,
                 repo_root=package_runtime.ROOT,
-                kind="fyrun",
                 fmt="zip",
                 plat="linux-x86_64",
                 commit="def5678",
@@ -81,6 +82,45 @@ class PackageRuntimeTests(unittest.TestCase):
                 prefix = "fyrun-runtime-linux-x86_64-def5678"
                 self.assertIn(f"{prefix}/bin/fyrun", names)
                 self.assertNotIn(f"{prefix}/bin/reims-vmm", names)
+                self.assertEqual(res["manifest"]["kind"], "fyrun")
+                self.assertNotIn("x86-macos-q35", res["manifest"]["capabilities"])
+                self.assertNotIn("share/ReimsGraphics.rom", res["manifest"]["sha256"])
+
+    def test_windows_gpu_bundle_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary, dll, rom = (root / name for name in ("engine", "library", "graphics"))
+            binary.write_bytes(b"engine")
+            dll.write_bytes(b"driver")
+            rom.write_bytes(b"rom")
+            args = [
+                "--binary", str(binary), "--out-dir", tmp, "--no-source",
+                "--platform", "windows-x86_64", "--gpu-dylib", str(dll), "--gpu-rom", str(rom),
+            ]
+            with patch.object(package_runtime, "git_commit", return_value=("abcd123", "a" * 40)):
+                self.assertEqual(package_runtime.main(args), 0)
+            archive = next(root.glob("*.zip"))
+            with zipfile.ZipFile(archive) as zf:
+                manifest = json.loads(zf.read(f"{archive.stem}/manifest.json"))
+                self.assertEqual(manifest["kind"], "fyrun")
+                self.assertIn("x86-macos-q35", manifest["capabilities"])
+                self.assertEqual(manifest["dll_count"], 1)
+                self.assertNotIn("bin/reims-vmm.exe", manifest["sha256"])
+                for name, src in [("bin/reims_vgpu_c.dll", dll), ("share/ReimsGraphics.rom", rom)]:
+                    data = zf.read(f"{archive.stem}/{name}")
+                    self.assertEqual(data, src.read_bytes())
+                    self.assertEqual(manifest["sha256"][name], hashlib.sha256(data).hexdigest())
+
+    def test_partial_gpu_package_does_not_claim_macos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "engine"
+            binary.write_bytes(b"engine")
+            opts = dict(plat="windows-x86_64", commit="abc1234", full_commit="a" * 40, include_source=False)
+            res = package_runtime.package_runtime(binary, root, gpu_rom=binary, **opts)
+            self.assertNotIn("x86-macos-q35", res["manifest"]["capabilities"])
+            with self.assertRaises(FileNotFoundError):
+                package_runtime.package_runtime(binary, root, gpu_dylib=root / "missing", **opts)
 
 
 if __name__ == "__main__":

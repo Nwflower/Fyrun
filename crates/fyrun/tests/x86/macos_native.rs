@@ -1,4 +1,6 @@
 //! CLI boundary and live guest probes, all under managed process trees.
+mod osk;
+
 use fyrun_testkit::process::ManagedChild;
 use serde_json::{Value, json};
 use std::{
@@ -128,7 +130,7 @@ fn q35_platform_and_io_validation() {
         ("--profile", "bad"),
         ("--profile", "missing"),
         ("--display", "0x480"),
-        ("--display", "9000x768"),
+        ("--display", "70000x768"),
         ("--port-forward", "0:0"),
         ("--port-forward", "0.0.0.0:5:5"),
         ("--exit-hotkey", "Ctrl+Ctrl+F"),

@@ -119,8 +119,13 @@ impl Machine {
         trackpad
             .control([0, 9, 1, 0, 0, 0, 0, 0], &mut [])
             .map_err(|e| device(format!("trackpad configuration: {e:?}")))?;
+        let apple = trackpad.is_apple();
         self.attach_usb(|hc| {
-            hc.attach_trackpad(USB_TRACKPAD_PORT)?;
+            if apple {
+                hc.attach_apple_trackpad(USB_TRACKPAD_PORT)?;
+            } else {
+                hc.attach_trackpad(USB_TRACKPAD_PORT)?;
+            }
             if let Err(e) = replay_contacts(&mut trackpad, hc) {
                 hc.unplug(USB_TRACKPAD_PORT)?;
                 return Err(e);

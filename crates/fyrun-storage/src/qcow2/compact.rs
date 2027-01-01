@@ -1,7 +1,8 @@
 //! Rebuild only mapped guest clusters. Holes inherit the backing image,
 //! while explicit zeros must continue to mask its contents.
-use super::header::{Header, OFFSET, ZERO, cluster_size, load_entries, zeros};
-use super::img::{create_qcow2, validate_graph};
+use super::header::{Header, OFFSET, cluster_size, load_entries, zeros};
+use super::img::{create_layout, validate_graph};
+use super::l2::{Entry, Kind};
 use crate::{
     BlockBackend, DiskFormat, Qcow2Backend, VmmError,
     raw::{io_error, open_image, read_exact_at},
@@ -32,10 +33,10 @@ pub fn compact_qcow2(src: &Path, dst: &Path, bits: Option<u32>) -> Result<(), Vm
             "backed compact requires same directory and cluster size",
         ));
     }
-    validate_graph(&file, len, &h)?;
+    validate_graph(&file, len, &h, false)?;
     let root = load_entries(&file, h.l1, h.l1_bytes)?;
     let c = h.cluster;
-    create_qcow2(dst, h.size, bits, None)?;
+    create_layout(dst, h.size, bits, None, h.extended() && target >= 16384)?;
     if let Some(name) = &h.backing {
         let format = h.format.map(|f| match f {
             DiskFormat::RawSparse => "raw",
@@ -50,27 +51,38 @@ pub fn compact_qcow2(src: &Path, dst: &Path, bits: Option<u32>) -> Result<(), Vm
         if table == 0 {
             continue;
         }
-        for (j, slot) in load_entries(&file, table, c)?.into_iter().enumerate() {
-            if slot == 0 {
+        for (j, words) in load_entries(&file, table, c)?
+            .chunks(h.stride())
+            .enumerate()
+        {
+            let entry = Entry::from_words(words);
+            if entry.word == 0 && entry.bitmap == 0 {
                 continue;
             }
-            let at = (i as u64 * (c / 8) + j as u64) * c;
+            let at = (i as u64 * h.entries() + j as u64) * c;
             if at >= h.size {
                 return Err(VmmError::Unsupported(
                     "compact would discard mappings beyond disk",
                 ));
             }
             let part = &mut buf[..c.min(h.size - at) as usize];
-            let host = slot & OFFSET;
-            if slot & ZERO != 0 {
-                part.fill(0);
-            } else {
-                let n = (len - host).min(part.len() as u64) as usize;
-                read_exact_at(&file, host, &mut part[..n])?;
+            if entry.compressed() {
+                part.copy_from_slice(
+                    &entry.inflate(c, len, |at, buf| read_exact_at(&file, at, buf))?[..part.len()],
+                );
+            } else if entry.host() != 0 {
+                let n = (len - entry.host()).min(part.len() as u64) as usize;
+                read_exact_at(&file, entry.host(), &mut part[..n])?;
                 part[n..].fill(0);
             }
-            for (k, bytes) in part.chunks(target as usize).enumerate() {
-                let offset = at + k as u64 * target;
+            let step = h.unit().min(target);
+            for (k, bytes) in part.chunks_mut(step as usize).enumerate() {
+                let offset = at + k as u64 * step;
+                match entry.kind(&h, offset) {
+                    Kind::Hole => continue,
+                    Kind::Zero => bytes.fill(0),
+                    Kind::Data => {}
+                }
                 if bytes.iter().any(|&b| b != 0) {
                     out.write_at(offset, bytes)?;
                 } else if h.backing.is_some() {

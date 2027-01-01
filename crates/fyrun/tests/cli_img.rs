@@ -11,11 +11,7 @@ use std::{
 };
 
 fn scratch() -> OwnedTempDir {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .unwrap()
-        .join(".debug/tmp");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.debug/tmp");
     OwnedTempDir::create(&dir, "cli_img").unwrap()
 }
 fn run_at(cwd: Option<&Path>, args: &[&str], code: i32) -> String {
@@ -74,11 +70,15 @@ fn patterned(size: usize, seed: usize) -> Vec<u8> {
 fn create_qcow2_variants_and_info() {
     let dir = scratch();
     let tmp = dir.path();
-    let q_buf = tmp.join("default.qcow2");
-    let q = ps(&q_buf);
+    let q = &tmp.join("default.qcow2").display().to_string();
     create(&[q, "2M"], 0);
     let text = run(0, &["img", "info", q]);
     assert!(text.contains("format: qcow2") && text.contains("cluster_size: 65536"));
+    let map = |p: &str| serde_json::from_str::<Vec<Value>>(&img("map", &["--json", p], 0)).unwrap();
+    let empty = map(q);
+    assert_eq!(empty.len(), 1);
+    assert_eq!(empty[0]["present"], false);
+    assert_eq!(empty[0]["zero"], true);
     let info = info_json(Path::new(q));
     assert_eq!(info["format"], "qcow2");
     assert_eq!(info["virtual_size"], 2 * 1024 * 1024);
@@ -92,6 +92,21 @@ fn create_qcow2_variants_and_info() {
     create(&["-f", "raw", ps(&base), "1mib"], 0);
     let ov = tmp.join("overlay.qcow2");
     create(&["--backing", "base.raw", ps(&ov), "1G"], 0);
+    assert_eq!(map(ps(&base))[0]["data"], false);
+    fs::write(&base, vec![5; 1 << 20]).unwrap();
+    assert_eq!(map(ps(&base))[0]["data"], true);
+    let rows = map(ps(&ov));
+    assert_eq!(rows[0]["depth"], 1);
+    assert_eq!(rows[0]["length"], 1 << 20);
+    assert_eq!(rows[1]["start"], 1 << 20);
+    for path in [q.as_str(), ps(&ov)] {
+        let disk = Qcow2Backend::open_read_write(path).unwrap();
+        disk.write_at(0, &[8; 512]).unwrap();
+        drop(disk);
+        let row = &map(path)[0];
+        assert_eq!(row["depth"], 0);
+        assert_eq!(row["data"], true);
+    }
     let oi = info_json(&ov);
     assert_eq!(oi["backing_file"], "base.raw");
     assert_eq!(oi["virtual_size"], 1024 * 1024 * 1024);
@@ -99,27 +114,23 @@ fn create_qcow2_variants_and_info() {
     assert_eq!(&hdr[128..136], b"base.raw");
     assert!(hdr[136..65536].iter().all(|&x| x == 0), "stale backing");
     for bits in ["8", "22", "abc"] {
-        let bad_buf = tmp.join("badbits.qcow2");
-        let bad = ps(&bad_buf);
+        let bad = &tmp.join("badbits.qcow2").display().to_string();
         create(&["--cluster-bits", bits, bad, "1M"], 2);
         assert!(!Path::new(bad).exists());
     }
 }
-
 #[test]
 fn create_raw_and_overwrite_safety() {
     let dir = scratch();
     let tmp = dir.path();
-    let r_buf = tmp.join("disk.raw");
-    let r = ps(&r_buf);
+    let r = &tmp.join("disk.raw").display().to_string();
     create(&["-f", "raw", r, "1M"], 0);
     assert_eq!(fs::metadata(r).unwrap().len(), 1024 * 1024);
     let ri = info_json(Path::new(r));
     assert_eq!(ri["format"], "raw");
     assert!(ri["cluster_size"].is_null() && ri["version"].is_null());
     for bad_size in ["513", "0", "0K", "10X", "18446744073709551615K", "-512"] {
-        let b_buf = tmp.join("bad.raw");
-        let b = ps(&b_buf);
+        let b = &tmp.join("bad.raw").display().to_string();
         create(&["-f", "raw", b, bad_size], 2);
         assert!(!Path::new(b).exists());
     }
@@ -136,7 +147,6 @@ fn create_raw_and_overwrite_safety() {
     assert_eq!(fs::read(&qc).unwrap(), before);
     assert_eq!(fs::read_dir(tmp).unwrap().count(), 2);
 }
-
 #[test]
 fn info_errors_and_help_exit_codes() {
     let dir = scratch();
@@ -154,7 +164,6 @@ fn info_errors_and_help_exit_codes() {
     fs::write(&bad, b"QFI\xfb\x00\x00\x00\x03").unwrap();
     run(1, &["img", "info", ps(&bad)]);
 }
-
 #[test]
 fn convert_roundtrip_and_same_file_safety() {
     let dir = scratch();
@@ -167,15 +176,13 @@ fn convert_roundtrip_and_same_file_safety() {
     convert(&["-O", "qcow2", s, q], 0);
     convert(&["-O", "raw", q, b], 0);
     assert_eq!(fs::read(b).unwrap(), expected);
-    let w_buf = tmp.join("wrong.raw");
-    let w = ps(&w_buf);
+    let w = &tmp.join("wrong.raw").display().to_string();
     convert(&["-f", "qcow2", "-O", "raw", s, w], 2);
     assert!(!Path::new(w).exists());
     convert(&["-O", "raw", q, b], 1);
     convert(&["-O", "raw", "--overwrite", q, b], 0);
     assert_eq!(fs::read(b).unwrap(), expected);
-    let x_buf = tmp.join("x");
-    let x = ps(&x_buf);
+    let x = &tmp.join("x").display().to_string();
     convert(&["-O", "raw", "--cluster-bits", "12", q, x], 2);
     convert(&[q, x], 2);
     convert(&["-O", "qcow2", x, ps(&tmp.join("z"))], 1);
@@ -189,7 +196,6 @@ fn convert_roundtrip_and_same_file_safety() {
     assert_eq!(fs::read(&src).unwrap(), expected);
     assert_eq!(fs::read_dir(tmp).unwrap().count(), 3);
 }
-
 #[test]
 fn convert_same_format_and_backing_regressions() {
     let dir = scratch();
@@ -227,7 +233,6 @@ fn convert_same_format_and_backing_regressions() {
     convert(&["--overwrite", "-O", "qcow2", o, ps(&ba)], 2);
     assert_eq!(fs::read(&ba).unwrap(), a_before);
 }
-
 #[test]
 fn create_backing_chain_self_and_ancestor_protection() {
     let dir = scratch();
@@ -266,15 +271,12 @@ fn create_backing_chain_self_and_ancestor_protection() {
     let base = fs::read(adir.join("base.raw")).unwrap();
     assert_eq!(fs::read(&out_raw).unwrap(), base);
     let (ghost, okp) = (tmp.join("ghost.qcow2"), tmp.join("ok.qcow2"));
-    create(
-        &["--overwrite", "--backing", "ghost.qcow2", ps(&ghost), "1M"],
-        2,
-    );
+    let args = ["--overwrite", "--backing", "ghost.qcow2", ps(&ghost), "1M"];
+    create(&args, 2);
     assert!(!ghost.exists());
     create(&["--backing", "missing.raw", ps(&okp), "1M"], 1);
     assert!(!okp.exists());
 }
-
 #[test]
 fn symlink_open_path_backing_protection() {
     let dir = scratch();
@@ -297,10 +299,8 @@ fn symlink_open_path_backing_protection() {
     }
     let bb = db.join("base.raw");
     convert(&["--overwrite", "-O", "qcow2", ps(&link), ps(&bb)], 2);
-    create(
-        &["--overwrite", "--backing", "link.qcow2", ps(&bb), "1M"],
-        2,
-    );
+    let args = ["--overwrite", "--backing", "link.qcow2", ps(&bb), "1M"];
+    create(&args, 2);
     assert_eq!(fs::read(&bb).unwrap(), yb);
     let flat = tmp.join("link_flat.raw");
     convert(&["-O", "raw", ps(&link), ps(&flat)], 0);
@@ -344,7 +344,6 @@ fn snapshot_lifecycle_and_growth() {
     assert!(list().is_empty());
     run(0, &["img", "check", p]);
 }
-
 #[test]
 fn explicit_backing_root_allows_external_overlay_and_confines_base() {
     let dir = scratch();
@@ -377,7 +376,6 @@ fn explicit_backing_root_allows_external_overlay_and_confines_base() {
     disk.read_at(0, &mut read).unwrap();
     assert_eq!(read, bytes);
 }
-
 #[test]
 fn check_json_catches_corrupt_headers_and_refcount_leaks() {
     let dir = scratch();
@@ -415,7 +413,6 @@ fn check_json_catches_corrupt_headers_and_refcount_leaks() {
     fs::write(p, [5; 511]).unwrap();
     assert_eq!(check(1)["valid"], false);
 }
-
 #[test]
 fn rebase_requires_explicit_unsafe_mode_and_can_detach() {
     let dir = scratch();
@@ -441,7 +438,6 @@ fn rebase_requires_explicit_unsafe_mode_and_can_detach() {
     assert!(info_json(&path)["backing_file"].is_null());
     assert_eq!(read(), [0; 512]);
 }
-
 #[test]
 fn compact_skips_holes_preserves_zero_masks_and_exact_tail_bytes() {
     let dir = scratch();

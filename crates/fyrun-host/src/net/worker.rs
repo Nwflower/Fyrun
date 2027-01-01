@@ -80,6 +80,7 @@ pub(super) struct Worker {
     pub dns: SocketAddrV4,
     listeners: Vec<ForwardListener>,
     mac: [u8; 6],
+    private_peer: Option<[u8; 6]>,
 }
 
 impl Worker {
@@ -91,13 +92,34 @@ impl Worker {
             dns: stack.host_dns,
             listeners: stack.listeners,
             mac: stack.guest_mac,
+            private_peer: None,
         })
+    }
+
+    fn reply_mac(&self) -> [u8; 6] {
+        self.private_peer.unwrap_or(self.mac)
+    }
+
+    fn refresh_tcp_peer(&mut self, time: SmolInstant, link: &mut dyn Link) {
+        self.tcp.learn(self.guest_ip, self.reply_mac(), time, link);
+    }
+
+    // A private VirtIO link can send from zero during guest initialization.
+    // Use the same peer for TCP and UDP without changing the configured
+    // address or allowing an arbitrary source to redirect a private link.
+    pub(super) fn observe_peer(&mut self, src: [u8; 6], time: SmolInstant, link: &mut dyn Link) {
+        if let Some(peer) = self.private_peer
+            && (src == [0; 6] || src == self.mac)
+            && src != peer
+        {
+            self.private_peer = Some(src);
+            self.refresh_tcp_peer(time, link);
+        }
     }
 
     pub fn run(&mut self, link: &mut dyn Link) {
         let start = Instant::now();
         let mut frames = Vec::with_capacity(BATCH);
-        let mut fixed_mac = false;
         let mut refresh = start;
         loop {
             let wait = if self.tcp.active() || self.udp.active() {
@@ -114,19 +136,21 @@ impl Worker {
             let now = Instant::now();
             let time = SmolInstant::from_millis(now.duration_since(start).as_millis() as i64);
             if let Some(mac) = update {
-                fixed_mac = true;
+                self.private_peer = Some(mac);
                 self.mac = mac;
                 refresh = now;
             }
             if now >= refresh {
-                self.tcp.learn(self.guest_ip, self.mac, time, link);
+                self.refresh_tcp_peer(time, link);
                 refresh = now + Duration::from_secs(30);
             }
             for frame in frames.drain(..) {
                 if frame.len() > MAX_FRAME {
                     continue;
                 }
-                if !fixed_mac && let Ok(eth) = EthernetFrame::new_checked(&frame) {
+                if self.private_peer.is_none()
+                    && let Ok(eth) = EthernetFrame::new_checked(&frame)
+                {
                     let src = eth.src_addr().0;
                     if valid_mac(src) && self.mac != src {
                         self.mac = src;
@@ -136,7 +160,7 @@ impl Worker {
                 self.process(frame, now, time, link);
             }
             self.tcp.poll(&self.listeners, time, link);
-            self.udp.poll(now, self.mac, link);
+            self.udp.poll(now, self.reply_mac(), link);
         }
     }
 

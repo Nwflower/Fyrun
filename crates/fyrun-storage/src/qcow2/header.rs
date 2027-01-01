@@ -113,6 +113,7 @@ pub(crate) struct Tables {
 #[derive(Debug)]
 pub(crate) struct Header {
     pub version: u32,
+    pub features: u64,
     pub size: u64,
     pub cluster: u64,
     pub l1: u64,
@@ -145,22 +146,37 @@ impl Header {
         let cluster = cluster_size(size, word(&b, 20))?;
         let mut header_len = 72;
         let mut order = 4;
+        let flags = if version == 3 { long(&b, 72) } else { 0 };
         if version == 3 {
-            let flags = long(&b, 72);
             if flags & 3 != 0 {
                 return Err(invalid("dirty or corrupt image"));
             }
-            if flags != 0 {
-                return Err(VmmError::Unsupported(match flags.trailing_zeros() {
-                    2 => "QCOW2 external data",
-                    3 => "QCOW2 alternate compression",
-                    4 => "QCOW2 extended L2",
-                    _ => "QCOW2 incompatible feature",
-                }));
+            if flags & 4 != 0 {
+                return Err(VmmError::Unsupported("QCOW2 external data"));
+            }
+            if flags & !(8 | 16) != 0 {
+                return Err(VmmError::Unsupported("QCOW2 incompatible feature"));
             }
             header_len = u64::from(word(&b, 100));
             if !(104..=cluster).contains(&header_len) || !header_len.is_multiple_of(8) {
                 return Err(invalid("invalid header length"));
+            }
+            if flags & 8 != 0 {
+                if header_len <= 104 {
+                    return Err(invalid("missing compression type"));
+                }
+                let mut kind = [0; 1];
+                read_exact_at(file, 104, &mut kind)?;
+                return Err(match kind[0] {
+                    0 => invalid("compression feature set for default type"),
+                    1 => VmmError::Unsupported(
+                        "QCOW2 zstd compression: convert to uncompressed QCOW2 before importing",
+                    ),
+                    _ => VmmError::Unsupported("QCOW2 unknown compression type"),
+                });
+            }
+            if flags & 16 != 0 && cluster < 16384 {
+                return Err(invalid("extended L2 needs at least 16 KiB clusters"));
             }
             order = word(&b, 96);
             if order > 6 {
@@ -192,7 +208,7 @@ impl Header {
         }
         if !valid(l1, l1_bytes)
             || l1_bytes > MAX_L1_BYTES
-            || l1_bytes / 8 < size.div_ceil(cluster * (cluster / 8))
+            || l1_bytes / 8 < size.div_ceil(cluster * (cluster / if flags == 16 { 16 } else { 8 }))
         {
             return Err(invalid("invalid L1 bounds or coverage"));
         }
@@ -205,6 +221,7 @@ impl Header {
         }
         let mut out = Self {
             version,
+            features: flags,
             size,
             cluster,
             l1,
@@ -319,10 +336,13 @@ impl Header {
     }
 
     pub fn descriptor(&self, entry: u64, data: bool, len: u64) -> Result<u64, VmmError> {
-        if data && entry & (1 << 62) != 0 {
-            return Err(VmmError::Unsupported("QCOW2 compressed cluster"));
-        }
-        let allowed = OFFSET | COPIED | if data && self.version == 3 { ZERO } else { 0 };
+        let allowed = OFFSET
+            | COPIED
+            | if data && self.version == 3 && !self.extended() {
+                ZERO
+            } else {
+                0
+            };
         let offset = entry & OFFSET;
         if entry & !allowed != 0 || (offset == 0 && entry & COPIED != 0) {
             return Err(invalid("invalid cluster descriptor"));

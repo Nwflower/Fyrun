@@ -92,7 +92,7 @@ fn rejects_invalid_options_before_loading() {
         &["--window", "--window"][..],
         &["--display", "0x720"],
         &["--display", "1920x"],
-        &["--display", "320x4097"],
+        &["--display", "320x65536"],
         &["--display", "1280x720x3"],
         &["--display"],
         &["--exit-hotkey"],

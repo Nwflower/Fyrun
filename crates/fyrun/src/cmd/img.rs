@@ -5,9 +5,8 @@ use fyrun_storage::{
     DiskFormat, RawImageBackend, convert_qcow2_to_raw, convert_raw_to_qcow2, create_qcow2,
     inspect_image, validate_disk_size,
 };
-use serde::Serialize;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,7 +18,8 @@ fn print_img_usage() {
         "Usage:
   fyrun img create [-f <qcow2|raw>] [--cluster-bits <9..=21>] [--backing <path> [--backing-root <dir>]] [--overwrite] <path> <size>
   fyrun img info [--json] <path>
-  fyrun img convert [-f <raw|qcow2>] -O <raw|qcow2> [--cluster-bits <9..=21>] [--overwrite] [--compact] <src> <dst>
+  fyrun img map [--json] <path>
+  fyrun img convert [-f <raw|qcow2|vmdk>] -O <raw|qcow2> [--cluster-bits <9..=21>] [--overwrite] [--compact] <src> <dst>
   fyrun img check [--json] [-q] <path>
   fyrun img resize <path> <size|+delta>
   fyrun img snapshot list [--json] <path>
@@ -235,6 +235,7 @@ impl Drop for StagedOutput {
 #[derive(Default)]
 pub(super) struct ImgOpts {
     format: Option<DiskFormat>,
+    vmdk: bool,
     to_format: Option<DiskFormat>,
     pub(super) cluster_bits: Option<u32>,
     backing: Option<PathBuf>,
@@ -249,7 +250,14 @@ fn parse_opts(args: &[String]) -> Result<ImgOpts, AppError> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-f" => o.format = Some(parse_format(next_arg(args, &mut i)?, "-f")?),
+            "-f" => {
+                deny(o.format.is_some() || o.vmdk, "duplicate -f")?;
+                let value = next_arg(args, &mut i)?;
+                o.vmdk = value.eq_ignore_ascii_case("vmdk");
+                if !o.vmdk {
+                    o.format = Some(parse_format(value, "-f")?);
+                }
+            }
             "-O" => o.to_format = Some(parse_format(next_arg(args, &mut i)?, "-O")?),
             "--cluster-bits" => o.cluster_bits = Some(parse_cluster_bits(next_arg(args, &mut i)?)?),
             "--backing" => o.backing = Some(PathBuf::from(next_arg(args, &mut i)?)),
@@ -274,7 +282,7 @@ fn parse_opts(args: &[String]) -> Result<ImgOpts, AppError> {
 fn cmd_create(args: &[String]) -> Result<(), AppError> {
     let o = parse_opts(args)?;
     deny(o.pos.len() != 2 || o.to_format.is_some(), "create args")?;
-    deny(o.json || o.compact, "create options")?;
+    deny(o.json || o.compact || o.vmdk, "create options")?;
     let format = o.format.unwrap_or(DiskFormat::Qcow2V3);
     let size = parse_disk_size(&o.pos[1])?;
     let raw_fmt = format == DiskFormat::RawSparse;
@@ -301,59 +309,17 @@ fn cmd_create(args: &[String]) -> Result<(), AppError> {
     res.map_err(|e| at("create", &path, e))?;
     staged.commit()
 }
-#[derive(Serialize)]
-struct InfoJson {
-    format: &'static str,
-    virtual_size: u64,
-    file_size: u64,
-    cluster_size: Option<u64>,
-    version: Option<u32>,
-    backing_file: Option<String>,
-    allocated_clusters: u64,
-}
-fn read_qcow2_version(path: &Path) -> Result<u32, AppError> {
-    let mut file = File::open(path).map_err(|e| at("open", path, e))?;
-    let mut hdr = [0u8; 8];
-    file.read_exact(&mut hdr).map_err(|e| at("read", path, e))?;
-    Ok(u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]))
-}
 fn cmd_info(args: &[String]) -> Result<(), AppError> {
     let o = parse_opts(args)?;
     deny(o.backing_root.is_some(), "--backing-root is for create")?;
-    deny(o.pos.len() != 1 || o.format.is_some(), "info path")?;
+    deny(
+        o.pos.len() != 1 || o.format.is_some() || o.vmdk,
+        "info path",
+    )?;
     deny(o.to_format.is_some() || o.cluster_bits.is_some(), "info")?;
     deny(o.backing.is_some() || o.overwrite || o.compact, "info opts")?;
     let path = PathBuf::from(&o.pos[0]);
-    let info = fyrun_storage::qcow2_img::inspect_for_maintenance(&path)
-        .map_err(|e| at("inspect", &path, e))?;
-    let file_size = fs::metadata(&path).map_err(|e| at("stat", &path, e))?.len();
-    let qcow2 = info.format == DiskFormat::Qcow2V3;
-    let version = qcow2.then(|| read_qcow2_version(&path)).transpose()?;
-    if o.json {
-        let out = InfoJson {
-            format: format_name(info.format),
-            virtual_size: info.virtual_size,
-            file_size,
-            cluster_size: version.map(|_| info.cluster_size),
-            version,
-            backing_file: info.backing_file.map(|p| p.to_string_lossy().into_owned()),
-            allocated_clusters: info.allocated_clusters,
-        };
-        let text = serde_json::to_string_pretty(&out).map_err(|e| at("json", &path, e))?;
-        println!("{text}");
-    } else {
-        println!("format: {}", format_name(info.format));
-        println!("virtual_size: {}", info.virtual_size);
-        println!("file_size: {file_size}");
-        if let Some(v) = version {
-            println!("cluster_size: {}\nversion: {v}", info.cluster_size);
-        }
-        if let Some(ref b) = info.backing_file {
-            println!("backing_file: {}", b.display());
-        }
-        println!("allocated_clusters: {}", info.allocated_clusters);
-    }
-    Ok(())
+    img_ops::info(&path, o.json)
 }
 fn cmd_convert(args: &[String]) -> Result<(), AppError> {
     let o = parse_opts(args)?;
@@ -365,6 +331,26 @@ fn cmd_convert(args: &[String]) -> Result<(), AppError> {
     deny(raw_out && o.cluster_bits.is_some(), "bits+raw")?;
     let src = PathBuf::from(&o.pos[0]);
     let dst = PathBuf::from(&o.pos[1]);
+    if fyrun_storage::vmdk::detect(&src).map_err(|e| at("detect", &src, e))? {
+        deny(o.format.is_some(), "-f mismatch")?;
+        deny(raw_out && o.compact, "--compact requires QCOW2 output")?;
+        let image = fyrun_storage::vmdk::Image::open(&src).map_err(|e| at("VMDK", &src, e))?;
+        let target = canonical_target(&dst)?;
+        deny(
+            image.sources().iter().any(|p| canon_eq(p, &target)),
+            "dst in VMDK source files",
+        )?;
+        let staged = StagedOutput::prepare(&dst, o.overwrite)?;
+        image
+            .convert(
+                &staged.tmp,
+                dst_fmt,
+                o.cluster_bits.unwrap_or(DEFAULT_CLUSTER_BITS),
+            )
+            .map_err(|e| at("convert", &src, e))?;
+        return staged.commit();
+    }
+    deny(o.vmdk, "-f mismatch")?;
     let info = inspect_image(&src).map_err(|e| at("inspect", &src, e))?;
     deny(o.format.is_some_and(|f| f != info.format), "-f mismatch")?;
     backing_chain(&src, &canonical_target(&dst)?)?;

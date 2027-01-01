@@ -229,6 +229,103 @@ impl NetBackend for ResumeFault {
     }
 }
 
+#[test]
+fn net_mac_via_ecam_window_and_bar_before_negotiation() {
+    use fyrun_devices::PciSlot::VirtioNet as NET;
+    let (mut m, _) = machine();
+    let mac = [0x52, 0x54, 0, 0x3c, 0xce, 0x59];
+    m.attach_virtio_net(Arc::new(ResumeFault::default()), mac)
+        .unwrap();
+    let pci = cfg(NET);
+    assert_eq!(read(&m, pci + 0x8c), DEVICE as u32);
+    assert_eq!(read(&m, pci + 0x90), 17);
+    // PCI_CFG reaches the device before BAR memory decoding is enabled.
+    for (i, byte) in mac.iter().enumerate() {
+        write(&m, pci + 0x9c, DEVICE as u32 + i as u32);
+        write(&m, pci + 0xa0, 1);
+        assert_eq!(read(&m, pci + 0xa4), u32::from(*byte));
+    }
+    write(&m, pci + 0x9c, DEVICE as u32);
+    write(&m, pci + 0xa0, 4);
+    let mut word = [0; 2];
+    assert_eq!(m.bus().mmio_read(Gpa(pci + 0xa6), &mut word), Handled);
+    assert_eq!(word, mac[2..4]);
+    let addr = base(NET) + DEVICE;
+    assert_eq!(
+        m.bus().mmio_read(Gpa(addr), &mut [0]),
+        BusAccessResult::Unmapped
+    );
+    map(&m, NET);
+    assert_ne!(read(&m, base(NET) + 4) & (1 << 5), 0);
+    queue::put(&m, base(NET) + 20, &[0]);
+    let mut config = mac.to_vec();
+    config.extend([1, 0, 1, 0, 0xdc, 5]);
+    config.extend([0xff; 5]);
+    for n in [1, 2, 4, 8] {
+        for (i, expected) in config.windows(n).enumerate() {
+            let mut bytes = [0; 8];
+            assert_eq!(
+                m.bus().mmio_read(Gpa(addr + i as u64), &mut bytes[..n]),
+                Handled,
+                "offset {i}, width {n}"
+            );
+            assert_eq!(&bytes[..n], expected);
+        }
+    }
+    assert_eq!(
+        m.bus().mmio_read(Gpa(addr + 14), &mut [0; 4]),
+        BusAccessResult::Fault
+    );
+}
+
+#[test]
+fn q35_offloaded_syn_reaches_nat_loopback_with_valid_checksum() {
+    use fyrun_devices::PciSlot::VirtioNet as NET;
+    use fyrun_host::net::{GATEWAY_MAC, HostNet, NetConfig};
+    use std::net::{Ipv4Addr, TcpListener};
+    use std::time::{Duration, Instant};
+    let (mut m, _) = machine();
+    let mac = [0x52, 0x54, 0, 0x3c, 0xce, 0x59];
+    let host = HostNet::bind(&NetConfig {
+        guest_mac: mac,
+        ..Default::default()
+    })
+    .unwrap();
+    m.attach_host_net(host.clone(), mac).unwrap();
+    queue::setup(&m, NET, 1 | (1 << 5) | (1 << 11) | (1 << 12), 2);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // NEEDS_CSUM, no GSO, TCP at 34, checksum at TCP+16. The preloaded
+    // pseudo-header sum covers 10.0.2.15 -> 10.0.2.2, protocol 6, 24 bytes.
+    let mut tx = vec![1, 0, 0, 0, 0, 0, 34, 0, 16, 0, 0, 0];
+    tx.extend(GATEWAY_MAC);
+    tx.extend(mac);
+    tx.extend([8, 0, 0x45, 0, 0, 44, 0, 1, 0x40, 0, 64, 6, 0x22, 0xbb]);
+    tx.extend([10, 0, 2, 15, 10, 0, 2, 2, 0xc0, 1]);
+    tx.extend(port.to_be_bytes());
+    tx.extend([
+        0, 0, 0, 100, 0, 0, 0, 0, 0x60, 2, 0x80, 0, 0x18, 0x2f, 0, 0, 2, 4, 5, 0xb4,
+    ]);
+    chain(&m, NET, 1, &tx, 0);
+    let start = Instant::now();
+    let frame = loop {
+        if let Some(frame) = host.receive_frame().unwrap() {
+            break frame;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            host.take_error()
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(&frame[..6], &mac);
+    assert_eq!(&frame[34..36], &port.to_be_bytes());
+    assert_eq!(frame[47] & 0x16, 0x12); // SYN+ACK, no RST
+    listener.set_nonblocking(true).unwrap();
+    listener.accept().unwrap();
+}
+
 #[derive(Default)]
 struct Page(AtomicU32);
 impl MmioHandler for Page {

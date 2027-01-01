@@ -25,6 +25,7 @@ pub(crate) struct Allocator {
     limit: u64,
     table_offset: u64,
     pub(super) cluster: u64,
+    pub(super) stride: usize,
     hint: u64,
     // XOR of the active L2 slot addresses for each multiply referenced cluster.
     pub(super) shared: BTreeMap<u64, u64>,
@@ -61,6 +62,7 @@ impl Allocator {
             table_offset: h.refs,
             limit: table.len() as u64 * (h.cluster / 2),
             cluster: h.cluster,
+            stride: h.stride(),
             hint: 0,
             pending: BTreeMap::new(),
             shared: BTreeMap::new(),
@@ -296,8 +298,11 @@ impl Allocator {
     }
 
     pub fn move_slots(&mut self, old: u64, new: u64, bytes: &[u8]) {
-        for slot in bytes.as_chunks::<8>().0 {
-            if let Some(xor) = self.shared.get_mut(&(u64::from_be_bytes(*slot) & OFFSET)) {
+        for slot in bytes.as_chunks::<8>().0.iter().step_by(self.stride) {
+            let word = u64::from_be_bytes(*slot);
+            if word & super::l2::COMPRESSED == 0
+                && let Some(xor) = self.shared.get_mut(&(word & OFFSET))
+            {
                 *xor ^= old ^ new;
             }
         }

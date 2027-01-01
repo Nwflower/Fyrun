@@ -9,9 +9,9 @@ const ECX7_OSPKE: u32 = 1 << 4;
 
 /// Leaves that exit even without a policy entry: feature bits this backend has to correct,
 /// topology and PMU leaves the machine model owns, and the hypervisor identity range.
-const STANDARD_LEAVES: [u32; 8] = [0x1, 0x6, 0x7, 0xA, 0xB, 0x1F, 0x4000_0000, 0x4000_0001];
+const STANDARD_LEAVES: [u32; 7] = [0x1, 0x6, 0x7, 0xA, 0xB, 0x4000_0000, 0x4000_0001];
 
-pub(crate) const EXTRA_LEAVES: [u32; 5] = [4, 0xD, 0x1A, 0x4000_0010, 0x8000_0021];
+pub(crate) const EXTRA_LEAVES: [u32; 6] = [4, 0xD, 0x1A, 0x1F, 0x4000_0010, 0x8000_0021];
 
 /// Leaves whose result depends on ECX. Any other leaf ignores ECX, so its entry matches always.
 const INDEXED_LEAVES: [u32; 18] = [

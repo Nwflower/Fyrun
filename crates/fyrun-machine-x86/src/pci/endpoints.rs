@@ -269,7 +269,7 @@ impl Machine {
         gsi: u32,
     ) -> Result<()> {
         let model = Model::Nvme(block.caps());
-        let ctrl = NvmeController::new(self.dma_memory(), block, irq, gsi)?;
+        let ctrl = NvmeController::new(self.dma_memory(), block, irq, gsi)?.for_slot(slot)?;
         self.install_endpoint(slot, gsi, ctrl, model)?;
         Ok(())
     }

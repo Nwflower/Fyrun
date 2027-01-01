@@ -2,6 +2,7 @@
 mod boot;
 mod control;
 mod cpu_state;
+mod firmware_vars;
 mod gpu;
 mod irq;
 mod isa;
@@ -35,7 +36,10 @@ pub use fyrun_gpu_reims::{BackendFactory, DoorbellOptions, ReimsGpu as ReimsGpuD
 pub use fyrun_host::adapters::{HostAudioBackend, HostNetBackend, HostRngBackend};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use fyrun_hypervisor_kvm::probe as probe_kvm;
-pub use gpu::{NativeGpuOptions, NativeReimsGpuBackend, native_gpu_factory};
+pub use gpu::{
+    NativeGpuOptions, NativeReimsGpuBackend, X86NativeWindow, native_gpu_factory,
+    native_gpu_factory_with_window,
+};
 pub use irq::Interrupts;
 pub use machine::Machine;
 pub use pci::bar_preflight::BarPreflight;

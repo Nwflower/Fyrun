@@ -51,6 +51,9 @@ impl MachineControlHandle {
             .into_inner()
             .map_err(|_| device("machine control poisoned"))
     }
+    pub fn display_frame(&self) -> Rpc<fyrun_devices::virtio::GpuDisplay> {
+        control_display::frame(&*self.active()?)
+    }
     fn machine(&self) -> Rpc<MutexGuard<'_, Machine>> {
         crate::lock(&self.machine).map_err(failure)
     }

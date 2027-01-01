@@ -10,7 +10,7 @@ pub(crate) fn parse_display(raw: &str) -> Result<(u32, u32), String> {
     let h: u32 = h_s
         .parse()
         .map_err(|e| format!("invalid --display height {h_s:?}: {e}"))?;
-    if !(320..=4096).contains(&w) || !(240..=4096).contains(&h) {
+    if !(1..=65535).contains(&w) || !(1..=65535).contains(&h) {
         return Err(format!("invalid --display {w}x{h}: out of range"));
     }
     Ok((w, h))

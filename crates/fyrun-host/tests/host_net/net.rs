@@ -268,6 +268,38 @@ fn guest_segment(port: u16, ack: Option<TcpSeqNumber>, data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn nat_tcp_replies_follow_zero_source_on_the_private_guest_link() {
+    use std::io::Read;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let net = HostNet::bind(&NetConfig::default()).unwrap();
+    let mac = [0x52, 0x54, 0, 0x3c, 0xce, 0x59];
+    net.set_mac(mac).unwrap();
+    let mut syn = guest_segment(port, None, &[]);
+    syn[6..12].fill(0);
+    net.send_frame(&syn).unwrap();
+    let frame = receive(&net);
+    let reply = tcp_reply(&frame);
+    assert!(reply.syn() && reply.ack());
+    assert_eq!(&frame[..6], &[0; 6]);
+    let mut request = guest_segment(
+        port,
+        Some(reply.seq_number() + 1),
+        b"GET / HTTP/1.0\r\n\r\n",
+    );
+    request[6..12].fill(0);
+    net.send_frame(&request).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_nonblocking(false).unwrap();
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let mut received = Vec::new();
+    stream.read_to_end(&mut received).unwrap();
+    assert_eq!(received, b"GET / HTTP/1.0\r\n\r\n");
+    assert!(net.set_mac([0; 6]).is_err());
+}
+
+#[test]
 fn outbound_tcp_syn_ack_and_half_close_relay() {
     use std::io::{Read, Write};
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -425,4 +457,21 @@ fn refused_dial_resets_guest_and_reports_error() {
     net.send_frame(&guest_segment(port, None, &[])).unwrap();
     assert!(tcp_reply(&receive(&net)).rst());
     assert!(net.take_error().is_some());
+}
+
+#[test]
+fn nat_refused_syn_tracks_zero_then_configured_mac() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let net = HostNet::bind(&NetConfig::default()).unwrap();
+    net.set_mac(CUSTOM).unwrap();
+    for src in [[0; 6], CUSTOM] {
+        let mut syn = guest_segment(port, None, &[]);
+        syn[6..12].copy_from_slice(&src);
+        net.send_frame(&syn).unwrap();
+        let frame = receive(&net);
+        assert!(tcp_reply(&frame).rst());
+        assert_eq!(&frame[..6], &src);
+    }
 }

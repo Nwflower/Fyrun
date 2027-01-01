@@ -130,6 +130,9 @@ impl UsbTrackpad {
             ..Self::default()
         }
     }
+    pub fn is_apple(&self) -> bool {
+        self.apple
+    }
     pub fn report(&self) -> Report {
         self.last
     }

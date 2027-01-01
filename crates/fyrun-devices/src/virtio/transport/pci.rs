@@ -25,8 +25,11 @@ fn page(value: u64, selector: u32) -> u32 {
         _ => 0,
     }
 }
+fn valid_width(len: usize) -> bool {
+    matches!(len, 1 | 2 | 4 | 8)
+}
 fn access(offset: u64, len: usize) -> bool {
-    matches!(len, 1 | 2 | 4 | 8) && offset.is_multiple_of(len as u64)
+    valid_width(len) && offset.is_multiple_of(len as u64)
 }
 
 impl VirtioPci {
@@ -54,6 +57,7 @@ impl VirtioPci {
         } else {
             let sub = match self.backend {
                 Backend::Fs(_) | Backend::Console(..) => id - 0x1040,
+                Backend::Sound(..) => 0x1100,
                 _ => id,
             };
             (0x1af4, id, sub)
@@ -138,9 +142,17 @@ impl VirtioPci {
             if le32(&s.regs.window[8..]) == 0 {
                 return Ok(0);
             }
-            let (a, len) = window(&s.regs, i, n)?;
+            // PCI_CFG describes the transfer width. A narrower PCI read can
+            // select a byte or word within the resulting data register.
+            let (a, len) = window(&s.regs, DATA, 4)?;
+            let start = i - DATA;
+            if start >= len {
+                return Ok(0);
+            }
             drop(s);
-            self.read_bar(a, &mut out[..len], true)?;
+            let mut data = [0; 4];
+            self.read_bar(a, &mut data[..len], true)?;
+            out[..n].copy_from_slice(&data[start..start + n]);
         } else {
             out[..n].copy_from_slice(&self.header(&s)[i..i + n])
         }
@@ -234,7 +246,18 @@ impl VirtioPci {
                 if valid_transition(r.status, v)
                     && (v & FEATURES_OK == 0 || self.valid_features(r.features))
                 {
-                    r.status = v
+                    r.status = v;
+                    if v == 15 && matches!(self.backend, Backend::Net(..)) {
+                        net::trace::event(format_args!("DRIVER_OK features={:#x}", r.features));
+                    }
+                    if v == 15
+                        && let Backend::Sound(_, dir) = self.backend
+                    {
+                        sound::trace(format_args!(
+                            "dir={dir:?} DRIVER_OK features={:#x}",
+                            r.features
+                        ));
+                    }
                 }
             }
             (22, 2) => r.selected = le16(data),
@@ -276,9 +299,13 @@ impl VirtioPci {
     }
     fn read_bar(&self, a: u64, out: &mut [u8], indirect: bool) -> Result<()> {
         let mut s = self.lock()?;
+        // The MAC is a packed byte array. A guest may copy it using overlapping
+        // loads (e.g. dwords at 0 and 2). Keep register alignment elsewhere.
+        let net_config = a & !4095 == DEVICE && matches!(self.backend, Backend::Net(..));
         if s.paused
             || (!indirect && s.regs.command & 2 == 0)
-            || !access(a, out.len())
+            || !valid_width(out.len())
+            || (!net_config && !a.is_multiple_of(out.len() as u64))
             || a >= BAR_SIZE
         {
             return Err(fault("BAR read"));
@@ -291,7 +318,12 @@ impl VirtioPci {
             DEVICE if matches!(self.backend, Backend::Rng(_)) => out.fill(0),
             DEVICE => {
                 let b = self.device_config(&s.media);
-                out.copy_from_slice(b.get(i..end).ok_or_else(|| fault("device config bounds"))?)
+                out.copy_from_slice(b.get(i..end).ok_or_else(|| fault("device config bounds"))?);
+                if net_config {
+                    net::trace::event(format_args!(
+                        "config[{i}..{end}] indirect={indirect} data={out:02x?}"
+                    ));
+                }
             }
             TABLE if end <= r.irq.table.len() * 16 => {
                 out.copy_from_slice(&r.irq.table.as_flattened()[i..end])

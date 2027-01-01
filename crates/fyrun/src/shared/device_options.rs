@@ -10,6 +10,7 @@ pub const HELP: &str = r"  --net-mode nat|switch:<addr>[:nat]|bridge:<iface>  Vi
   --usb-uac              USB Audio Class 2 playback and capture
   --usb-trackpad         USB multi-touch trackpad
   --usb-cable <addr>     Pair xHCI with a gadget via hub usb-cable
+  --usb-host <path>      Pass through a WinUSB-bound host USB device interface
   --wireless-bus <addr>  PCI WLAN and USB Bluetooth via hub wireless-bus
   --virtio-fs <tag>=<host_dir>[:ro]  Export a directory (default writable)
   --virtio-console <port_name>  Named guest port, TX to stderr
@@ -24,6 +25,7 @@ pub struct Options<'a> {
     pub uac: bool,
     pub trackpad: bool,
     pub cable: Option<(IpcAddress, IpcAddress)>,
+    pub usb_host: Option<&'a str>,
     pub radio: Option<IpcAddress>,
     pub export: Option<(&'a str, &'a Path, bool)>,
     pub console: Option<&'a str>,
@@ -130,6 +132,13 @@ impl<'a> Options<'a> {
             "--usb-uac" => self.uac = true,
             "--usb-trackpad" => self.trackpad = true,
             "--usb-cable" => self.cable = Some(cable_addresses(value()?)?),
+            "--usb-host" => {
+                let raw = value()?;
+                if raw.trim().is_empty() || raw.contains('\0') {
+                    return Err("--usb-host requires a non-empty device interface path".into());
+                }
+                self.usb_host = Some(raw);
+            }
             "--wireless-bus" => self.radio = Some(address(value()?)?),
             "--virtio-fs" => self.export = Some(export(value()?)?),
             "--virtio-console" => {
@@ -146,6 +155,9 @@ impl<'a> Options<'a> {
     }
 
     pub fn validate(&self, other: &[Option<&IpcAddress>]) -> Result<(), String> {
+        if self.cable.is_some() && self.usb_host.is_some() {
+            return Err("--usb-host conflicts with --usb-cable".into());
+        }
         let switch = match self.network.as_ref().map(|n| &n.mode) {
             Some(NetMode::Switch { address, .. }) => Some(address),
             _ => None,

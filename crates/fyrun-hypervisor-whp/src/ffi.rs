@@ -10,6 +10,8 @@ use windows_sys::Win32::System::Hypervisor::*;
 pub(crate) const HR_SECOND_MAPPED_PARTITION: i32 = 0x8007_054F_u32 as i32;
 /// `HV_STATUS_INVALID_PARAMETER` surfaced as an HRESULT by `WinHvPlatform.dll`.
 pub(crate) const HR_HV_INVALID_PARAMETER: i32 = 0xC035_0005_u32 as i32;
+/// `HV_STATUS_FEATURE_UNAVAILABLE` surfaced as an HRESULT by `WinHvPlatform.dll`.
+pub(crate) const HR_HV_FEATURE_UNAVAILABLE: i32 = 0xC035_0006_u32 as i32;
 /// `WHV_E_UNKNOWN_PROPERTY`.
 pub(crate) const HR_UNKNOWN_PROPERTY: i32 = 0x8037_0302_u32 as i32;
 /// `WHV_E_INSUFFICIENT_BUFFER`.

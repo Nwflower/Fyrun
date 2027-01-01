@@ -26,6 +26,10 @@ DEFAULT_CAPS = (
     "prefault-limit-mib",
     "arm64-jit",
     "native-img",
+    "usb-host",
+    "usb-trackpad",
+    "wireless-bus",
+    "virtio-fs",
 )
 
 
@@ -96,7 +100,10 @@ def package_runtime(
     out_dir: Path,
     *,
     repo_root: Path = ROOT,
-    kind: str = "reims-vmm",
+    kind: str = "fyrun",
+    gpu_dylib: Path | None = None,
+    gpu_rom: Path | None = None,
+    gpu_compile: Path | None = None,
     fmt: str = "zip",
     channel: str = "alpha",
     plat: str | None = None,
@@ -113,8 +120,24 @@ def package_runtime(
         commit = commit or short_sha
         full_commit = full_commit or full_sha
     plat = plat or detect_platform()
-    out_dir.mkdir(parents=True, exist_ok=True)
     exe_suffix = ".exe" if plat.startswith("windows-") else ""
+    assets = {
+        "bin/reims_vgpu_c.dll": gpu_dylib,
+        f"bin/reims-vgpu-compile{exe_suffix}": gpu_compile,
+        "share/ReimsGraphics.rom": gpu_rom,
+    }
+    capabilities = list(DEFAULT_CAPS)
+    for name, src in assets.items():
+        if src is None:
+            continue
+        if not src.is_file():
+            raise FileNotFoundError(f"missing GPU asset for {name}: {src}")
+        size = src.stat().st_size
+        if not size or (name.endswith(".rom") and size > 16 << 20):
+            raise ValueError(f"invalid GPU asset size for {name}: {src}")
+    if plat == "windows-x86_64" and gpu_dylib and gpu_rom:
+        capabilities.extend(("x86-macos-q35", "window-file-drop", "win32-unicode-input"))
+    out_dir.mkdir(parents=True, exist_ok=True)
     source_name = f"fyrun-src-{commit}.tar.gz"
     bundle_name = f"fyrun-runtime-{plat}-{commit}"
     archive_name = f"{bundle_name}.{fmt}"
@@ -126,6 +149,10 @@ def package_runtime(
         shutil.copy2(binary, bin_dir / f"fyrun{exe_suffix}")
         if kind == "reims-vmm":
             shutil.copy2(binary, bin_dir / f"reims-vmm{exe_suffix}")
+        for name, src in assets.items():
+            if src is not None:
+                (stage / name).parent.mkdir(exist_ok=True)
+                shutil.copy2(src, stage / name)
         for doc_name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
             src_doc = repo_root / doc_name
             if src_doc.is_file():
@@ -157,7 +184,7 @@ def package_runtime(
             "publisher": "FyRun",
             "origin": "official",
             "source_package": source_name,
-            "capabilities": list(DEFAULT_CAPS),
+            "capabilities": capabilities,
             "file_count": len(sha_map),
             "dll_count": dll_count,
             "raw_bytes": raw_bytes,
@@ -196,7 +223,10 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path, help="Compiled fyrun executable")
     parser.add_argument("--out-dir", required=True, type=Path, help="Output directory")
-    parser.add_argument("--kind", default="reims-vmm", choices=("reims-vmm", "fyrun"))
+    parser.add_argument("--kind", default="fyrun", choices=("reims-vmm", "fyrun"))
+    parser.add_argument("--gpu-dylib", type=Path, help="Bundle the Windows reims_vgpu_c DLL")
+    parser.add_argument("--gpu-rom", type=Path, help="Bundle the ReimsGraphics PCI option ROM")
+    parser.add_argument("--gpu-compile", type=Path, help="Bundle the reims-vgpu-compile pipeline helper")
     parser.add_argument("--format", dest="fmt", default="zip", choices=("zip", "tar.zst"))
     parser.add_argument("--channel", default="alpha", choices=("alpha", "stable"))
     parser.add_argument("--platform", dest="plat", default=None)
@@ -206,6 +236,9 @@ def main(argv=None) -> int:
         args.binary,
         args.out_dir,
         kind=args.kind,
+        gpu_dylib=args.gpu_dylib,
+        gpu_rom=args.gpu_rom,
+        gpu_compile=args.gpu_compile,
         fmt=args.fmt,
         channel=args.channel,
         plat=args.plat,

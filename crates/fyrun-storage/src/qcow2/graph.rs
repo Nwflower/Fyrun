@@ -2,6 +2,7 @@
 //! physical cluster cannot serve both roles even with forged matching counts.
 use super::alloc::Allocator;
 use super::header::{COPIED, Header, OFFSET, invalid, load_entries, reserved, zeros};
+use super::l2::{COMPRESSED, Entry};
 use super::snap::Directory;
 use crate::{
     VmmError,
@@ -36,11 +37,22 @@ impl Aliases {
         Ok(())
     }
 
-    fn finish(mut self, file: &File, l1: &[u64], c: u64) -> Result<BTreeMap<u64, u64>, VmmError> {
+    fn finish(
+        mut self,
+        file: &File,
+        l1: &[u64],
+        h: &Header,
+    ) -> Result<BTreeMap<u64, u64>, VmmError> {
         if !self.duplicates.is_empty() {
             for table in l1.iter().map(|e| e & OFFSET).filter(|&e| e != 0) {
-                for (i, slot) in load_entries(file, table, c)?.into_iter().enumerate() {
-                    if let Some(xor) = self.duplicates.get_mut(&(slot & OFFSET)) {
+                for (i, slot) in load_entries(file, table, h.cluster)?
+                    .into_iter()
+                    .enumerate()
+                    .step_by(h.stride())
+                {
+                    if slot & COMPRESSED == 0
+                        && let Some(xor) = self.duplicates.get_mut(&(slot & OFFSET))
+                    {
                         *xor ^= table + i as u64 * 8;
                     }
                 }
@@ -58,6 +70,7 @@ impl Allocator {
         l1: &[u64],
         len: u64,
         dir: &Directory,
+        verify_compression: bool,
     ) -> Result<(), VmmError> {
         let mut left = BTreeMap::new();
         for (&key, block) in &self.blocks {
@@ -132,14 +145,18 @@ impl Allocator {
             let table = group[0] & OFFSET;
             let active = group[group.len() - 1] & 1 != 0;
             let refs = group.len() as u16;
-            for entry in load_entries(file, table, h.cluster)? {
-                let data = h.descriptor(entry, true, len)?;
-                if data == 0 {
-                    continue;
+            for words in load_entries(file, table, h.cluster)?.chunks(h.stride()) {
+                let entry = Entry::from_words(words);
+                entry.validate(h, len)?;
+                for host in entry.hosts(h.cluster) {
+                    claim(host, refs, false)?;
                 }
-                claim(data, refs, false)?;
-                if active && self.count(data)? > 1 {
-                    if entry & COPIED != 0 {
+                if verify_compression && entry.compressed() {
+                    entry.inflate(h.cluster, len, |at, buf| read_exact_at(file, at, buf))?;
+                }
+                let data = entry.host();
+                if data != 0 && active && self.count(data)? > 1 {
+                    if entry.word & COPIED != 0 {
                         return Err(invalid("shared data marked copied"));
                     }
                     aliases.visit(data, h.cluster)?;
@@ -149,7 +166,7 @@ impl Allocator {
         if left.values().flatten().any(|&count| count != 0) {
             return Err(invalid("unreachable refcounts"));
         }
-        self.shared = aliases.finish(file, l1, h.cluster)?;
+        self.shared = aliases.finish(file, l1, h)?;
         Ok(())
     }
 
@@ -166,11 +183,10 @@ impl Allocator {
         let mut high = BTreeMap::new();
         for table in root.iter().map(|e| e & OFFSET).filter(|&e| e != 0) {
             // One L2 per root, at most 1024 snapshots. Only data may saturate.
-            for entry in load_entries(file, table, self.cluster)? {
-                let data = entry & OFFSET;
-                if data == 0 {
-                    continue;
-                }
+            for data in load_entries(file, table, self.cluster)?
+                .chunks(self.stride)
+                .flat_map(|words| Entry::from_words(words).hosts(self.cluster))
+            {
                 let count = self.count(data)?;
                 if count > u16::MAX / 2 {
                     let value = high.entry(data).or_insert(count);
@@ -185,6 +201,7 @@ impl Allocator {
 
     pub fn change_root(&mut self, file: &File, root: &[u64], add: bool) -> Result<(), VmmError> {
         let cluster = self.cluster;
+        let stride = self.stride;
         let mut change = |at: u64| -> Result<(), VmmError> {
             if add {
                 let count = self
@@ -203,11 +220,11 @@ impl Allocator {
                 continue;
             }
             change(table)?;
-            for slot in load_entries(file, table, cluster)? {
-                let data = slot & OFFSET;
-                if data != 0 {
-                    change(data)?;
-                }
+            for data in load_entries(file, table, cluster)?
+                .chunks(stride)
+                .flat_map(|words| Entry::from_words(words).hosts(cluster))
+            {
+                change(data)?;
             }
         }
         Ok(())
@@ -240,8 +257,11 @@ impl Allocator {
             let mut bytes = zeros(self.cluster as usize)?;
             read_exact_at(file, table, &mut bytes)?;
             let mut changed = false;
-            for slot in bytes.as_chunks_mut::<8>().0 {
+            for slot in bytes.as_chunks_mut::<8>().0.iter_mut().step_by(h.stride()) {
                 let old = u64::from_be_bytes(*slot);
+                if old & COMPRESSED != 0 {
+                    continue;
+                }
                 let data = old & OFFSET;
                 if data == 0 {
                     continue;
@@ -274,7 +294,7 @@ impl Allocator {
                 table | COPIED
             };
         }
-        self.shared = aliases.finish(file, root, h.cluster)?;
+        self.shared = aliases.finish(file, root, h)?;
         Ok(())
     }
 }

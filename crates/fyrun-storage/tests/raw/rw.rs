@@ -66,3 +66,19 @@ fn simultaneous_positional_workers_use_the_same_file_after_rename() {
         assert_eq!(bytes, &[i as u8 + 1; 4096]);
     }
 }
+
+#[test]
+fn regular_file_geometry_rejects_empty_directory_and_misaligned_sizes() {
+    let tmp = TempDir::new();
+    assert!(RawImageBackend::open_read_only(&tmp.0, 512).is_err());
+    let path = tmp.0.join("image");
+    for size in [0, 1, 511, 512, 513, 8192] {
+        fs::write(&path, vec![0; size]).unwrap();
+        let result = RawImageBackend::open_read_only(&path, 512);
+        if size == 512 || size == 8192 {
+            assert_eq!(result.unwrap().caps().capacity_bytes, size as u64);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

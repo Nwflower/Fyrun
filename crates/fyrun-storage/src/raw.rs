@@ -1,3 +1,6 @@
+mod device;
+mod ranges;
+pub(crate) use device::device_path;
 use std::{fs::File, io, path::Path};
 
 #[cfg(unix)]
@@ -12,16 +15,27 @@ pub(crate) fn io_error(e: io::Error) -> VmmError {
 }
 
 pub(crate) fn open_image(path: &Path, writable: bool) -> Result<(File, u64), VmmError> {
-    let file = File::options()
-        .read(true)
-        .write(writable)
-        .open(path)
-        .map_err(|e| VmmError::Storage(format!("open {}: {e}", path.display())))?;
+    let file = open_file(path, writable)?;
     let meta = file.metadata().map_err(io_error)?;
     if !meta.is_file() {
         return Err(VmmError::Storage("expected regular disk image".into()));
     }
     Ok((file, meta.len()))
+}
+
+fn open_file(path: &Path, writable: bool) -> Result<File, VmmError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo()) {
+            return Err(VmmError::Storage("FIFO is not a disk image".into()));
+        }
+    }
+    File::options()
+        .read(true)
+        .write(writable)
+        .open(path)
+        .map_err(|e| VmmError::Storage(format!("open {}: {e}", path.display())))
 }
 
 pub(crate) fn read_exact_at(
@@ -71,6 +85,7 @@ pub(crate) fn write_all_at(file: &File, mut offset: u64, mut src: &[u8]) -> Resu
 #[derive(Debug)]
 pub(crate) struct ImageFile {
     pub file: File,
+    device: bool,
     #[cfg(windows)]
     writable: bool,
     #[cfg(windows)]
@@ -81,6 +96,7 @@ impl ImageFile {
     pub fn new(file: File, _writable: bool) -> Self {
         Self {
             file,
+            device: false,
             #[cfg(windows)]
             writable: _writable,
             #[cfg(windows)]
@@ -91,6 +107,12 @@ impl ImageFile {
     #[cfg(windows)]
     fn with_handle<T>(&self, op: impl FnOnce(&File) -> Result<T, VmmError>) -> Result<T, VmmError> {
         let pool = || self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        if self.device {
+            // ReOpenFile need not work for physical drives. Serialize access
+            // to the synchronous handle's shared file position.
+            let _guard = pool();
+            return op(&self.file);
+        }
         let available = pool().pop();
         let handle = match available {
             Some(file) => file,
@@ -133,21 +155,24 @@ impl RawImageBackend {
     }
 
     fn open(path: &Path, sector: u32, writable: bool) -> Result<Self, VmmError> {
-        let (file, size) = open_image(path, writable)?;
-        let caps = Self::geometry(size, sector, writable)?;
-        Ok(Self {
-            image: ImageFile::new(file, writable),
-            caps,
-        })
+        let file = open_file(path, writable)?;
+        #[cfg(windows)]
+        if device_path(path) {
+            let size = device::length(&file)?;
+            let mut image = ImageFile::new(file, writable);
+            image.device = true;
+            return Ok(Self {
+                image,
+                caps: Self::geometry(size, sector, writable)?,
+            });
+        }
+        Self::from_file(file, sector, writable)
     }
 
-    /// Takes ownership of a regular file opened for positioned reads and, if
+    /// Takes ownership of a regular file or disk opened for positioned reads and, if
     /// writable, writes. Windows clients must supply a synchronous handle.
     pub fn from_file(file: File, sector: u32, writable: bool) -> Result<Self, VmmError> {
-        let meta = file.metadata().map_err(io_error)?;
-        if !meta.is_file() {
-            return Err(VmmError::Storage("expected regular disk image".into()));
-        }
+        let (size, device) = device::geometry(&file)?;
         #[cfg(target_os = "linux")]
         {
             use std::os::fd::AsRawFd;
@@ -165,9 +190,11 @@ impl RawImageBackend {
                 ));
             }
         }
+        let mut image = ImageFile::new(file, writable);
+        image.device = device;
         Ok(Self {
-            caps: Self::geometry(meta.len(), sector, writable)?,
-            image: ImageFile::new(file, writable),
+            caps: Self::geometry(size, sector, writable)?,
+            image,
         })
     }
 
@@ -193,6 +220,9 @@ impl RawImageBackend {
     pub fn resize(&mut self, new_size: u64) -> Result<(), VmmError> {
         if self.caps.read_only {
             return Err(read_only());
+        }
+        if self.image.device {
+            return Err(VmmError::Unsupported("cannot resize a block device"));
         }
         if new_size < self.caps.capacity_bytes {
             return Err(VmmError::Unsupported("RAW shrink unsupported"));
@@ -323,7 +353,7 @@ mod win {
             size: u32,
         ) -> i32;
         fn ReOpenFile(file: RawHandle, access: u32, share: u32, flags: u32) -> RawHandle;
-        fn DeviceIoControl(
+        pub(super) fn DeviceIoControl(
             file: RawHandle,
             code: u32,
             input: *const u8,

@@ -1,4 +1,5 @@
 mod backend;
+pub(super) mod trace;
 
 pub use fyrun_types::backend::{NetBackend, SendOutcome, TcpSegmentation, TxFrame, TxOffload};
 
@@ -88,6 +89,12 @@ impl Network {
             1 => self.transmit(b, d, q, c),
             2 if d.features & CTRL_VQ != 0 && c.capacity >= 1 => {
                 let ok = self.control(b, d.features, &c.input);
+                if c.input.starts_with(&[1, 1]) {
+                    trace::event(format_args!(
+                        "CTRL_MAC_ADDR accepted={ok} mac={:02x?}",
+                        self.mac
+                    ));
+                }
                 Ok(vec![(c, vec![u8::from(!ok)])])
             }
             _ => Err(fault("invalid net control queue")),
@@ -149,6 +156,9 @@ impl Network {
         let mut metadata = Vec::new();
         loop {
             d.check()?;
+            if let Some(frame) = c.input.get(12..) {
+                trace::packet(frame, Some(&c.input[..12]));
+            }
             let mut offload = parse_tx(&c, d.features)?;
             if self.tx_offset != 0 && offload.and_then(|o| o.tcp).is_none() {
                 return Err(fault("TSO descriptor changed during retry"));
@@ -208,6 +218,7 @@ impl Network {
                 return Ok(true);
             }
             let dst = &frame[..6];
+            trace::packet(&frame, None);
             if !self.promisc
                 && dst != self.mac
                 && dst != [255; 6]

@@ -21,6 +21,20 @@ pub(super) struct Flow {
 }
 
 impl Flow {
+    pub fn trace_gateway(self, event: &str) {
+        use std::sync::LazyLock;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ENABLED: LazyLock<bool> =
+            LazyLock::new(|| std::env::var("FYRUN_NET_TRACE").as_deref() == Ok("1"));
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        if self.remote_ip == GATEWAY_IP && *ENABLED && COUNT.fetch_add(1, Ordering::Relaxed) < 256 {
+            eprintln!(
+                "nat gateway {} -> {} {event}",
+                self.guest_port, self.remote_port
+            );
+        }
+    }
+
     pub fn target(self, dns: SocketAddrV4) -> Option<SocketAddrV4> {
         let ip = self.remote_ip;
         if ip.is_unspecified()
@@ -103,10 +117,13 @@ impl Worker {
                     return;
                 }
                 let key = flow(udp.src_port(), udp.dst_port());
-                if let Some(target) = key.target(self.dns)
-                    && let Err(e) = self.udp.send(key, target, udp.payload(), now)
-                {
-                    link.error(VmmError::Device(format!("send UDP {key:?}: {e}")));
+                if let Some(target) = key.target(self.dns) {
+                    if key.guest_ip == self.guest_ip && eth.dst_addr().0 == super::GATEWAY_MAC {
+                        self.observe_peer(eth.src_addr().0, time, link);
+                    }
+                    if let Err(e) = self.udp.send(key, target, udp.payload(), now) {
+                        link.error(VmmError::Device(format!("send UDP {key:?}: {e}")));
+                    }
                 }
             }
             IpProtocol::Tcp => {
@@ -119,6 +136,7 @@ impl Worker {
                     if TcpRepr::parse(&tcp, &ip.src_addr().into(), &ip.dst_addr().into(), &caps)
                         .is_err()
                     {
+                        key.trace_gateway("invalid TCP header or checksum");
                         return;
                     }
                     if tcp.rst() && self.tcp.cancel_pending(key) {
@@ -128,6 +146,10 @@ impl Worker {
                         && !tcp.ack()
                         && let Some(target) = key.target(self.dns)
                     {
+                        if key.guest_ip == self.guest_ip && eth.dst_addr().0 == super::GATEWAY_MAC {
+                            self.observe_peer(eth.src_addr().0, time, link);
+                        }
+                        key.trace_gateway("validated SYN");
                         self.tcp.syn(key, target, frame, time, link);
                         return;
                     }

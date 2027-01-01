@@ -51,8 +51,9 @@ fn preferred(bytes: &[u8]) -> DisplayMode {
                 let khz = word(d, 0) + (u32::from(d[2]) << 16) + 1;
                 let w = word(d, 4) + 1;
                 let h = word(d, 12) + 1;
-                let total = (w + word(d, 6) + 1) * (h + word(d, 14) + 1);
-                native = Some(mode(w, h, (khz * 1000 + total / 2) / total));
+                let total = u64::from(w + word(d, 6) + 1) * u64::from(h + word(d, 14) + 1);
+                let hz = ((u64::from(khz) * 1000 + total / 2) / total) as u32;
+                native = Some(mode(w, h, hz));
             }
             _ => {}
         }
@@ -80,6 +81,9 @@ fn retina_blocks_and_preferred_timing_round_trip() {
         (3440, 1440),
         (3840, 2160),
         (5120, 2880),
+        (5120, 3200),
+        (6016, 3384),
+        (7680, 4320),
     ] {
         for hz in [60, 120] {
             let requested = mode(w, h, hz);
@@ -130,7 +134,8 @@ fn scanout_identity_headless_fallback_and_invalid_modes() {
         mode(0, 0, 60),
         mode(1, 1, 60),
         mode(1920, 0, 60),
-        mode(5121, 2880, 60),
+        mode(65536, 2880, 60),
+        mode(65535, 65535, 120),
         mode(u32::MAX, 1080, 120),
         mode(640, u32::MAX, 60),
         mode(1920, 1080, 0),

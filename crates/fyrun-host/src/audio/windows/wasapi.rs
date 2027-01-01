@@ -27,6 +27,7 @@ pub(in crate::audio) struct WasapiDevice {
     apartment: ComApartment,
     direction: Direction,
     format: Format,
+    last_silence: Instant,
 }
 
 struct Session {
@@ -56,7 +57,13 @@ fn wave(format: Format) -> WAVEFORMATEXTENSIBLE {
             wValidBitsPerSample: bits,
         },
         dwChannelMask: if format.channels == 1 { 4 } else { 3 }, // center or front L/R
-        SubFormat: GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71), // PCM
+        SubFormat: if format.bits_per_sample == 32 {
+            // VirtIO-Sound 32-bit PCM is IEEE binary32 float (KSDATAFORMAT_SUBTYPE_IEEE_FLOAT).
+            GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71)
+        } else {
+            // 16-bit PCM is signed integer little-endian (KSDATAFORMAT_SUBTYPE_PCM).
+            GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71)
+        },
     }
 }
 
@@ -126,12 +133,20 @@ fn initialize(
 impl WasapiDevice {
     pub(in crate::audio) fn open(direction: Direction, format: Format) -> Result<Self, VmmError> {
         let apartment = ComApartment::init()?;
-        let endpoint = Endpoint::new(Session::open(&apartment, direction, format)?);
+        let endpoint = match Session::open(&apartment, direction, format) {
+            Ok(session) => Endpoint::new(session),
+            Err(Fault::Lost(e)) => {
+                eprintln!("audio endpoint unavailable on open: {e}");
+                Endpoint::lost()
+            }
+            Err(Fault::Fatal(e)) => return Err(e),
+        };
         Ok(Self {
             endpoint,
             apartment,
             direction,
             format,
+            last_silence: Instant::now(),
         })
     }
 
@@ -350,7 +365,21 @@ impl AudioDevice for WasapiDevice {
         ring: &mut CaptureRing,
         stats: &mut HostAudioStats,
     ) -> Result<bool, VmmError> {
-        Ok(self.run(|s| s.capture(ring, stats))?.unwrap_or(false))
+        if let Some(got) = self.run(|s| s.capture(ring, stats))? {
+            self.last_silence = Instant::now();
+            return Ok(got);
+        }
+        let now = Instant::now();
+        let elapsed_ns = now.saturating_duration_since(self.last_silence).as_nanos();
+        let rate = u128::from(self.format.sample_rate_hz);
+        let max_frames = (self.format.sample_rate_hz / 10).max(1) as usize;
+        let frames = ((elapsed_ns * rate) / 1_000_000_000).min(max_frames as u128) as usize;
+        if frames == 0 {
+            return Ok(false);
+        }
+        self.last_silence = now;
+        ring.silence(frames * self.format.frame_bytes(), stats);
+        Ok(true)
     }
     fn close(&mut self) -> Result<(), VmmError> {
         if let Some(mut session) = self.endpoint.current.take() {
@@ -397,5 +426,25 @@ mod tests {
             initialize_shared(S_OK, 1, || Ok(2), |_, _| AUDCLNT_E_DEVICE_INVALIDATED),
             Err(Fault::Lost(_))
         ));
+    }
+
+    #[test]
+    fn wave_subformat_selects_pcm_for_s16_and_ieee_float_for_f32() {
+        let s16 = wave(Format {
+            sample_rate_hz: 48000,
+            channels: 2,
+            bits_per_sample: 16,
+        });
+        let f32_fmt = wave(Format {
+            sample_rate_hz: 48000,
+            channels: 2,
+            bits_per_sample: 32,
+        });
+        let s16_sub = s16.SubFormat;
+        let f32_sub = f32_fmt.SubFormat;
+        let pcm_guid = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+        let float_guid = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+        assert_eq!(s16_sub.data1, pcm_guid.data1);
+        assert_eq!(f32_sub.data1, float_guid.data1);
     }
 }

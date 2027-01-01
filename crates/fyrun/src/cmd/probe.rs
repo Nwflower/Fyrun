@@ -1,6 +1,31 @@
-//! Report host hypervisor capabilities without constructing a guest.
+//! Report host hypervisor and peripheral capabilities without constructing a guest.
 use crate::shared::cli_args::{AppError, EXIT_OK};
 use std::process::ExitCode;
+
+pub(crate) fn run_args(args: &[String]) -> Result<ExitCode, AppError> {
+    match args.first().map(String::as_str) {
+        None => run(),
+        Some("usb") => run_usb(),
+        Some(other) => Err(AppError::Cli(format!(
+            "unknown probe subcommand: {other} (expected none or usb)"
+        ))),
+    }
+}
+
+#[cfg(windows)]
+fn run_usb() -> Result<ExitCode, AppError> {
+    let devices = fyrun_host::usb::winusb_enum::enumerate_usb_devices()
+        .map_err(|e| AppError::Runtime(e.to_string()))?;
+    let json = serde_json::to_string(&devices).map_err(|e| AppError::Runtime(e.to_string()))?;
+    println!("{json}");
+    Ok(ExitCode::from(EXIT_OK))
+}
+
+#[cfg(not(windows))]
+fn run_usb() -> Result<ExitCode, AppError> {
+    println!("[]");
+    Ok(ExitCode::from(EXIT_OK))
+}
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) fn run() -> Result<ExitCode, AppError> {

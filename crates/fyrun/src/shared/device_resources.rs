@@ -44,6 +44,8 @@ pub struct Devices {
     pub(crate) net: Option<(HostNet, [u8; 6])>,
     pub(crate) radio: Option<WirelessBusPeer>,
     pub(crate) cable: Option<VirtualUsbCableHost>,
+    #[cfg(windows)]
+    pub(crate) usb_host: Option<fyrun_host::usb::winusb::WinUsb>,
     pub(crate) audio: Option<UsbAudioDevice>,
 }
 
@@ -81,6 +83,14 @@ impl Devices {
                 .cable
                 .as_ref()
                 .map(|(addr, host)| crate::cmd::usb_cable::connect(addr, host))
+                .transpose()?,
+            #[cfg(windows)]
+            usb_host: opts
+                .usb_host
+                .map(|path| {
+                    fyrun_host::usb::winusb::WinUsb::open(path)
+                        .map_err(|e| VmmError::Device(format!("--usb-host {path}: {e:?}")))
+                })
                 .transpose()?,
             audio: opts.uac.then(audio).transpose()?,
         })

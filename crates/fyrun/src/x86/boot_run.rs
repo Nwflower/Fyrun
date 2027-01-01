@@ -15,7 +15,7 @@ use fyrun_types::VmmError;
 
 use super::boot_control::to_forward_infos;
 use super::boot_session::{BootExitReason, BootSessionConfig, ScriptedInput, run_session};
-use super::boot_window::BootWindowHandles;
+use super::boot_window::{BootWindowHandles, WindowBackend};
 use crate::shared::cli_args::{
     AppError, BootArgs, EXIT_OK, EXIT_REBOOT, EXIT_TIMEOUT, MAX_VIRTIO_BLK_DISKS, unescape_input,
 };
@@ -120,9 +120,11 @@ fn attach_display(machine: &mut Machine, b: &BootArgs) -> Result<BootDisplay, Ap
         Some((
             b.window_title.clone(),
             BootWindowHandles {
-                gpu,
-                keyboard,
-                tablet,
+                backend: WindowBackend::Virtio {
+                    gpu,
+                    keyboard,
+                    tablet,
+                },
                 width,
                 height,
             },
@@ -208,6 +210,20 @@ pub(crate) fn run_boot(b: BootArgs) -> Result<ExitCode, AppError> {
         },
     )
     .map_err(map_vmm_err)?;
+
+    if !b.firmware_vars_readonly
+        && let (Some(code), Some(vars)) = (&b.firmware_code_path, &b.firmware_vars_path)
+    {
+        let paths = b
+            .disks
+            .iter()
+            .map(|d| d.path.as_path())
+            .chain(b.nvme.as_deref());
+        super::devices::check_vars_disks(vars, paths).map_err(map_vmm_err)?;
+        machine
+            .bind_firmware_vars(code, vars)
+            .map_err(map_vmm_err)?;
+    }
 
     let disks: Vec<_> = b
         .disks

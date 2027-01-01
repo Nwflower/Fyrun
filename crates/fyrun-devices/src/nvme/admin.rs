@@ -12,10 +12,11 @@ fn ascii(field: &mut [u8], text: &[u8]) {
     field[..text.len()].copy_from_slice(text);
 }
 
-fn identify_controller(data: &mut [u8; 4096], cache: bool) {
+fn identify_controller(data: &mut [u8; 4096], cache: bool, identity: u8) {
     data[0..2].copy_from_slice(&VID.to_le_bytes());
     data[2..4].copy_from_slice(&VID.to_le_bytes());
-    ascii(&mut data[4..24], b"REIMS00000000000001");
+    let serial = format!("REIMS{:014}", identity + 1);
+    ascii(&mut data[4..24], serial.as_bytes());
     ascii(&mut data[24..64], b"Reims NVMe Controller");
     data[64..72].copy_from_slice(REVISION);
     data[77] = MDTS;
@@ -32,15 +33,15 @@ fn identify_controller(data: &mut [u8; 4096], cache: bool) {
     data[516..520].copy_from_slice(&1u32.to_le_bytes());
     data[520] = 1 << 2; // DSM only. Discard cannot guarantee Write Zeroes.
     data[525] = u8::from(cache);
-    let nqn = b"nqn.2026-12.io.reims:nvme0";
-    data[768..768 + nqn.len()].copy_from_slice(nqn);
+    let nqn = format!("nqn.2026-12.io.reims:nvme{identity}");
+    data[768..768 + nqn.len()].copy_from_slice(nqn.as_bytes());
 }
 
 impl NvmeController {
     fn identify(&self, cmd: &Command, epoch: u64) -> Result<(), Status> {
         let mut data = [0; 4096];
         match cmd.0[10] as u8 {
-            1 => identify_controller(&mut data, self.has_vwc()),
+            1 => identify_controller(&mut data, self.has_vwc(), self.identity),
             2 => {
                 if cmd.nsid() == 0 {
                     data[..4].copy_from_slice(&1u32.to_le_bytes());
@@ -60,6 +61,7 @@ impl NvmeController {
                 data[..4].copy_from_slice(&[3, 16, 0, 0]);
                 data[4..20]
                     .copy_from_slice(&0x961fa158_0e73_48cc_88d2_f31e9479b1e0u128.to_be_bytes());
+                data[19] ^= self.identity;
             }
             _ => return Err(Status::InvalidField),
         }

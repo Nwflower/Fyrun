@@ -117,7 +117,16 @@ impl NetBackend for Reentrant {
     fn link_up(&self) -> Res<bool> {
         Ok(true)
     }
-    fn set_mac(&self, _: [u8; 6]) -> Res<()> {
+    fn set_mac(&self, mac: [u8; 6]) -> Res<()> {
+        if let Some(d) = self.dev.lock().unwrap().upgrade() {
+            // The backend can re-enter while the reset lock is dropped.
+            assert_eq!(&read(&d, DEVICE, 8).to_le_bytes()[..6], &mac);
+            assert_eq!(read(&d, DEVICE + 6, 2), 1);
+            assert_eq!(
+                d.config_read(0xa4, 4)?,
+                u32::from_le_bytes(mac[..4].try_into().unwrap())
+            );
+        }
         Ok(())
     }
 }
@@ -130,9 +139,17 @@ fn reentrant(block: bool) -> (Guest, Arc<Reentrant>) {
     *n.dev.lock().unwrap() = Arc::downgrade(&g.d);
     *g.irq.reenter.lock().unwrap() = Arc::downgrade(&g.d);
     g.start();
+    g.d.config_write(0x9c, 4, DEVICE as u32).unwrap();
+    g.d.config_write(0xa0, 4, 4).unwrap();
     g.desc(base(1), 0x9000, 72, 0, 0);
     g.post(1, 0);
     (g, n)
+}
+#[test]
+fn net_config_remains_visible_during_idle_reset() {
+    let (g, _n) = reentrant(false);
+    g.d.reset().unwrap();
+    assert_eq!(read(&g.d, 20, 1), 0);
 }
 #[test]
 fn callbacks_reenter_mmio_and_irq_ack_without_deadlock() {

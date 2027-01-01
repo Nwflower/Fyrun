@@ -365,4 +365,14 @@ fn wasapi_invalidated_service_restart_and_missing_endpoint_retry() {
                 .is_err()
         );
     }
+
+    let mut missing = Endpoint::<u32>::lost();
+    let t0 = Instant::now();
+    assert_eq!(missing.run(t0, || Ok(9), |d| Ok(*d)).unwrap(), None);
+    assert_eq!(
+        missing
+            .run(t0 + Duration::from_millis(60), || Ok(9), |d| Ok(*d))
+            .unwrap(),
+        Some(9)
+    );
 }

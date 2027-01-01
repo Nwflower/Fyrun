@@ -13,7 +13,8 @@ use crate::caps::{host_caps, optional_exports};
 use crate::cpuid::{CpuidPolicy, EXTRA_LEAVES};
 use crate::doorbell::Doorbells;
 use crate::ffi::{
-    HR_HV_INVALID_PARAMETER, HR_UNKNOWN_PROPERTY, Partition, hr_err, hv_err, report_teardown,
+    HR_HV_FEATURE_UNAVAILABLE, HR_HV_INVALID_PARAMETER, HR_UNKNOWN_PROPERTY, Partition, hr_err,
+    hv_err, report_teardown,
 };
 use crate::interrupt::request_msi;
 use crate::memory::GuestMap;
@@ -54,11 +55,18 @@ pub struct WhpVm {
     sysenter_intercepts: bool,
 }
 
+#[derive(Clone, Copy)]
+struct PartitionFeatures {
+    msr_action_list: bool,
+    legacy_startup_trap: bool,
+}
+
 fn configure(
     part: &Partition,
     config: &VmConfig,
     x2apic: bool,
     caps: &HypervisorCaps,
+    features: PartitionFeatures,
 ) -> Result<bool, VmmError> {
     part.set_property(
         "WHvSetPartitionProperty(ProcessorCount)",
@@ -79,7 +87,8 @@ fn configure(
     let mut exits = EXIT_CPUID | EXIT_MSR;
     // On pre-Server 2022 WHP a halted firmware AP can miss a second INIT.
     // Use only the xAPIC trap here: x2APIC has a different destination field.
-    if config.vcpu_count > 1
+    if features.legacy_startup_trap
+        && config.vcpu_count > 1
         && caps.local_apic_emulation
         && !x2apic
         && crate::caps::legacy_startup_trap() & EXIT_APIC_INIT_SIPI != 0
@@ -104,7 +113,7 @@ fn configure(
     let mut sysenter_intercepts = false;
     // On newer builds trap both directions, including RDMSR that would
     // otherwise complete in the hypervisor with just the low 32 bits.
-    if config.intercept_msr_gp {
+    if config.intercept_msr_gp && features.msr_action_list {
         let pointers = [0x175, 0x176].map(|index| WHV_MSR_ACTION_ENTRY {
             Index: index,
             ReadAction: WHvMsrActionExit as u8,
@@ -114,7 +123,10 @@ fn configure(
         let hr = part.try_set_property(WHvPartitionPropertyCodeMsrActionList, &pointers);
         if !matches!(
             hr,
-            HR_UNKNOWN_PROPERTY | E_INVALIDARG | HR_HV_INVALID_PARAMETER
+            HR_UNKNOWN_PROPERTY
+                | E_INVALIDARG
+                | HR_HV_INVALID_PARAMETER
+                | HR_HV_FEATURE_UNAVAILABLE
         ) {
             hr_err("WHvSetPartitionProperty(MsrActionList)", hr)?;
             sysenter_intercepts = true;
@@ -125,7 +137,7 @@ fn configure(
         WHvPartitionPropertyCodeX64MsrExitBitmap,
         &[MSR_EXIT_UNHANDLED],
     );
-    if hr != HR_UNKNOWN_PROPERTY {
+    if !matches!(hr, HR_UNKNOWN_PROPERTY | HR_HV_FEATURE_UNAVAILABLE) {
         hr_err("WHvSetPartitionProperty(X64MsrExitBitmap)", hr)?;
     }
     Ok(sysenter_intercepts)
@@ -145,12 +157,54 @@ fn setup_status(op: &'static str, hr: i32) -> Result<(), SetupError> {
     hr_err(op, hr).map_err(|e| match hr {
         E_INVALIDARG
         | HR_HV_INVALID_PARAMETER
+        | HR_HV_FEATURE_UNAVAILABLE
         | HR_UNKNOWN_PROPERTY
         | WHV_E_INVALID_PARTITION_CONFIG
         | WHV_E_UNSUPPORTED_PROCESSOR_CONFIG
         | WHV_E_UNSUPPORTED_HYPERVISOR_CONFIG => SetupError::Rejected(e),
         _ => SetupError::Other(e),
     })
+}
+
+fn compatible_partition_with_features<T>(
+    initial: PartitionFeatures,
+    build: impl Fn(PartitionFeatures, &[u32]) -> Result<T, SetupError>,
+) -> Result<T, VmmError> {
+    let mut attempts = vec![initial];
+    if initial.msr_action_list {
+        attempts.push(PartitionFeatures {
+            msr_action_list: false,
+            ..initial
+        });
+    }
+    if initial.legacy_startup_trap {
+        attempts.push(PartitionFeatures {
+            msr_action_list: false,
+            legacy_startup_trap: false,
+        });
+    }
+    let mut last_err = None;
+    for (idx, features) in attempts.into_iter().enumerate() {
+        match compatible_partition(|extra| build(features, extra)) {
+            Ok(part) => {
+                if idx > 0 {
+                    eprintln!(
+                        "[fyrun-hypervisor-whp] WHvSetupPartition succeeded after fallback (msr_action_list={}, legacy_startup_trap={})",
+                        features.msr_action_list, features.legacy_startup_trap
+                    );
+                }
+                return Ok(part);
+            }
+            Err(e) => {
+                eprintln!(
+                    "[fyrun-hypervisor-whp] partition setup failed (msr_action_list={}, legacy_startup_trap={}): {e}",
+                    features.msr_action_list, features.legacy_startup_trap
+                );
+                last_err = Some(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| hv_err("WHvSetupPartition", "no partition attempts")))
 }
 
 fn compatible_partition<T>(build: impl Fn(&[u32]) -> Result<T, SetupError>) -> Result<T, VmmError> {
@@ -251,20 +305,27 @@ impl WhpVm {
             x2apic,
             caps.tsc_deadline_supported,
         );
-        let build = |extra: &[u32]| {
-            let part = Arc::new(Partition::create()?);
-            let intercept = configure(&part, &config, x2apic, &caps)?;
-            setup_status(
-                "WHvSetPartitionProperty(CpuidExitList)",
-                part.try_set_property(
-                    WHvPartitionPropertyCodeCpuidExitList,
-                    &cpuid.exit_leaves(extra),
-                ),
-            )?;
-            setup_status("WHvSetupPartition", part.setup())?;
-            Ok((part, intercept))
+        let initial = PartitionFeatures {
+            msr_action_list: config.intercept_msr_gp,
+            legacy_startup_trap: config.vcpu_count > 1
+                && caps.local_apic_emulation
+                && !x2apic
+                && crate::caps::legacy_startup_trap() & EXIT_APIC_INIT_SIPI != 0,
         };
-        let (part, sysenter_intercepts) = compatible_partition(build)?;
+        let (part, sysenter_intercepts) =
+            compatible_partition_with_features(initial, |features, extra| {
+                let part = Arc::new(Partition::create()?);
+                let intercept = configure(&part, &config, x2apic, &caps, features)?;
+                setup_status(
+                    "WHvSetPartitionProperty(CpuidExitList)",
+                    part.try_set_property(
+                        WHvPartitionPropertyCodeCpuidExitList,
+                        &cpuid.exit_leaves(extra),
+                    ),
+                )?;
+                setup_status("WHvSetupPartition", part.setup())?;
+                Ok((part, intercept))
+            })?;
         Ok(Self {
             doorbells: Doorbells::new(Arc::clone(&part), caps.doorbell_unique_match_only),
             shared: Arc::new(VmShared {
@@ -407,18 +468,38 @@ impl HypervisorVm for WhpVm {
 }
 
 #[cfg(test)]
-#[test]
-fn rejected_cpuid_leaf_preserves_remaining_intercepts() {
-    let accepted = compatible_partition(|leaves| {
-        if leaves.contains(&0x1a) {
-            Err(SetupError::Rejected(hv_err(
-                "WHvSetupPartition",
-                "HRESULT=0x80070057",
-            )))
-        } else {
-            Ok(leaves.to_vec())
-        }
-    })
-    .unwrap();
-    assert_eq!(accepted, [4, 0xd, 0x4000_0010, 0x8000_0021]);
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_cpuid_leaf_preserves_remaining_intercepts() {
+        let accepted = compatible_partition(|leaves| {
+            if leaves.contains(&0x1a) {
+                Err(SetupError::Rejected(hv_err(
+                    "WHvSetupPartition",
+                    "HRESULT=0x80070057",
+                )))
+            } else {
+                Ok(leaves.to_vec())
+            }
+        })
+        .unwrap();
+        assert_eq!(accepted, [4, 0xd, 0x1f, 0x4000_0010, 0x8000_0021]);
+    }
+
+    #[test]
+    fn setup_retries_without_msr_action_list_on_feature_unavailable() {
+        let initial = PartitionFeatures {
+            msr_action_list: true,
+            legacy_startup_trap: false,
+        };
+        let used = compatible_partition_with_features(initial, |features, _| {
+            if features.msr_action_list {
+                setup_status("WHvSetupPartition", HR_HV_FEATURE_UNAVAILABLE)?;
+            }
+            Ok(features.msr_action_list)
+        })
+        .unwrap();
+        assert!(!used);
+    }
 }

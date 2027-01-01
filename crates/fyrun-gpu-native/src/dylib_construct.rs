@@ -11,7 +11,7 @@ use crate::{
         NativeReimsGpuBackend, Window, X86Imports, pin_module,
     },
 };
-use fyrun_gpu_reims::ReimsGpuHost;
+use fyrun_gpu_reims::{ReimsGpuBackend, ReimsGpuHost};
 use fyrun_host::HostLibrary;
 use fyrun_memory::RegionLease;
 use fyrun_types::ReimsGpuConfig;
@@ -82,6 +82,62 @@ impl<I: X86Imports> NativeReimsGpuBackend<I> {
         unsafe { Self::create(api, native, None, host, cfg, opts, RvgExtensions::default()) }
     }
 
+    /// Construct with a native `reims_vgpu` GPU window registration and install native hooks.
+    ///
+    /// # Safety
+    /// As for `from_vtable`. The window registration must use the provided cookie and remain
+    /// registered until `unregister` runs before native release.
+    pub unsafe fn attach_with_window(
+        api: x86::RvgVtable,
+        library: Option<Arc<HostLibrary>>,
+        host: Arc<dyn ReimsGpuHost>,
+        cfg: &ReimsGpuConfig,
+        opts: NativeGpuOptions,
+        register: impl FnOnce(
+            Handle,
+            &[RvgDisplayCoord],
+            &RvgNativeExtensions,
+        ) -> Result<Option<Box<dyn Window>>>,
+    ) -> Result<Arc<Self>>
+    where
+        I: 'static,
+    {
+        let ext = if let Some(lib) = &library {
+            // SAFETY: The supplied library implements the pinned ABI for present exports.
+            unsafe { RvgExtensions::load(lib) }
+        } else {
+            RvgExtensions::default()
+        };
+        let native = library
+            .as_ref()
+            .map(|lib| {
+                // SAFETY: Caller guarantees native-caps v1 for any matching exports.
+                unsafe { RvgNativeExtensions::load(lib) }
+            })
+            .unwrap_or_default();
+        let restore = opts.loads_snapshot;
+        let binding = Binding {
+            api,
+            native,
+            library,
+            ext,
+            opts,
+        };
+        let prepared = binding.prepare(host.clone(), cfg, false)?;
+        let window = register(prepared.table.ctx, &prepared.modes, &prepared.binding.native)?;
+        let imports = I::new(&host)?;
+        let backend = Arc::new(prepared.create(cfg, imports.map(), imports.files(), window)?);
+        imports.publish(&backend.device)?;
+        if let Some(window) = &backend.device.window {
+            let set = backend.device.native.set_native_hooks;
+            let gpu_dyn: Arc<dyn ReimsGpuBackend> = backend.clone();
+            // SAFETY: The device holds this registration and its exports through release.
+            unsafe { window.install(&gpu_dyn, backend.h(), set, restore) }?;
+            backend.device.callbacks.check()?;
+        }
+        Ok(backend)
+    }
+
     unsafe fn create(
         api: x86::RvgVtable,
         native: RvgNativeExtensions,
@@ -134,8 +190,9 @@ impl Arm64Exports {
         let gpu = Arc::new(self.create(host, cfg, ram, register)?);
         if let Some(window) = &gpu.device.window {
             let set = gpu.device.native.set_native_hooks;
+            let gpu_dyn: Arc<dyn ReimsGpuBackend> = gpu.clone();
             // SAFETY: The device holds this registration and its exports through release.
-            unsafe { window.install(&gpu, gpu.h(), set, restore) }?;
+            unsafe { window.install(&gpu_dyn, gpu.h(), set, restore) }?;
             gpu.device.callbacks.check()?;
         }
         Ok(gpu)

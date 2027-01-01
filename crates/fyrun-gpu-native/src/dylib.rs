@@ -46,7 +46,7 @@ pub unsafe trait X86Imports: Sized {
 
 pub type SetHooks = unsafe extern "C" fn(Handle, *const RvgNativeWindowHooks) -> Status;
 
-/// ARM64 window registration owned from before create through hook removal.
+/// Native window registration owned from before create through hook removal.
 pub trait Window: Send + Sync {
     fn callbacks(&self) -> RvgWindowCallbacks;
     fn reset(&self);
@@ -54,7 +54,7 @@ pub trait Window: Send + Sync {
     /// The handle belongs to this backend and has matching live hook exports.
     unsafe fn install(
         &self,
-        gpu: &Arc<NativeArm64ReimsGpuBackend>,
+        gpu: &Arc<dyn ReimsGpuBackend>,
         h: Handle,
         set: Option<SetHooks>,
         restore: bool,

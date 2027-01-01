@@ -1,24 +1,23 @@
 //! WHP and KVM Q35 assembly and process lifetime.
 use super::boot_control::{BootControlHandler, start_control_server};
-use super::boot_window::BootWindowHandles;
+use super::boot_window::{BootWindowHandles, WindowBackend};
 use super::q35_args::Args;
 use super::snapshot::{publish, restore, validate_snapshot_target};
 use crate::shared::cli_args::{AppError, EXIT_OK, EXIT_REBOOT};
 use fyrun_control::protocol::{ControlEndpointSpec, ControlHandler, PortForwardInfo};
 use fyrun_devices::{
-    PciSlot,
     pc::routing::slot_gsi,
     virtio::{NetBackend, SendOutcome},
 };
 use fyrun_host::HostLibrary;
 use fyrun_host::output::combine;
+use fyrun_host::window::AgentCursorState;
 use fyrun_machine_x86::{
     BootMedia, Machine, MachineControlHandle, NativeGpuOptions, PlatformOptions, Topology,
-    X86GuestProfile, native_gpu_factory,
+    X86GuestProfile, X86NativeWindow, native_gpu_factory_with_window,
 };
 use fyrun_types::{
-    AudioBackend, AudioDirection, AudioFormat, DisplayMode, Gpa, GuestArch, ReimsGpuConfig,
-    VcpuRunControl as Run, VmmError,
+    AudioDirection, DisplayMode, Gpa, GuestArch, ReimsGpuConfig, VcpuRunControl as Run, VmmError,
 };
 use std::{
     fs::{self, File},
@@ -26,8 +25,8 @@ use std::{
     path::Path,
     process::ExitCode,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
     },
     time::{Duration, Instant},
@@ -51,34 +50,6 @@ impl NetBackend for Disconnected {
     }
     fn set_mac(&self, _: [u8; 6]) -> Result<()> {
         Ok(())
-    }
-}
-
-struct Silent(AudioDirection, AtomicUsize);
-impl AudioBackend for Silent {
-    fn direction(&self) -> AudioDirection {
-        self.0
-    }
-    fn open_stream(&self, format: AudioFormat) -> Result<()> {
-        let bytes = usize::from(format.channels) * usize::from(format.bits_per_sample) / 8;
-        if bytes == 0 {
-            return Err(error("empty audio frame"));
-        }
-        self.1.store(bytes, Ordering::Release);
-        Ok(())
-    }
-    fn close_stream(&self) -> Result<()> {
-        self.1.store(0, Ordering::Release);
-        Ok(())
-    }
-    fn read_frames(&self, data: &mut [u8]) -> Result<usize> {
-        data.fill(0);
-        self.write_frames(data)
-    }
-    fn write_frames(&self, data: &[u8]) -> Result<usize> {
-        data.len()
-            .checked_div(self.1.load(Ordering::Acquire))
-            .ok_or_else(|| error("audio closed"))
     }
 }
 
@@ -119,30 +90,40 @@ fn machine(a: &mut Args<'_>) -> Result<Machine> {
         )
         .map_err(error)?
     };
-    Machine::boot_native(topology, &media, platform)
+    let mut m = Machine::boot_native(topology, &media, platform)?;
+    if !a.vars_readonly
+        && let (Some(code), Some(vars)) = (a.code, a.vars)
+    {
+        super::devices::check_vars_disks(vars, a.disks().map(|d| d.path))?;
+        m.bind_firmware_vars(code, vars)?;
+    }
+    Ok(m)
 }
 
-fn attach(m: &mut Machine, a: &Args<'_>, library: Option<Arc<HostLibrary>>) -> Result<()> {
-    for (slot, disk) in [
-        (PciSlot::NvmeSystem, &a.nvme),
-        (PciSlot::NvmeOpenCore, &a.opencore),
-    ] {
-        if let Some(d) = disk {
-            m.attach_nvme(slot, d.open(&a.devices)?, slot_gsi(slot, 0)?)?;
-        }
+fn attach(
+    m: &mut Machine,
+    a: &Args<'_>,
+    library: Option<Arc<HostLibrary>>,
+    native_window: Option<Arc<X86NativeWindow>>,
+) -> Result<()> {
+    for (slot, d) in a.nvme_disks() {
+        m.attach_nvme(slot, d.open(&a.devices)?, slot_gsi(slot, 0)?)?;
     }
     if let Some(d) = &a.blk {
         m.attach_virtio_blk(d.open(&a.devices)?, *b"FyRun-disk-000000001")?;
     }
-    if a.xhci {
+    if a.xhci || (a.gpu.or(a.devices.gpu).is_some() && a.native.requested()) {
         m.attach_xhci()?;
     }
     if a.net {
-        m.attach_virtio_net(Arc::new(Disconnected), [2, 0, 0, 0, 0, 1])?;
+        m.attach_virtio_net(
+            Arc::new(Disconnected),
+            a.devices.net_mac.unwrap_or([2, 0, 0, 0, 0, 1]),
+        )?;
     }
     if a.sound {
         for dir in [AudioDirection::Output, AudioDirection::Input] {
-            m.attach_virtio_sound(Arc::new(Silent(dir, AtomicUsize::new(0))))?;
+            m.attach_virtio_sound(Arc::new(fyrun_host::adapters::HostAudioBackend::new(dir)?))?;
         }
     }
     if let Some(spec) = &a.plugin {
@@ -179,7 +160,7 @@ fn attach(m: &mut Machine, a: &Args<'_>, library: Option<Arc<HostLibrary>>) -> R
         };
         // SAFETY: --gpu-dylib explicitly trusts the pinned ABI and its threading contract.
         // The factory retains the module and receives the same config as the transport.
-        let factory = unsafe { native_gpu_factory(lib, cfg.clone(), opts) };
+        let factory = unsafe { native_gpu_factory_with_window(lib, cfg.clone(), opts, native_window) };
         m.attach_gpu(cfg, Default::default(), factory)?;
     }
     Ok(())
@@ -254,23 +235,33 @@ impl Serial<'_> {
 fn prepare<'a>(
     m: &mut Machine,
     a: &Args<'a>,
+    native_window: Option<&Arc<X86NativeWindow>>,
 ) -> Result<(Serial<'a>, Option<(String, BootWindowHandles)>)> {
     let (width, height) = a.display.unwrap_or((1280, 720));
-    let virtio =
-        a.gpu.or(a.devices.gpu).is_none() && (a.display.is_some() || a.screenshot.is_some());
-    let window = if a.native.requested() {
-        let handles = BootWindowHandles {
-            gpu: m.attach_virtio_gpu(fyrun_devices::virtio::GpuDisplayConfig {
+    let has_native_gpu = a.gpu.or(a.devices.gpu).is_some();
+    let virtio = !has_native_gpu && (a.display.is_some() || a.screenshot.is_some());
+    let window = if a.native.requested() && native_window.is_none() {
+        let backend = if has_native_gpu {
+            WindowBackend::NativeGpu
+        } else {
+            WindowBackend::Virtio {
+                gpu: m.attach_virtio_gpu(fyrun_devices::virtio::GpuDisplayConfig {
+                    width,
+                    height,
+                    scanouts: 1,
+                })?,
+                keyboard: m.attach_virtio_keyboard()?,
+                tablet: m.attach_virtio_tablet()?,
+            }
+        };
+        Some((
+            a.window_title.into(),
+            BootWindowHandles {
+                backend,
                 width,
                 height,
-                scanouts: 1,
-            })?,
-            keyboard: m.attach_virtio_keyboard()?,
-            tablet: m.attach_virtio_tablet()?,
-            width,
-            height,
-        };
-        Some(("FyRun".into(), handles))
+            },
+        ))
     } else {
         if virtio {
             m.attach_virtio_gpu(fyrun_devices::virtio::GpuDisplayConfig {
@@ -283,6 +274,9 @@ fn prepare<'a>(
     };
     if let Some(path) = a.load {
         restore(m, path)?;
+        if let Some(win) = native_window {
+            win.after_restore()?;
+        }
     }
     let serial = Serial {
         rx: m.take_com1().ok_or_else(|| error("COM1 already claimed"))?,
@@ -306,18 +300,22 @@ fn execute(
     mut m: Machine,
     a: &Args<'_>,
     forwards: Vec<PortForwardInfo>,
+    native_window: Option<Arc<X86NativeWindow>>,
+    agent_cursor: Arc<Mutex<AgentCursorState>>,
     quiesced: &mut Option<bool>,
 ) -> Result<u8> {
-    let (mut serial, window) = match prepare(&mut m, a) {
+    let (mut serial, window) = match prepare(&mut m, a, native_window.as_ref()) {
         Ok(prepared) => prepared,
         Err(e) => return combine(Err(e), close(m, quiesced)),
     };
     let handle = Arc::new(MachineControlHandle::new(m).with_forwards(forwards));
     let result = (|| {
         let escape = Arc::new(AtomicBool::new(false));
-        let handler = BootControlHandler::new(
+        let handler = BootControlHandler::with_native_window(
             handle.clone(),
             window,
+            native_window,
+            agent_cursor,
             &a.native,
             false,
             Arc::default(),
@@ -389,12 +387,23 @@ fn start(
     }
     let devices = super::devices::open(&a.devices)?;
     let forwards = super::devices::forwards(&devices);
+    let agent_cursor = Arc::new(Mutex::new(AgentCursorState::default()));
+    let native_window = (lib.is_some() && a.native.requested()).then(|| {
+        X86NativeWindow::new(
+            a.window_title.into(),
+            a.native.fullscreen,
+            a.native.hotkey.clone(),
+            a.control.is_some(),
+            agent_cursor.clone(),
+        )
+    });
+    let is_apple = a.apple.is_some();
     let mut m = machine(a)?;
-    attach(&mut m, a, lib)?;
-    if let Err(e) = super::devices::attach(devices, &mut m, &a.devices) {
+    attach(&mut m, a, lib, native_window.clone())?;
+    if let Err(e) = super::devices::attach(devices, &mut m, &a.devices, is_apple) {
         return combine(Err(e), close(m, quiesced));
     }
-    execute(m, a, forwards, quiesced)
+    execute(m, a, forwards, native_window, agent_cursor, quiesced)
 }
 
 pub fn run(mut a: Args<'_>) -> std::result::Result<ExitCode, AppError> {

@@ -164,6 +164,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_dns_replies_track_validated_peer_without_reconfiguring_mac() {
+        use crate::net::{DNS_IP, GATEWAY_MAC, GUEST_IP, build_udp_ipv4_frame};
+        use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+        use std::time::{Duration, Instant};
+
+        let timeout = Duration::from_secs(4);
+        let dns = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        dns.set_read_timeout(Some(timeout)).unwrap();
+        let mut stack = PreparedNetStack::bind(&NetConfig::default()).unwrap();
+        stack.host_dns = SocketAddrV4::new(Ipv4Addr::LOCALHOST, dns.local_addr().unwrap().port());
+        let mac = stack.guest_mac;
+        let net = stack.spawn().unwrap();
+        net.set_mac(mac).unwrap();
+        for (src, dst) in [([0; 6], [0; 6]), (mac, mac), ([2; 6], mac)] {
+            let query =
+                build_udp_ipv4_frame(src, GATEWAY_MAC, GUEST_IP, 51515, DNS_IP, 53, b"query");
+            net.send_frame(&query).unwrap();
+            let mut data = [0; 32];
+            let (n, peer) = dns.recv_from(&mut data).unwrap();
+            assert_eq!(&data[..n], b"query");
+            dns.send_to(b"answer", peer).unwrap();
+            let deadline = Instant::now() + timeout;
+            let reply = loop {
+                if let Some(frame) = net.receive_frame().unwrap() {
+                    break frame;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(
+                reply,
+                build_udp_ipv4_frame(GATEWAY_MAC, dst, DNS_IP, 53, GUEST_IP, 51515, b"answer")
+            );
+        }
+        net.shutdown().unwrap();
+    }
+
+    #[test]
     fn no_worker_retains_queues_after_join() {
         for explicit in [false, true] {
             let net = HostNet::bind(&NetConfig::default()).unwrap();

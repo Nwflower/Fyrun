@@ -1,8 +1,12 @@
 //! Platform-independent validation for the Q35 command.
+#[cfg(test)]
+mod tests;
+
 use super::{q35_plugin as plugin, q35_run};
 use crate::shared::cli_args::{AppError, EXIT_OK};
 use crate::shared::device_options::{Disk, disk};
 use fyrun_control::protocol::ControlEndpointSpec;
+use fyrun_devices::PciSlot;
 use fyrun_devices::pc::Window;
 use fyrun_host::IpcAddress;
 use fyrun_host::net::PortForwardSpec;
@@ -11,7 +15,8 @@ use std::{collections::HashSet, path::Path, process::ExitCode, time::Duration};
 
 const USAGE: &str = r"Usage: fyrun run [--arch x86_64|arm64] [options]
   --arch <x86_64|arm64>  Target guest arch (default x86_64; 'arm64' forwards to fyrun arm64)
-  --firmware-code <path> [--firmware-vars <path>]  OVMF with private VARS
+  --firmware-code <path> [--firmware-vars <path>]  OVMF, saves VARS on shutdown/reset
+  --firmware-vars-readonly  Keep changes in guest memory only
   --kernel <path> [--initrd <path>] [--cmdline <str>]  direct Linux bzImage
   Choose exactly one boot source, including when restoring state.
 
@@ -20,16 +25,19 @@ const USAGE: &str = r"Usage: fyrun run [--arch x86_64|arm64] [options]
   --mmio64-gib <GiB>     PCI64 window size (default extends to 64 TiB)
   --nvme <path>[,ro]     RAW or QCOW2 system disk (default writable)
   --nvme-opencore <path>[,ro]  OpenCore disk on a second NVMe controller at 00:0b.0
+  --nvme-extra <path>[,ro]  Additional NVMe disk, repeat up to four times (00:15..18)
   --virtio-blk <path>[,ro]  RAW or QCOW2 block disk (default writable)
   --xhci                 xHCI with boot keyboard and absolute tablet
   --virtio-net           disconnected Ethernet
-  --virtio-sound         output sink and silent input
+  --net-mac <MAC>        Nonzero unicast xx:xx:xx:xx:xx:xx for the Ethernet NIC
+  --virtio-sound         VirtIO Sound host playback and capture
   --vsock-cid <u64>      guest CID >= 3 (default 3 with --vsock-socket)
   --vsock-socket <path>  local packet socket or Windows named pipe
   --plugin-spec <path>   pinned stateless RDBP v1 worker JSON
   --gpu-dylib <path>     trusted native reims_vgpu ABI library
   --apple-profile <macpro7_1|imacpro1_1|imac19_1|macbookpro16_1|macos|darwin|skylake>
   --applesmc-osk <key>   Register Apple SMC with 64 ASCII bytes
+  --applesmc-osk-file <path>  Register Apple SMC from a 64-byte ASCII file
   --display <WxH>        GPU resolution (default 1280x720)
   --screenshot-out <path>  Publish final GPU frame to a new PNG
   --gpu-rom <path>       PCI option ROM, 1 byte to 16 MiB (requires native GPU)
@@ -37,7 +45,8 @@ const USAGE: &str = r"Usage: fyrun run [--arch x86_64|arm64] [options]
   --bootorder <paths>    Nonempty fw_cfg bootorder
   --profile <path>       Validate a JSON TuningProfile (up to 64 KiB)
   --port-forward <[127.0.0.1:]h:g>  NAT TCP forward, repeatable
-  --window               Open a VirtIO display window
+  --window               Open the guest display window
+  --window-title <title>  Override the window title (default Reims macOS or FyRun)
   --native-fullscreen    Borderless fullscreen (implies --window)
   --exit-hotkey <chord>  Publish native_exit_menu (implies --window)
   --control <stdio|pipe:\\.\pipe\<name>|unix:<path>>  local JSON-line RPC v1
@@ -54,6 +63,7 @@ pub struct Args<'a> {
     pub devices: crate::shared::device_options::Options<'a>,
     pub code: Option<&'a Path>,
     pub vars: Option<&'a Path>,
+    pub vars_readonly: bool,
     pub kernel: Option<&'a Path>,
     pub initrd: Option<&'a Path>,
     pub cmdline: Option<&'a str>,
@@ -62,6 +72,7 @@ pub struct Args<'a> {
     pub mmio64: Option<Window>,
     pub nvme: Option<Disk<'a>>,
     pub opencore: Option<Disk<'a>>,
+    pub extras: Vec<Disk<'a>>,
     pub blk: Option<Disk<'a>>,
     pub xhci: bool,
     pub net: bool,
@@ -72,6 +83,7 @@ pub struct Args<'a> {
     pub gpu: Option<&'a Path>,
     pub control: Option<ControlEndpointSpec>,
     pub native: crate::shared::native_mode::WindowArgs,
+    pub window_title: &'a str,
     pub apple: Option<fyrun_devices::pc::smbios::AppleProfile>,
     pub osk: Option<fyrun_devices::pc::smc::Osk>,
     pub display: Option<(u32, u32)>,
@@ -114,14 +126,22 @@ pub(super) fn control(value: &str) -> Result<IpcAddress, String> {
 }
 
 impl<'a> Args<'a> {
+    pub(super) fn nvme_disks(&self) -> impl Iterator<Item = (PciSlot, &Disk<'a>)> {
+        self.nvme
+            .iter()
+            .map(|d| (PciSlot::NvmeSystem, d))
+            .chain(self.opencore.iter().map(|d| (PciSlot::NvmeOpenCore, d)))
+            .chain(PciSlot::NVME_EXTRAS.into_iter().zip(&self.extras))
+    }
+
+    pub(super) fn disks(&self) -> impl Iterator<Item = &Disk<'a>> {
+        self.nvme_disks().map(|(_, d)| d).chain(&self.blk)
+    }
+
     pub(super) fn disk_pairs(&self) -> impl Iterator<Item = (&Disk<'a>, &Disk<'a>)> {
-        [
-            self.nvme.as_ref().zip(self.blk.as_ref()),
-            self.nvme.as_ref().zip(self.opencore.as_ref()),
-            self.blk.as_ref().zip(self.opencore.as_ref()),
-        ]
-        .into_iter()
-        .flatten()
+        self.disks()
+            .enumerate()
+            .flat_map(move |(i, a)| self.disks().skip(i + 1).map(move |b| (a, b)))
     }
 }
 
@@ -132,6 +152,16 @@ fn number(flag: &str, value: &str, unit: u64) -> Result<u64, String> {
         .filter(|n| *n > 0)
         .and_then(|n| n.checked_mul(unit))
         .ok_or_else(|| format!("invalid {flag}: {value} (expected a positive integer in range)"))
+}
+
+fn parse_osk(raw: &[u8], flag: &str) -> Result<fyrun_devices::pc::smc::Osk, String> {
+    let invalid = || format!("{flag} requires exactly 64 ASCII bytes");
+    if !raw.is_ascii() {
+        return Err(invalid());
+    }
+    Ok(fyrun_devices::pc::smc::Osk::new(
+        raw.try_into().map_err(|_| invalid())?,
+    ))
 }
 
 fn parse(args: &[String]) -> Result<Args<'_>, String> {
@@ -147,7 +177,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     let mut seen = HashSet::new();
     let mut it = args.iter().map(String::as_str);
     while let Some(flag) = it.next() {
-        if !seen.insert(flag) && flag != "--port-forward" {
+        if !seen.insert(flag) && !matches!(flag, "--port-forward" | "--nvme-extra") {
             return Err(format!("duplicate run option: {flag}"));
         }
         let mut value = || {
@@ -158,6 +188,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
         match flag {
             "--firmware-code" => a.code = Some(Path::new(value()?)),
             "--firmware-vars" => a.vars = Some(Path::new(value()?)),
+            "--firmware-vars-readonly" => a.vars_readonly = true,
             "--kernel" => a.kernel = Some(Path::new(value()?)),
             "--initrd" => a.initrd = Some(Path::new(value()?)),
             "--cmdline" => a.cmdline = Some(value()?),
@@ -172,9 +203,20 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
             "--mmio64-gib" => size = Some(number(flag, value()?, MemoryLayout::GIB)?),
             "--nvme" => a.nvme = Some(disk(value()?)?),
             "--nvme-opencore" => a.opencore = Some(disk(value()?)?),
+            "--nvme-extra" => {
+                if a.extras.len() == PciSlot::NVME_EXTRAS.len() {
+                    return Err("--nvme-extra supports at most four disks".into());
+                }
+                a.extras.push(disk(value()?)?);
+            }
             "--virtio-blk" => a.blk = Some(disk(value()?)?),
             "--xhci" => a.xhci = true,
             "--virtio-net" => a.net = true,
+            "--net-mac" => {
+                a.devices.net_mac = Some(
+                    fyrun_host::net::parse_mac(value()?).map_err(|e| e.replace("--mac", flag))?,
+                );
+            }
             "--virtio-sound" => a.sound = true,
             "--vsock-cid" => {
                 a.cid = Some(
@@ -210,14 +252,21 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
                 a.apple = Some(AppleProfile::new(model, 17));
             }
             "--applesmc-osk" => {
-                let raw = value()?;
-                let invalid = "--applesmc-osk requires exactly 64 ASCII bytes";
-                if !raw.is_ascii() {
-                    return Err(invalid.into());
+                if a.osk.is_some() {
+                    return Err("--applesmc-osk conflicts with --applesmc-osk-file".into());
                 }
-                a.osk = Some(fyrun_devices::pc::smc::Osk::new(
-                    raw.as_bytes().try_into().map_err(|_| invalid)?,
-                ));
+                a.osk = Some(parse_osk(value()?.as_bytes(), flag)?);
+            }
+            "--applesmc-osk-file" => {
+                if a.osk.is_some() {
+                    return Err("--applesmc-osk conflicts with --applesmc-osk-file".into());
+                }
+                let raw = crate::shared::device_options::binary(Path::new(value()?), flag, 66)?;
+                let trimmed = raw
+                    .strip_suffix(b"\r\n")
+                    .or_else(|| raw.strip_suffix(b"\n"))
+                    .unwrap_or(&raw);
+                a.osk = Some(parse_osk(trimmed, flag)?);
             }
             "--display" => a.display = Some(crate::shared::cli_args::parse_display(value()?)?),
             "--screenshot-out" => a.screenshot = Some(Path::new(value()?)),
@@ -248,6 +297,7 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
             "--profile" => a.profile = Some(crate::shared::device_options::profile(value()?)?),
             "--port-forward" => forwards.push(PortForwardSpec::parse(value()?)?),
             "--window" => a.native.enabled = true,
+            "--window-title" => a.window_title = value()?,
             "--native-fullscreen" => a.native.fullscreen = true,
             "--exit-hotkey" => a.native.set_hotkey(value()?)?,
             "--load-state" => a.load = Some(Path::new(value()?)),
@@ -259,6 +309,13 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
             _ if a.devices.parse(flag, value)? => {}
             _ => return Err(format!("unknown run option: {flag}")),
         }
+    }
+    if a.window_title.is_empty() {
+        a.window_title = if a.apple.is_some() {
+            "Reims macOS"
+        } else {
+            "FyRun"
+        };
     }
     validate_display(&a)?;
     configure_channels(&mut a, forwards, control_addr, plugin_path)?;
@@ -299,6 +356,10 @@ fn configure_channels(
     }
     if a.devices.network.is_some() && a.net {
         return Err("--net-mode conflicts with --virtio-net".into());
+    }
+    if let (Some(net), Some(mac)) = (&mut a.devices.network, a.devices.net_mac) {
+        net.guest_mac = mac;
+        net.validate().map_err(|e| format!("--net-mac: {e}"))?;
     }
     a.devices
         .validate(&[a.socket.as_ref(), control_addr.as_ref()])?;
@@ -345,6 +406,9 @@ fn validate_boot(a: &Args<'_>) -> Result<(), String> {
     }
     if a.vars.is_some() && a.code.is_none() {
         return Err("--firmware-vars requires --firmware-code".into());
+    }
+    if a.vars_readonly && a.vars.is_none() {
+        return Err("--firmware-vars-readonly requires --firmware-vars".into());
     }
     if (a.initrd.is_some() || a.cmdline.is_some()) && a.kernel.is_none() {
         return Err("--initrd and --cmdline require --kernel".into());

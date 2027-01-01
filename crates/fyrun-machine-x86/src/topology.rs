@@ -122,13 +122,10 @@ impl Topology {
             .then_some(Bar::BAR2_REGION_SIZE)
             .into_iter()
             .chain([fyrun_gpu_reims::BAR5_SIZE, Bar::BAR4_DOORBELLS_SIZE])
-            .chain([BAR_SIZE; 11])
-            .chain([
-                NVME_BAR0_SIZE,
-                NVME_BAR0_SIZE,
-                XHCI_BAR0_SIZE,
-                Bar::BAR0_REGISTERS_SIZE,
-            ])
+            // Net, four block, two sound, GPU, two input, RNG, vsock, FS and console.
+            .chain([BAR_SIZE; 14])
+            .chain([NVME_BAR0_SIZE; 2 + fyrun_devices::PciSlot::NVME_EXTRAS.len()])
+            .chain([XHCI_BAR0_SIZE, Bar::BAR0_REGISTERS_SIZE])
             .chain(wireless.then_some(fyrun_devices::wireless::BAR_SIZE))
         {
             let Some(i) = gaps

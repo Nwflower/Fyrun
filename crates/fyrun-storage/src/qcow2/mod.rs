@@ -17,6 +17,11 @@ mod alloc;
 mod cache;
 mod compact;
 mod graph;
+mod l2;
+mod map;
+use map::Mapped;
+mod update;
+use l2::{Entry, Kind};
 pub(crate) mod header;
 pub mod img;
 pub(crate) mod snap;
@@ -64,7 +69,7 @@ pub struct Qcow2Backend {
     image: ImageFile,
     caps: BlockCaps,
     header: Header,
-    backing: Option<Box<dyn BlockBackend>>,
+    backing: Option<Box<dyn Mapped>>,
     state: RwLock<State>,
     cache: Mutex<Cache>,
 }
@@ -155,7 +160,7 @@ impl Qcow2Backend {
         let (alloc, metadata) = if writable || h.snapshots != 0 {
             drop(tables.metadata);
             let mut allocator = Allocator::load(&file, &h, &tables.refs)?;
-            allocator.validate(&file, &h, &l1, len, &snapshots)?;
+            allocator.validate(&file, &h, &l1, len, &snapshots, false)?;
             (writable.then_some(allocator), Vec::new())
         } else {
             (None, tables.metadata)
@@ -194,21 +199,26 @@ impl Qcow2Backend {
         })
     }
 
-    fn mapping(&self, state: &State, guest: u64) -> Result<(usize, u64, usize, u64), VmmError> {
+    fn mapping(&self, state: &State, guest: u64) -> Result<(usize, u64, usize, Entry), VmmError> {
         let c = self.header.cluster;
         let n = guest / c;
-        let i = (n / (c / 8)) as usize;
-        let j = (n % (c / 8)) as usize;
+        let i = (n / self.header.entries()) as usize;
+        let j = (n % self.header.entries()) as usize * self.header.stride();
         let table = state.l1[i] & OFFSET;
-        let entry = if table == 0 {
-            0
-        } else {
-            let value = self
-                .cache
-                .lock()
-                .map_err(|_| invalid("cache poisoned"))?
-                .get(&self.image.file, table, j)?;
-            let host = self.header.descriptor(value, true, state.len)?;
+        if table == 0 {
+            return Ok((i, table, j, Entry::default()));
+        }
+        let mut cache = self.cache.lock().map_err(|_| invalid("cache poisoned"))?;
+        let entry = Entry {
+            word: cache.get(&self.image.file, table, j)?,
+            bitmap: if self.header.extended() {
+                cache.get(&self.image.file, table, j + 1)?
+            } else {
+                0
+            },
+        };
+        entry.validate(&self.header, state.len)?;
+        for host in entry.hosts(c) {
             if host == table
                 || (host != 0
                     && state.alloc.is_none()
@@ -220,24 +230,46 @@ impl Qcow2Backend {
             {
                 return Err(invalid("data overlaps metadata"));
             }
-            value
-        };
+        }
         Ok((i, table, j, entry))
     }
 
     fn read_part(
         &self,
         state: &State,
-        entry: u64,
+        entry: Entry,
+        mut guest: u64,
+        mut dst: &mut [u8],
+    ) -> Result<(), VmmError> {
+        let c = self.header.cluster;
+        if entry.compressed() {
+            let data = entry.inflate(c, state.len, |at, buf| self.image.read(at, buf))?;
+            let pos = (guest % c) as usize;
+            dst.copy_from_slice(&data[pos..pos + dst.len()]);
+            return Ok(());
+        }
+        while !dst.is_empty() {
+            let n = dst.len().min(entry.run(&self.header, guest) as usize);
+            let (part, rest) = dst.split_at_mut(n);
+            self.read_run(state, entry, guest, part)?;
+            guest += n as u64;
+            dst = rest;
+        }
+        Ok(())
+    }
+
+    fn read_run(
+        &self,
+        state: &State,
+        entry: Entry,
         guest: u64,
         dst: &mut [u8],
     ) -> Result<(), VmmError> {
-        let host = entry & OFFSET;
-        if entry & ZERO != 0 {
+        let kind = entry.kind(&self.header, guest);
+        if kind == Kind::Zero {
             dst.fill(0);
-            return Ok(());
-        }
-        if host != 0 {
+        } else if kind == Kind::Data {
+            let host = entry.host();
             let at = host + guest % self.header.cluster;
             // Only the final physical data cluster can have a short tail.
             let n = dst.len().min(state.len.saturating_sub(at) as usize);
@@ -259,7 +291,11 @@ impl Qcow2Backend {
 
     fn begin(&self, state: &mut State) -> Result<(), VmmError> {
         if !state.dirty && self.header.version == 3 {
-            write_all_at(&self.image.file, 72, &1u64.to_be_bytes())?;
+            write_all_at(
+                &self.image.file,
+                72,
+                &(self.header.features | 1).to_be_bytes(),
+            )?;
             self.image.file.sync_data().map_err(io_error)?;
         }
         state.dirty = true;
@@ -283,15 +319,16 @@ impl Qcow2Backend {
                 let state = self.state.read().map_err(|_| invalid("state poisoned"))?;
                 state.check()?;
                 let (_, _, _, entry) = self.mapping(&state, at)?;
-                let pos = (entry & OFFSET) + at % c;
-                if entry & COPIED != 0
-                    && entry & ZERO == 0
+                let pos = entry.host() + at % c;
+                if entry.word & COPIED != 0
+                    && entry.kind(&self.header, at) == Kind::Data
+                    && n <= entry.run(&self.header, at)
                     && pos + n <= state.len
                     && state
                         .alloc
                         .as_ref()
                         .ok_or_else(read_only)?
-                        .count(entry & OFFSET)?
+                        .count(entry.host())?
                         == 1
                 {
                     self.image.write(pos, data)?;
@@ -306,81 +343,6 @@ impl Qcow2Backend {
                 return Err(e);
             }
             done += n;
-        }
-        Ok(())
-    }
-
-    fn update(&self, s: &mut State, at: u64, n: u64, src: Option<&[u8]>) -> Result<(), VmmError> {
-        let (i, mut table, j, old) = self.mapping(s, at)?;
-        let h = &self.header;
-        let c = h.cluster;
-        let start = at - at % c;
-        let whole = at == start && n == (h.size - start).min(c);
-        let host = old & OFFSET;
-        if src.is_none() && host == 0 && (old & ZERO != 0 || self.backing.is_none()) {
-            return Ok(());
-        }
-        self.begin(s)?;
-        let file = &self.image.file;
-        let alloc = s.alloc.as_mut().ok_or_else(read_only)?;
-        if table == 0 || alloc.count(table)? > 1 {
-            let mut bytes = zeros(c as usize)?;
-            let old_table = table;
-            if old_table != 0 {
-                // Shared tables are clean and immutable. Copying a table moves
-                // the active slots without adding any references to their data.
-                crate::raw::read_exact_at(file, old_table, &mut bytes)?;
-            }
-            table = alloc.allocate(file, h, &mut s.len, &bytes)?;
-            if old_table != 0 {
-                alloc.move_slots(old_table, table, &bytes);
-                alloc.decrement(old_table)?;
-            }
-            s.l1[i] = table | COPIED;
-            s.changed.insert(i);
-        }
-        let new = if src.is_none() && whole && (h.version == 3 || self.backing.is_none()) {
-            if self.backing.is_some() { ZERO } else { 0 }
-        } else {
-            let mut buf;
-            let payload = if let Some(bytes) = src.filter(|b| b.len() == c as usize) {
-                bytes
-            } else {
-                buf = zeros(c as usize)?;
-                if !whole {
-                    self.read_part(s, old, start, &mut buf)?;
-                }
-                let part = &mut buf[(at - start) as usize..(at - start + n) as usize];
-                if let Some(bytes) = src {
-                    part.copy_from_slice(bytes);
-                } else {
-                    part.fill(0);
-                }
-                &buf
-            };
-            let alloc = s.alloc.as_mut().ok_or_else(read_only)?;
-            if host != 0 && alloc.count(host)? == 1 {
-                write_all_at(file, host, payload)?;
-                s.len = s.len.max(host + c);
-                host | COPIED
-            } else {
-                alloc.allocate(file, h, &mut s.len, payload)? | COPIED
-            }
-        };
-        let mut cache = self.cache.lock().map_err(|_| invalid("cache poisoned"))?;
-        cache.set(file, table, j, new)?;
-        if host != 0
-            && host != new & OFFSET
-            && let Some(slot) = s
-                .alloc
-                .as_mut()
-                .ok_or_else(read_only)?
-                .unlink(host, table + j as u64 * 8)?
-        {
-            let other = slot - slot % c;
-            let index = ((slot % c) / 8) as usize;
-            let value = cache.get(file, other, index)?;
-            cache.set(file, other, index, value | COPIED)?;
         }
         Ok(())
     }
@@ -404,7 +366,7 @@ impl Qcow2Backend {
         s.alloc.as_mut().ok_or_else(read_only)?.release(file)?;
         sync()?;
         if self.header.version == 3 {
-            write_all_at(file, 72, &0u64.to_be_bytes())?;
+            write_all_at(file, 72, &self.header.features.to_be_bytes())?;
             sync()?;
         }
         s.changed.clear();

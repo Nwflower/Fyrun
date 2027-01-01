@@ -291,3 +291,43 @@ fn reset_reports_close_failure_to_host_and_acknowledges_guest() {
     post_period(&g, Output);
     assert_eq!(*a.sizes.lock().unwrap(), [1764, 1764]);
 }
+
+#[test]
+fn qemu_compatible_config_info_padding_eventq_and_tx_status() {
+    for dir in [Input, Output] {
+        let g = Guest::sound(Audio::new(dir));
+        g.start();
+        assert_eq!(g.d.config_read(0x2e, 2).unwrap(), 0x1100);
+        assert_eq!(read(&g.d, DEVICE + 12, 4), 0);
+        // Zero-count info queries for jacks, PCM streams, and chmaps succeed.
+        assert_eq!(g.submit(0, &words(&[0x001, 0, 0, 32]), 4), words(&[OK]));
+        assert_eq!(g.submit(0, &words(&[0x100, 0, 0, 32]), 4), words(&[OK]));
+        assert_eq!(g.submit(0, &words(&[0x200, 0, 0, 32]), 4), words(&[OK]));
+        // Oversized PCM_INFO stride pads trailing bytes with zero.
+        let wide = g.submit(0, &words(&[0x100, 0, 1, 40]), 44);
+        assert_eq!(wide.len(), 44);
+        assert_eq!(&wide[..4], words(&[OK]));
+        assert_eq!(&wide[36..], [0; 8]);
+        // Non-empty or tiny eventq buffers never fault the device.
+        g.desc(base(1), 0x8000, 4, 0, 0);
+        g.post(1, 0);
+        g.kick(1);
+        assert_eq!(read(&g.d, 20, 1) & 0x40, 0);
+    }
+
+    let a = Audio::new(Output);
+    let g = Guest::sound(a.clone());
+    g.start();
+    // SET_PARAMS ignores non-zero trailing padding byte.
+    let mut set = params(1920, 2, 19, 7);
+    set[23] = 0xab;
+    assert_eq!(g.submit(0, &set, 4), words(&[OK]));
+    command(&g, 0x102);
+    command(&g, 0x104);
+    // TX response buffer larger than 8 bytes writes status at offset 0.
+    let mut tx = words(&[0]);
+    tx.extend(vec![0x55; 1920]);
+    let status = g.submit(2, &tx, 16);
+    assert_eq!(status, words(&[OK, 0]));
+    assert_eq!(*a.played.lock().unwrap(), vec![0x55; 1920]);
+}

@@ -5,6 +5,8 @@ mod passthrough_types;
 pub mod usbfs;
 #[cfg(windows)]
 pub mod winusb;
+#[cfg(windows)]
+pub mod winusb_enum;
 pub use cable::{VirtualUsbCableGadget, VirtualUsbCableHost};
 pub use passthrough_types::*;
 

@@ -62,7 +62,8 @@ impl Model {
         let ctrl = match self {
             Self::Nvme(caps) => {
                 return section.validate(
-                    NvmeController::new(ram, Arc::new(Geometry(caps)), irq, gsi)?,
+                    NvmeController::new(ram, Arc::new(Geometry(caps)), irq, gsi)?
+                        .for_slot(section.slot)?,
                     r,
                     bars,
                 );

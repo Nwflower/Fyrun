@@ -209,7 +209,7 @@ fn reject_malformed_or_unsupported_metadata_without_writing() {
     disk.write_at(0, &[5; 512]).unwrap();
     drop(disk);
     let original = fs::read(&path).unwrap();
-    for (at, value) in [(35, 1), (79, 4), (79, 16), (99, 3), (4 * 4096, 64)] {
+    for (at, value) in [(35, 1), (79, 4), (79, 32), (99, 3)] {
         let mut bytes = original.clone();
         bytes[at] = value;
         fs::write(&path, &bytes).unwrap();
@@ -217,6 +217,13 @@ fn reject_malformed_or_unsupported_metadata_without_writing() {
             Qcow2Backend::open_read_write(&path),
             Err(VmmError::Unsupported(_))
         ));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    for (at, value) in [(79, 16), (4 * 4096, 192)] {
+        let mut bytes = original.clone();
+        bytes[at] = value;
+        fs::write(&path, &bytes).unwrap();
+        assert!(Qcow2Backend::open_read_write(&path).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
     let mut bad = original;

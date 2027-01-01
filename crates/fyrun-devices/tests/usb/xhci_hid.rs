@@ -36,6 +36,7 @@ fn descriptor_control_stages_short_data_and_status() {
     control(&f, EP0 + 96, [0x81, 6, 0, 0x22, 0, 0, 128, 0], DATA + 128);
     write(&h, DB + 4, 1);
     assert_eq!(f.bytes::<8>(DATA), [18, 1, 0, 2, 0, 0, 0, 64]);
+    assert_eq!(f.bytes::<4>(DATA + 8), [0x27, 0x06, 1, 0]);
     assert_eq!(f.dword(EVENTS + 3 * 16 + 8), (13 << 24) | 46);
     assert_eq!(f.qword(EVENTS + 3 * 16), EP0 + 16);
     assert_eq!(f.qword(EVENTS + 4 * 16), EP0 + 32);

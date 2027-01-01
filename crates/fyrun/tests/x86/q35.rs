@@ -61,76 +61,9 @@ impl Drop for Rig {
     }
 }
 
-#[test]
-fn run_usage_and_validation() {
-    let r = Rig::new();
-    for flag in ["--help", "-h"] {
-        let help = r.check(&["run", flag], 0);
-        for text in [
-            "fyrun run",
-            "--firmware-code",
-            "--kernel",
-            "--control",
-            "--gpu-dylib",
-        ] {
-            assert!(help.contains(text), "{help}");
-        }
-    }
-    r.check(&["run"], 2);
-    r.check(&["run", "--firmware-code", "fw", "--initrd", "rd"], 2);
-    r.check(&["run", "--firmware-code", "fw", "--cmdline", "cmd"], 2);
-    for (flag, value) in [
-        ("--cpus", "0"),
-        ("--cpus", "65"),
-        ("--memory-mib", "0"),
-        ("--memory-mib", "17592186044416"),
-        ("--mmio64-gib", "17179869183"),
-        ("--timeout-secs", "0"),
-        ("--control", "stdio:invalid"),
-        ("--control", "pipe:remote"),
-        ("--control", r"pipe:\\.\pipe\"),
-        ("--control", "unix:"),
-        ("--firmware-code", "code"),
-        ("--firmware-vars", "vars"),
-        ("--nvme", ",ro"),
-        ("--virtio-blk", "disk,rw"),
-        ("--expect", ""),
-    ] {
-        r.check(&["run", "--kernel", "kernel", flag, value], 2);
-    }
-    r.check(&["run", "--kernel", "k", "--cpus", "1", "--cpus", "2"], 2);
-    r.check(&["run", "--kernel", "--xhci"], 2);
-    r.check(
-        &[
-            "run",
-            "--kernel",
-            "k",
-            "--nvme",
-            "disk",
-            "--virtio-blk",
-            "disk,ro",
-        ],
-        2,
-    );
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    assert!(
-        r.check(&["run", "--kernel", "k", "--gpu-dylib", "missing.dll"], 1)
-            .contains("--gpu-dylib")
-    );
-    #[cfg(not(all(windows, target_arch = "x86_64")))]
-    r.check(
-        &[
-            "run",
-            "--kernel",
-            "k",
-            "--cpus",
-            "64",
-            "--control",
-            "unix:local.sock",
-        ],
-        3,
-    );
-}
+mod options;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod vars;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod whp {
@@ -222,6 +155,7 @@ mod whp {
             code,
             "--firmware-vars",
             vars,
+            "--firmware-vars-readonly",
             "--nvme",
             "system.qcow2",
             "--xhci",
@@ -352,7 +286,7 @@ mod whp {
         );
         let r = Rig::new();
         let mut base = vec!["run", "--firmware-code", code, "--firmware-vars", vars];
-        base.push("--quiet-serial");
+        base.extend(["--firmware-vars-readonly", "--quiet-serial"]);
         let mut snap = String::new();
         for attempt in 0..5 {
             let next = format!("shell-{attempt}");

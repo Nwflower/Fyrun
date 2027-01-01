@@ -163,7 +163,7 @@ impl Directory {
                 },
             };
             let size = record.disk_size(h.size);
-            let coverage = h.cluster * (h.cluster / 8);
+            let coverage = h.cluster * h.entries();
             if size == 0
                 || size > 64 << 40
                 || !size.is_multiple_of(512)

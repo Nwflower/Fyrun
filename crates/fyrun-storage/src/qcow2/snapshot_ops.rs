@@ -116,7 +116,7 @@ impl Qcow2Backend {
         use super::header::{MAX_L1_ENTRIES, cluster_size, reserved};
         let old_size = self.header.size;
         let c = cluster_size(new_size, self.header.cluster.trailing_zeros())?;
-        let needed = new_size.div_ceil(c * (c / 8));
+        let needed = new_size.div_ceil(c * self.header.entries());
         if new_size < old_size {
             return Err(VmmError::Unsupported("QCOW2 shrink unsupported"));
         }
@@ -129,7 +129,7 @@ impl Qcow2Backend {
         }
         self.quiesce(&mut state)?;
         // Imported active roots may store VM state beyond the last disk L1 slot.
-        let disk_slots = old_size.div_ceil(c * (c / 8)) as usize;
+        let disk_slots = old_size.div_ceil(c * self.header.entries()) as usize;
         if state.l1[disk_slots..].iter().any(|&slot| slot != 0) {
             return Err(VmmError::Unsupported("QCOW2 grow over saved VM state"));
         }
@@ -199,7 +199,7 @@ impl Qcow2Backend {
         let mut root = record.root(&self.image.file)?;
         if size < self.header.size {
             // A pre-growth disk snapshot restores into the current capacity.
-            let coverage = self.header.cluster * (self.header.cluster / 8);
+            let coverage = self.header.cluster * self.header.entries();
             root.truncate(size.div_ceil(coverage) as usize);
             root.resize(self.header.size.div_ceil(coverage) as usize, 0);
         }

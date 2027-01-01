@@ -185,7 +185,10 @@ impl Tcp {
                 continue;
             };
             if let Err(e) = result.and_then(|stream| self.attach(key, stream, true)) {
+                key.trace_gateway("dial failed");
                 link.error(VmmError::Device(format!("TCP connect {key:?}: {e}")));
+            } else {
+                key.trace_gateway("dial connected");
             }
             // Bind the listening socket to THIS tuple before another completion for
             // the same destination. Failed dials instead replay with no listener.

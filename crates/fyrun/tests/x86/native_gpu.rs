@@ -58,6 +58,7 @@ fn native_gpu_gop_screenshot_and_final_quiesce() {
         .arg(env::var_os("REIMS_TEST_OVMF_CODE").unwrap())
         .arg("--firmware-vars")
         .arg(env::var_os("REIMS_TEST_OVMF_VARS").unwrap())
+        .arg("--firmware-vars-readonly")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(fs::File::create(dir.join("err")).unwrap());

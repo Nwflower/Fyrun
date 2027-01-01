@@ -9,8 +9,10 @@ use fyrun_storage::{
     inspect_image,
     qcow2_img::{compact_qcow2, detect},
 };
+use serde::Serialize;
 use serde_json::json;
 use std::{fs, path::Path};
+use std::{fs::File, io::Read};
 
 /// The storage create API always enforces OverlayDirectory. Validate the base
 /// with WithinRoot, then set the backing metadata on an unpublished empty image.
@@ -86,6 +88,7 @@ pub(super) fn create_rooted(
 pub(super) fn run(sub: &str, args: &[String]) -> Result<(), AppError> {
     match sub {
         "check" => check(args),
+        "map" => map(args),
         "snapshot" => snapshot(args),
         "rebase" => rebase(args),
         "resize" => {
@@ -270,4 +273,168 @@ pub(super) fn compact(
             .map_err(|e| at("permissions", dst, e))?;
     }
     staged.commit()
+}
+
+#[derive(Serialize)]
+struct InfoJson {
+    format: &'static str,
+    virtual_size: u64,
+    file_size: u64,
+    cluster_size: Option<u64>,
+    version: Option<u32>,
+    backing_file: Option<String>,
+    allocated_clusters: u64,
+}
+fn read_qcow2_version(path: &Path) -> Result<u32, AppError> {
+    let mut file = File::open(path).map_err(|e| at("open", path, e))?;
+    let mut hdr = [0u8; 8];
+    file.read_exact(&mut hdr).map_err(|e| at("read", path, e))?;
+    Ok(u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]))
+}
+
+fn inspect(path: &Path) -> Result<InfoJson, AppError> {
+    let out = if fyrun_storage::vmdk::detect(path).map_err(|e| at("detect", path, e))? {
+        let image = fyrun_storage::vmdk::Image::open(path).map_err(|e| at("inspect", path, e))?;
+        let cluster_size = image.grain_size();
+        InfoJson {
+            format: "vmdk",
+            virtual_size: image.size(),
+            file_size: image.file_size(),
+            cluster_size,
+            version: None,
+            backing_file: None,
+            allocated_clusters: image.file_size().div_ceil(cluster_size.unwrap_or(512)),
+        }
+    } else {
+        let info = fyrun_storage::qcow2_img::inspect_for_maintenance(path)
+            .map_err(|e| at("inspect", path, e))?;
+        let version = (info.format == DiskFormat::Qcow2V3)
+            .then(|| read_qcow2_version(path))
+            .transpose()?;
+        InfoJson {
+            format: format_name(info.format),
+            virtual_size: info.virtual_size,
+            file_size: if version.is_some() {
+                fs::metadata(path).map_err(|e| at("stat", path, e))?.len()
+            } else {
+                info.virtual_size
+            },
+            cluster_size: version.map(|_| info.cluster_size),
+            version,
+            backing_file: info.backing_file.map(|p| p.to_string_lossy().into_owned()),
+            allocated_clusters: info.allocated_clusters,
+        }
+    };
+    Ok(out)
+}
+
+pub(super) fn info(path: &Path, json: bool) -> Result<(), AppError> {
+    let out = inspect(path)?;
+    if json {
+        let text = serde_json::to_string_pretty(&out).map_err(|e| at("json", path, e))?;
+        println!("{text}");
+    } else {
+        println!("format: {}", out.format);
+        println!("virtual_size: {}", out.virtual_size);
+        println!("file_size: {}", out.file_size);
+        if let Some(n) = out.cluster_size {
+            println!("cluster_size: {n}");
+        }
+        if let Some(v) = out.version {
+            println!("version: {v}");
+        }
+        if let Some(b) = out.backing_file {
+            println!("backing_file: {b}");
+        }
+        println!("allocated_clusters: {}", out.allocated_clusters);
+    }
+    Ok(())
+}
+
+fn map(args: &[String]) -> Result<(), AppError> {
+    let (path, json, _) = report_args(args, false)?;
+    let rows = fyrun_storage::qcow2_img::map_image(path).map_err(|e| at("map", path, e))?;
+    if json {
+        println!("[");
+        for (i, r) in rows.iter().enumerate() {
+            let row = json!({"start":r.start,"length":r.length,"depth":r.depth,
+                "zero":r.zero,"data":r.data,"present":r.present});
+            let comma = if i + 1 == rows.len() { "" } else { "," };
+            println!("{row}{comma}");
+        }
+        println!("]");
+    } else {
+        println!("START\tLENGTH\tDEPTH\tZERO\tDATA\tPRESENT");
+        for r in rows {
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                r.start, r.length, r.depth, r.zero, r.data, r.present
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../../fyrun-storage/tests/common/vmdk.rs"]
+mod vmdk_fixture;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::img;
+    use fyrun_testkit::x86::OwnedTempDir;
+
+    #[test]
+    fn import_sparse_and_stream_optimized_as_qcow2() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.debug/tmp");
+        let temp = OwnedTempDir::create(&root, "img-import").unwrap();
+        let source = temp.path().join("disk.vmdk");
+        let output = temp.path().join("result.qcow2");
+        let src = source.to_str().unwrap();
+        let dst = output.to_str().unwrap();
+        let run = |args: &[&str]| {
+            img::run(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|_| ())
+        };
+        for stream in [false, true] {
+            fs::write(&source, vmdk_fixture::sparse(stream)).unwrap();
+            let info = inspect(&source).unwrap();
+            assert_eq!(
+                (info.format, info.virtual_size, info.cluster_size),
+                ("vmdk", 1024, Some(512))
+            );
+            run(&["info", "--json", src]).unwrap();
+            run(&[
+                "convert",
+                "-f",
+                "vmdk",
+                "-O",
+                "qcow2",
+                "--overwrite",
+                src,
+                dst,
+            ])
+            .unwrap();
+            let disk = Qcow2Backend::open_read_only(&output).unwrap();
+            let mut bytes = [0; 1024];
+            disk.read_at(0, &mut bytes).unwrap();
+            assert_eq!(bytes, [[b'Z'; 512], [0; 512]].concat().as_slice());
+            assert!(run(&["convert", "--overwrite", "-O", "raw", src, src]).is_err());
+        }
+        let flat = temp.path().join("flat");
+        fs::write(&flat, [1; 512]).unwrap();
+        fs::write(&source, "# Disk DescriptorFile\nRW 1 FLAT \"flat\" 0\n").unwrap();
+        assert!(
+            run(&[
+                "convert",
+                "--overwrite",
+                "-O",
+                "raw",
+                src,
+                flat.to_str().unwrap()
+            ])
+            .is_err()
+        );
+        assert_eq!(fs::read(&flat).unwrap(), [1; 512]);
+    }
 }

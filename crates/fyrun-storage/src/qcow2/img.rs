@@ -19,6 +19,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use super::map::{ImageExtent, map_image};
 pub use compact::compact_qcow2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +35,15 @@ pub struct ImageInfo {
 
 /// Identify the container even when subsequent metadata validation fails.
 pub fn detect(path: &Path) -> Result<DiskFormat, VmmError> {
-    let (file, _) = open_image(path, false)?;
+    if crate::raw::device_path(path) {
+        return Ok(DiskFormat::RawSparse);
+    }
+    let (file, len) = open_image(path, false)?;
+    if crate::vmdk::probe(&file, len)? {
+        return Err(VmmError::Unsupported(
+            "VMDK is import-only; use img info or img convert",
+        ));
+    }
     let mut magic = [0; 4];
     read_exact_at(&file, 0, &mut magic)?;
     Ok(if u32::from_be_bytes(magic) == MAGIC {
@@ -49,7 +58,7 @@ pub(crate) fn open_backing(
     name: &Path,
     format: Option<DiskFormat>,
     chain: &mut Chain,
-) -> Result<Box<dyn BlockBackend>, VmmError> {
+) -> Result<Box<dyn super::Mapped>, VmmError> {
     backing_name(name, chain.root.is_some())?;
     let parent = overlay
         .parent()
@@ -91,6 +100,17 @@ pub fn inspect_for_maintenance(path: impl AsRef<Path>) -> Result<ImageInfo, VmmE
 
 fn inspect(path: &Path, offline: bool) -> Result<ImageInfo, VmmError> {
     let format = detect(path)?;
+    if crate::raw::device_path(path) {
+        let disk = RawImageBackend::open_read_only(path, 512)?;
+        let virtual_size = disk.caps().capacity_bytes;
+        return Ok(ImageInfo {
+            format,
+            virtual_size,
+            cluster_size: 512,
+            backing_file: None,
+            allocated_clusters: virtual_size / 512,
+        });
+    }
     let (file, len) = open_image(path, false)?;
     match format {
         DiskFormat::Qcow2V3 => {
@@ -102,7 +122,7 @@ fn inspect(path: &Path, offline: bool) -> Result<ImageInfo, VmmError> {
             let mut alloc = Allocator::load(&file, &h, &tables.refs)?;
             if h.snapshots != 0 {
                 let directory = snap::Directory::read(&file, &h, len, offline)?;
-                alloc.validate(&file, &h, &tables.l1, len, &directory)?;
+                alloc.validate(&file, &h, &tables.l1, len, &directory, false)?;
             }
             Ok(ImageInfo {
                 format,
@@ -137,11 +157,16 @@ pub struct Qcow2CheckReport {
     pub errors: Vec<String>,
 }
 
-pub(super) fn validate_graph(file: &File, len: u64, h: &Header) -> Result<u64, VmmError> {
+pub(super) fn validate_graph(
+    file: &File,
+    len: u64,
+    h: &Header,
+    verify_compression: bool,
+) -> Result<u64, VmmError> {
     let tables = h.tables(file, len)?;
     let directory = snap::Directory::read(file, h, len, true)?;
     let mut alloc = Allocator::load(file, h, &tables.refs)?;
-    alloc.validate(file, h, &tables.l1, len, &directory)?;
+    alloc.validate(file, h, &tables.l1, len, &directory, verify_compression)?;
     Ok(alloc.allocated())
 }
 
@@ -155,7 +180,7 @@ impl Qcow2Backend {
             report.cluster_size = h.cluster;
             report.snapshot_count = h.snapshots;
             report.backing_file = h.backing.clone();
-            validate_graph(&file, len, &h)
+            validate_graph(&file, len, &h, true)
         });
         match result {
             Ok(count) => {
@@ -199,18 +224,18 @@ impl Qcow2Backend {
         {
             return Err(invalid("invalid backing format"));
         }
-        validate_graph(&file, len, &h)?;
+        validate_graph(&file, len, &h, false)?;
         let mut head = zeros(h.cluster as usize)?;
         read_exact_at(&file, 0, &mut head)?;
         rewrite_backing(&mut head, bytes, backing_format)?;
         h.clear_autoclear(&file)?;
         head[88..96].fill(0);
-        put64(&mut head, 72, 1);
-        write_all_at(&file, 72, &1u64.to_be_bytes())?;
+        put64(&mut head, 72, h.features | 1);
+        write_all_at(&file, 72, &(h.features | 1).to_be_bytes())?;
         file.sync_all().map_err(io_error)?;
         write_all_at(&file, 0, &head)?;
         file.sync_all().map_err(io_error)?;
-        write_all_at(&file, 72, &[0; 8])?;
+        write_all_at(&file, 72, &h.features.to_be_bytes())?;
         file.sync_all().map_err(io_error)
     }
 }
@@ -315,9 +340,25 @@ pub fn create_qcow2(
     cluster_bits: u32,
     backing_file: Option<&Path>,
 ) -> Result<(), VmmError> {
+    create_layout(
+        path.as_ref(),
+        virtual_size,
+        cluster_bits,
+        backing_file,
+        false,
+    )
+}
+
+pub(super) fn create_layout(
+    path: &Path,
+    virtual_size: u64,
+    cluster_bits: u32,
+    backing_file: Option<&Path>,
+    extended: bool,
+) -> Result<(), VmmError> {
     let c = cluster_size(virtual_size, cluster_bits)?;
     let data = virtual_size.div_ceil(c);
-    let entries = data.div_ceil(c / 8);
+    let entries = data.div_ceil(c / if extended { 16 } else { 8 });
     if entries > MAX_L1_ENTRIES {
         return Err(VmmError::Unsupported("QCOW2 L1 table size"));
     }
@@ -326,7 +367,6 @@ pub fn create_qcow2(
     let refs = 1 + l1_clusters;
     let first = refs + tables;
     let metadata = first + blocks;
-    let path = path.as_ref();
     let mut head = zeros(c as usize)?;
     put32(&mut head, 0, MAGIC);
     put32(&mut head, 4, 3);
@@ -336,6 +376,9 @@ pub fn create_qcow2(
     put64(&mut head, 40, c);
     put64(&mut head, 48, refs * c);
     put32(&mut head, 56, tables as u32);
+    if extended {
+        put64(&mut head, 72, 16);
+    }
     put32(&mut head, 96, 4);
     put32(&mut head, 100, 104);
     if let Some(name) = backing_file {

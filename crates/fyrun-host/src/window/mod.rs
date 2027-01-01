@@ -31,6 +31,31 @@ pub use overlay::{FrameDedup, blend_pixel_bgra, draw_agent_cursor_bgra, rgba_to_
 /// Maximum absolute coordinate reported by the VirtIO tablet input device (`0..=32767`).
 pub const TABLET_ABS_MAX: u32 = 32_767;
 
+/// Best-effort native window title update for a Win32 HWND owned by a native GPU library.
+#[cfg(windows)]
+pub fn set_window_title(hwnd: u64, title: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowTextW;
+
+    if hwnd == 0 || title.is_empty() {
+        return;
+    }
+    let wide: Vec<u16> = OsStr::new(title)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `hwnd` is a live native HWND provided by the window_created callback and `wide` is NUL-terminated.
+    unsafe {
+        let _ = SetWindowTextW(hwnd as usize as HWND, wide.as_ptr());
+    }
+}
+
+/// Best-effort native window title update (no-op on non-Windows hosts).
+#[cfg(not(windows))]
+pub fn set_window_title(_hwnd: u64, _title: &str) {}
+
 /// Immutable RGBA framebuffer snapshot published by a [`WindowFrameSource`].
 #[derive(Clone, Debug)]
 pub struct FrameSnapshot {

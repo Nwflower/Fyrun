@@ -13,7 +13,8 @@ use shared::cli_args::{AppError, EXIT_OK, print_usage};
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let result: Result<ExitCode, AppError> = match args.first().map(String::as_str) {
-        None | Some("probe") => cmd::probe::run(),
+        None => cmd::probe::run(),
+        Some("probe") => cmd::probe::run_args(&args[1..]),
         Some("boot") => match shared::cli_args::parse_boot_args(&args[1..]) {
             Ok(None) => Ok(ExitCode::from(EXIT_OK)),
             Err(e) => Err(e),
@@ -76,7 +77,10 @@ mod tests {
     fn validates_display_resolution() {
         assert_eq!(parse_display("1280x720").expect("720p"), (1280, 720));
         assert_eq!(parse_display("1920X1080").expect("1080p"), (1920, 1080));
-        assert!(parse_display("100x100").is_err());
+        assert_eq!(parse_display("5120x2880").expect("5k"), (5120, 2880));
+        assert_eq!(parse_display("7680x4320").expect("8k"), (7680, 4320));
+        assert!(parse_display("0x100").is_err());
+        assert!(parse_display("65536x720").is_err());
         assert!(parse_display("1280").is_err());
     }
 }
