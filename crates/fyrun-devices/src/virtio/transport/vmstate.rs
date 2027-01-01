@@ -160,18 +160,24 @@ impl VirtioPci {
         // Old Q35 disks used the same five MSI-X rows but only one queue.
         // Match the entire previous identity before defaulting the extra queues.
         let mq = matches!(self.backend, Backend::Block(_, c, ..) if c.profile == BlockProfile::MultiQueue);
-        let (payload, saved) =
-            if let Some(rest) = body.strip_prefix(self.identity(false).as_slice()) {
-                (rest, count)
-            } else if mq {
-                (
-                    body.strip_prefix(self.identity(true).as_slice())
-                        .ok_or_else(invalid)?,
-                    1,
-                )
-            } else {
-                return Err(invalid());
-            };
+        let (payload, saved) = if let Some(rest) =
+            body.strip_prefix(self.identity(false).as_slice())
+        {
+            (rest, count)
+        } else if mq {
+            (
+                body.strip_prefix(self.identity(true).as_slice())
+                    .ok_or_else(invalid)?,
+                1,
+            )
+        } else if matches!(self.backend, Backend::Net(..)) {
+            return Err(VmmError::VmState(
+                    "VirtIO network device configuration mismatch (queue count or feature profile differs)"
+                        .into(),
+                ));
+        } else {
+            return Err(invalid());
+        };
         let mut d = Decoder(payload);
         let mut r = Regs::new(count);
         r.command = d.word()?;

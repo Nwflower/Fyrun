@@ -89,6 +89,33 @@ fn apple_net_and_gso_retry_above_u16() {
     assert_eq!(&tx[64][66..], &[0x5a]);
     assert_eq!(g.idx(used(1)), 1);
     assert_eq!(read(&g.d, 20, 1), 15);
+    // Cross-profile NIC snapshot restore must report network config mismatch.
+    let mut snap_apple = vec![];
+    g.d.quiesce().unwrap();
+    g.d.save_to(&mut snap_apple).unwrap();
+    g.d.resume().unwrap();
+    let std_nic = Guest::net(n.clone());
+    std_nic.d.quiesce().unwrap();
+    let err = std_nic
+        .d
+        .load_from(1, &mut snap_apple.as_slice())
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("network device configuration mismatch"),
+        "{err}"
+    );
+    let mut snap_std = vec![];
+    std_nic.d.save_to(&mut snap_std).unwrap();
+    std_nic.d.resume().unwrap();
+    g.d.quiesce().unwrap();
+    let err = g.d.load_from(1, &mut snap_std.as_slice()).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("network device configuration mismatch"),
+        "{err}"
+    );
+    g.d.resume().unwrap();
 }
 
 struct Export(PathBuf);
