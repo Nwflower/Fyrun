@@ -63,6 +63,8 @@ pub struct X86NativeWindow {
     input: Arc<AsyncInputQueue>,
     agent_cursor: Arc<Mutex<AgentCursorState>>,
     close_flag: AtomicBool,
+    /// The library closes a window only once the person chose to cut the power.
+    turn_off: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -83,6 +85,7 @@ impl X86NativeWindow {
             input: Arc::new(AsyncInputQueue::new()),
             agent_cursor,
             close_flag: AtomicBool::new(false),
+            turn_off: AtomicBool::new(false),
             state: Mutex::default(),
         })
     }
@@ -193,11 +196,16 @@ impl X86NativeWindow {
     }
 }
 
-fn dispatch_close(control: &MachineControlHandle, escape: &AtomicBool, power_requested: &mut bool) {
+fn dispatch_close(
+    window: &X86NativeWindow,
+    control: &MachineControlHandle,
+    escape: &AtomicBool,
+    power_requested: &mut bool,
+) {
     if control.stop_reason().is_some() {
         return;
     }
-    if !*power_requested {
+    if !window.turn_off.load(Ordering::Acquire) && !*power_requested {
         *power_requested = true;
         match control.shutdown_acpi() {
             Ok(()) => return,
@@ -219,11 +227,11 @@ fn run_input_worker(
     let mut last_pointer = (16384u32, 16384u32, 0u8);
     let mut power_requested = false;
     if initial_close {
-        dispatch_close(&control, &escape, &mut power_requested);
+        dispatch_close(&window, &control, &escape, &mut power_requested);
     }
     while let Some(ev) = window.input.pop_blocking() {
         if window.close_flag.swap(false, Ordering::AcqRel) {
-            dispatch_close(&control, &escape, &mut power_requested);
+            dispatch_close(&window, &control, &escape, &mut power_requested);
         }
         match ev {
             UiInputEvent::Pointer { x, y, buttons } | UiInputEvent::Button { x, y, buttons } => {
@@ -469,6 +477,7 @@ unsafe extern "C" fn on_close(ctx: Handle) {
         if s.cookie != Some(ctx.addr()) {
             return;
         }
+        window.turn_off.store(true, Ordering::Release);
         window.request_close(&mut s);
     });
 }
@@ -524,4 +533,42 @@ unsafe extern "C" fn on_exit_hotkey(ctx: Handle, display: u32) {
             w.request_close(s);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bound(cookie: usize) -> (Arc<X86NativeWindow>, X86WindowRegistration) {
+        let hotkey = ExitHotkeySpec::parse("ctrl+alt+q").expect("hotkey");
+        let window = X86NativeWindow::new(
+            "close".into(),
+            false,
+            Some(hotkey),
+            false,
+            Arc::new(Mutex::new(AgentCursorState::default())),
+        );
+        window.lock().cookie = Some(cookie);
+        WINDOWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(cookie, window.clone());
+        let registration = X86WindowRegistration(cookie, window.clone());
+        (window, registration)
+    }
+
+    #[test]
+    fn only_a_confirmed_close_cuts_the_power() {
+        let (confirmed, _a) = bound(usize::MAX - 1);
+        // SAFETY: The callback takes the cookie as an opaque key and never dereferences it.
+        unsafe { on_close(std::ptr::without_provenance_mut(usize::MAX - 1)) };
+        assert!(confirmed.close_flag.load(Ordering::Acquire));
+        assert!(confirmed.turn_off.load(Ordering::Acquire));
+
+        let (hotkey, _b) = bound(usize::MAX - 2);
+        // SAFETY: As above.
+        unsafe { on_exit_hotkey(std::ptr::without_provenance_mut(usize::MAX - 2), 0) };
+        assert!(hotkey.close_flag.load(Ordering::Acquire));
+        assert!(!hotkey.turn_off.load(Ordering::Acquire));
+    }
 }
