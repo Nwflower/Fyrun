@@ -6,7 +6,7 @@ mod worker;
 
 use crate::SharedRegion;
 use fyrun_types::{RdbpDescriptor, RdbpHandshake};
-pub use sha256::sha256_hex;
+pub use sha256::{sha256_bytes_hex, sha256_hex};
 use std::io;
 pub use worker::{ChannelState, Worker, WorkerEndpoint};
 

@@ -143,12 +143,85 @@ pub(super) fn display_real_path(path: &Path) -> PathBuf {
     canon
 }
 
-/// Verifies `monitor_path`'s SHA-256 digest when an enclosing runtime bundle `manifest.json` exists.
+/// Returns the authoritative bundle monitor path declared by an enclosing runtime `manifest.json`
+/// for `exe_path`, if any. Errors on unreadable, malformed, or path-escaping manifests.
 #[cfg(any(all(windows, target_arch = "x86_64", feature = "rootstock"), test))]
-pub(super) fn verify_manifest_digest(
+pub(super) fn registered_manifest_monitor(exe_path: &Path) -> Result<Option<PathBuf>, String> {
+    let real_exe = display_real_path(exe_path);
+    let mut manifests = Vec::new();
+    let mut push_manifest = |dir: &Path| {
+        let candidate = dir.join("manifest.json");
+        if candidate.is_file() {
+            let real = display_real_path(&candidate);
+            if !manifests.contains(&real) {
+                manifests.push(real);
+            }
+        }
+    };
+    if let Some(dir) = real_exe.parent() {
+        if let Some(parent) = dir.parent() {
+            push_manifest(parent);
+        }
+        push_manifest(dir);
+    }
+
+    let candidates = super::select::candidate_monitor_paths(&real_exe);
+    for manifest_path in manifests {
+        let Some(root) = manifest_path.parent() else {
+            continue;
+        };
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("{}: failed to read manifest: {e}", manifest_path.display()))?;
+        let doc: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("{}: invalid manifest JSON: {e}", manifest_path.display()))?;
+        if let Some(rel_bin) = doc
+            .get("rootstock")
+            .and_then(|r| r.get("binary"))
+            .and_then(serde_json::Value::as_str)
+        {
+            let rel_path = Path::new(rel_bin);
+            if rel_bin.is_empty()
+                || rel_path.is_absolute()
+                || rel_path
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(format!(
+                    "{}: invalid rootstock.binary path {rel_bin:?}",
+                    manifest_path.display()
+                ));
+            }
+            return Ok(Some(root.join(rel_path)));
+        }
+        if let Some(sha_map) = doc.get("sha256").and_then(serde_json::Value::as_object) {
+            for candidate in &candidates {
+                let real_cand = display_real_path(candidate);
+                let Ok(rel) = real_cand.strip_prefix(root) else {
+                    continue;
+                };
+                let rel_posix: String = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if sha_map.contains_key(&rel_posix) {
+                    return Ok(Some(real_cand));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Verifies `image_bytes`'s SHA-256 digest against an enclosing runtime bundle `manifest.json`
+/// without re-reading the file from disk. Returns `Ok(true)` when verified against a manifest
+/// entry, `Ok(false)` when no enclosing manifest registers `monitor_path`.
+#[cfg(any(all(windows, target_arch = "x86_64", feature = "rootstock"), test))]
+pub(super) fn verify_manifest_digest_bytes(
     exe_path: Option<&Path>,
     monitor_path: &Path,
-) -> Result<(), String> {
+    image_bytes: &[u8],
+) -> Result<bool, String> {
     let real_monitor = display_real_path(monitor_path);
     let mut manifests = Vec::new();
     let mut push_manifest = |dir: &Path| {
@@ -215,12 +288,7 @@ pub(super) fn verify_manifest_digest(
                 manifest_path.display()
             ));
         }
-        let actual = fyrun_host::rdbp::sha256_hex(&real_monitor).map_err(|e| {
-            format!(
-                "failed to hash monitor image {}: {e}",
-                real_monitor.display()
-            )
-        })?;
+        let actual = fyrun_host::rdbp::sha256_bytes_hex(image_bytes);
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(format!(
                 "monitor image {} sha256 mismatch against {}: expected {expected}, actual {actual}",
@@ -228,9 +296,9 @@ pub(super) fn verify_manifest_digest(
                 manifest_path.display()
             ));
         }
-        return Ok(());
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -253,18 +321,20 @@ mod tests {
     }
 
     #[test]
-    fn verify_manifest_digest_checks_match_mismatch_corrupt_and_absent() {
+    fn verify_manifest_digest_bytes_checks_in_memory_slice_and_registered_path() {
         let dir = temp_bundle("check");
         let exe = dir.join("bin").join("fyrun.exe");
         let img = dir.join("share").join("rootstock.bin");
+        let good = b"monitor-bytes-v8";
         fs::write(&exe, b"exe").unwrap();
-        fs::write(&img, b"monitor-bytes-v8").unwrap();
+        fs::write(&img, good).unwrap();
 
-        // Without manifest.json, verification succeeds.
-        verify_manifest_digest(Some(&exe), &img).unwrap();
+        // Without manifest.json, image is unregistered and passes.
+        assert_eq!(registered_manifest_monitor(&exe).unwrap(), None);
+        assert!(!verify_manifest_digest_bytes(Some(&exe), &img, good).unwrap());
 
-        // Matching manifest.json digest passes.
-        let digest = fyrun_host::rdbp::sha256_hex(&img).unwrap();
+        // Matching manifest.json digest registers the bundle path and verifies the in-memory bytes.
+        let digest = fyrun_host::rdbp::sha256_bytes_hex(good);
         let manifest = dir.join("manifest.json");
         fs::write(
             &manifest,
@@ -273,16 +343,21 @@ mod tests {
             ),
         )
         .unwrap();
-        verify_manifest_digest(Some(&exe), &img).unwrap();
+        assert_eq!(
+            registered_manifest_monitor(&exe).unwrap(),
+            Some(display_real_path(&img))
+        );
+        assert!(verify_manifest_digest_bytes(Some(&exe), &img, good).unwrap());
 
-        // Tampered image fails verification.
-        fs::write(&img, b"tampered-bytes").unwrap();
-        let err = verify_manifest_digest(Some(&exe), &img).unwrap_err();
+        // Verifying tampered bytes fails even if disk still holds good bytes (proving in-memory check).
+        let err = verify_manifest_digest_bytes(Some(&exe), &img, b"tampered-bytes").unwrap_err();
         assert!(err.contains("sha256 mismatch"), "{err}");
 
-        // Corrupt manifest fails closed.
+        // Corrupt manifest fails closed for both lookup and digest verification.
         fs::write(&manifest, b"{not json").unwrap();
-        let err = verify_manifest_digest(Some(&exe), &img).unwrap_err();
+        let err = registered_manifest_monitor(&exe).unwrap_err();
+        assert!(err.contains("invalid manifest JSON"), "{err}");
+        let err = verify_manifest_digest_bytes(Some(&exe), &img, good).unwrap_err();
         assert!(err.contains("invalid manifest JSON"), "{err}");
 
         let _ = fs::remove_dir_all(&dir);

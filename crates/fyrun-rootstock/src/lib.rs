@@ -67,9 +67,18 @@ pub enum Outcome {
 impl Monitor {
     /// Loads and validates a trusted ABI v8 monitor binary and probes WHP capabilities.
     pub fn open(path: &Path) -> Result<Self, VmmError> {
+        Self::open_verified(path, |_| Ok(()))
+    }
+
+    /// Reads the monitor image once, runs `verify` on those exact bytes, validates ABI v8, and
+    /// probes WHP capabilities so digest verification and loading operate on one byte buffer.
+    pub fn open_verified(
+        path: &Path,
+        verify: impl FnOnce(&[u8]) -> Result<(), VmmError>,
+    ) -> Result<Self, VmmError> {
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         {
-            let _ = path;
+            let _ = (path, verify);
             Err(VmmError::Unsupported(
                 "Rootstock Monitor backend requires Windows x86-64",
             ))
@@ -81,7 +90,10 @@ impl Monitor {
                 WHvCapabilityCodeInterruptClockFrequency, WHvCapabilityCodeProcessorClockFrequency,
             };
 
-            let meta = std::fs::metadata(path)
+            let file = std::fs::File::open(path)
+                .map_err(|e| VmmError::InvalidConfig(format!("monitor {}: {e}", path.display())))?;
+            let meta = file
+                .metadata()
                 .map_err(|e| VmmError::InvalidConfig(format!("monitor {}: {e}", path.display())))?;
             if !meta.is_file() {
                 return Err(VmmError::InvalidConfig(format!(
@@ -98,9 +110,17 @@ impl Monitor {
                 )));
             }
             let mut image = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|f| f.take(abi::MAX_IMAGE_BYTES + 1).read_to_end(&mut image))
+            file.take(abi::MAX_IMAGE_BYTES + 1)
+                .read_to_end(&mut image)
                 .map_err(|e| VmmError::InvalidConfig(format!("monitor {}: {e}", path.display())))?;
+            if (image.len() as u64) > abi::MAX_IMAGE_BYTES {
+                return Err(VmmError::InvalidConfig(format!(
+                    "monitor {} size exceeds maximum {} bytes",
+                    path.display(),
+                    abi::MAX_IMAGE_BYTES
+                )));
+            }
+            verify(&image)?;
             let header = abi::validate_image(&image)?;
             whp::check_present()?;
             let pa_bits = boot::host_pa_bits()?;

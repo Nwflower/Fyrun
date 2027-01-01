@@ -6,7 +6,8 @@ mod imp {
     use super::super::io::flush_writable_disks;
     use super::super::lifecycle::{
         capture_screenshot, compute_deadline, create_serial_sink, display_real_path,
-        is_stdio_control, prepare_session, verify_manifest_digest, write_dtb_if_requested,
+        is_stdio_control, prepare_session, registered_manifest_monitor,
+        verify_manifest_digest_bytes, write_dtb_if_requested,
     };
     use super::super::run::{err, validate_outputs_and_disks};
     use super::super::select::{MonitorProbe, candidate_monitor_paths};
@@ -43,10 +44,11 @@ mod imp {
         path: &Path,
     ) -> (MonitorProbe, Option<OpenedMonitor>, Option<String>) {
         let real_path = display_real_path(path);
-        if let Err(msg) = verify_manifest_digest(exe, &real_path) {
-            return (MonitorProbe::ImageInvalid, None, Some(msg));
-        }
-        match Monitor::open(&real_path) {
+        match Monitor::open_verified(&real_path, |bytes| {
+            verify_manifest_digest_bytes(exe, &real_path, bytes)
+                .map(|_| ())
+                .map_err(VmmError::InvalidConfig)
+        }) {
             Ok(monitor) => (
                 MonitorProbe::Ready,
                 Some(OpenedMonitor {
@@ -62,12 +64,11 @@ mod imp {
         }
     }
 
-    pub(crate) fn probe_monitor(
+    fn probe_monitor_with<T>(
+        exe: Option<&Path>,
         explicit: Option<&Path>,
-    ) -> (MonitorProbe, Option<OpenedMonitor>, Option<String>) {
-        // Keep the mixed-license marker referenced across LTO / linker GC.
-        let _ = std::hint::black_box(MIXED_LICENSE_MARKER);
-        let exe = std::env::current_exe().ok();
+        mut opener: impl FnMut(Option<&Path>, &Path) -> (MonitorProbe, Option<T>, Option<String>),
+    ) -> (MonitorProbe, Option<T>, Option<String>) {
         if let Some(path) = explicit {
             if !path.exists() {
                 return (
@@ -76,7 +77,7 @@ mod imp {
                     Some(format!("{}: not found", path.display())),
                 );
             }
-            return open_verified(exe.as_deref(), path);
+            return opener(exe, path);
         }
 
         let Some(exe_path) = exe else {
@@ -86,14 +87,34 @@ mod imp {
                 Some("unable to locate running executable".into()),
             );
         };
+        // When a runtime manifest registers a bundle monitor image, it is authoritative:
+        // never silently fall through to an unregistered rootstock.bin next to the executable.
+        match registered_manifest_monitor(exe_path) {
+            Err(msg) => return (MonitorProbe::ImageInvalid, None, Some(msg)),
+            Ok(Some(registered)) => {
+                if !registered.is_file() {
+                    return (
+                        MonitorProbe::ImageInvalid,
+                        None,
+                        Some(format!(
+                            "manifest-registered monitor image missing: {}",
+                            registered.display()
+                        )),
+                    );
+                }
+                return opener(Some(exe_path), &registered);
+            }
+            Ok(None) => {}
+        }
+
         let mut saw_existing = false;
         let mut last_err = None;
-        for candidate in candidate_monitor_paths(&exe_path) {
+        for candidate in candidate_monitor_paths(exe_path) {
             if !candidate.is_file() {
                 continue;
             }
             saw_existing = true;
-            let (probe, opened, detail) = open_verified(Some(&exe_path), &candidate);
+            let (probe, opened, detail) = opener(Some(exe_path), &candidate);
             if probe == MonitorProbe::Ready || probe == MonitorProbe::WhpUnavailable {
                 return (probe, opened, detail);
             }
@@ -108,6 +129,15 @@ mod imp {
                 Some("no rootstock.bin in ../share or beside executable".into()),
             )
         }
+    }
+
+    pub(crate) fn probe_monitor(
+        explicit: Option<&Path>,
+    ) -> (MonitorProbe, Option<OpenedMonitor>, Option<String>) {
+        // Keep the mixed-license marker referenced across LTO / linker GC.
+        let _ = std::hint::black_box(MIXED_LICENSE_MARKER);
+        let exe = std::env::current_exe().ok();
+        probe_monitor_with(exe.as_deref(), explicit, open_verified)
     }
 
     fn trim_pool_for_pa_limit(a: &mut Arm64Args<'_>, pa_limit: u64) -> Result<(), VmmError> {
@@ -333,6 +363,11 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use super::super::super::select::{
+            EngineRequest, SelectedEngine, SelectionInput, select_arm64_engine,
+        };
+        use std::fs;
+        use std::sync::atomic::{AtomicU64, Ordering as AtomicOrd};
 
         #[test]
         fn wider_address_outcome_returns_error_without_rebuild() {
@@ -342,6 +377,102 @@ mod imp {
             );
             let err = reject_unexpected_wider(Outcome::WiderAddress).unwrap_err();
             assert!(err.to_string().contains("wide-address"), "{err}");
+        }
+
+        #[test]
+        fn manifest_registered_mismatch_never_falls_back_to_unregistered_exe_adjacent_image() {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "fyrun-probe-manifest-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, AtomicOrd::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("bin")).unwrap();
+            fs::create_dir_all(dir.join("share")).unwrap();
+
+            let exe = dir.join("bin").join("fyrun.exe");
+            let share_img = dir.join("share").join("rootstock.bin");
+            let bin_img = dir.join("bin").join("rootstock.bin");
+            let good_bytes = b"expected-rootstock-bytes";
+            fs::write(&exe, b"exe").unwrap();
+            fs::write(&share_img, b"tampered-rootstock-bytes").unwrap();
+            fs::write(&bin_img, good_bytes).unwrap();
+            let digest = fyrun_host::rdbp::sha256_bytes_hex(good_bytes);
+            fs::write(
+                dir.join("manifest.json"),
+                format!(
+                    r#"{{"sha256":{{"share/rootstock.bin":"{digest}"}},"rootstock":{{"binary":"share/rootstock.bin"}}}}"#
+                ),
+            )
+            .unwrap();
+
+            let mut probed_paths = Vec::new();
+            let (probe, opened, detail) =
+                probe_monitor_with::<PathBuf>(Some(&exe), None, |exe_opt, path| {
+                    probed_paths.push(display_real_path(path));
+                    let bytes = fs::read(path).unwrap();
+                    match verify_manifest_digest_bytes(exe_opt, path, &bytes) {
+                        Ok(_) => (MonitorProbe::Ready, Some(path.to_path_buf()), None),
+                        Err(msg) => (MonitorProbe::ImageInvalid, None, Some(msg)),
+                    }
+                });
+            assert_eq!(probe, MonitorProbe::ImageInvalid);
+            assert!(opened.is_none());
+            let detail_msg = detail.as_deref().unwrap_or("");
+            assert!(detail_msg.contains("sha256 mismatch"), "{detail_msg}");
+            assert_eq!(probed_paths, vec![display_real_path(&share_img)]);
+
+            // Under `auto`, manifest mismatch falls back to JIT with invalid-image reason;
+            // under explicit `--engine monitor`, it fails directly with the mismatch detail.
+            let auto_dec = select_arm64_engine(
+                SelectionInput {
+                    request: EngineRequest::Auto,
+                    monitor_probe: probe,
+                    explicit_monitor_path: false,
+                    jit_supported: true,
+                    sse2_on_avx2_host: false,
+                    monitor_blocker: None,
+                },
+                detail.as_deref(),
+            )
+            .unwrap();
+            assert_eq!(
+                auto_dec.engine,
+                SelectedEngine::Smp(fyrun_machine_arm64::SmpEngineKind::Jit)
+            );
+            assert_eq!(auto_dec.reason, "auto: monitor image invalid");
+
+            let explicit_err = select_arm64_engine(
+                SelectionInput {
+                    request: EngineRequest::Monitor,
+                    monitor_probe: probe,
+                    explicit_monitor_path: false,
+                    jit_supported: true,
+                    sse2_on_avx2_host: false,
+                    monitor_blocker: None,
+                },
+                detail.as_deref(),
+            )
+            .unwrap_err();
+            assert!(format!("{explicit_err:?}").contains("sha256 mismatch"));
+
+            // Removing manifest-registered image must also refuse falling back to bin/rootstock.bin.
+            fs::remove_file(&share_img).unwrap();
+            let (missing_probe, missing_opened, missing_detail) =
+                probe_monitor_with::<PathBuf>(Some(&exe), None, |_, _| {
+                    panic!("must not probe unregistered exe-adjacent image")
+                });
+            assert_eq!(missing_probe, MonitorProbe::ImageInvalid);
+            assert!(missing_opened.is_none());
+            assert!(
+                missing_detail
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("manifest-registered monitor image missing")
+            );
+
+            let _ = fs::remove_dir_all(&dir);
         }
     }
 }

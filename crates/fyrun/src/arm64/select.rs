@@ -337,6 +337,12 @@ pub(crate) fn resolve_runtime(
         }
         SelectionError::Runtime(msg) => crate::shared::cli_args::AppError::Runtime(msg),
     })?;
+    if decision.engine != SelectedEngine::Monitor
+        && monitor_probe == MonitorProbe::ImageInvalid
+        && let Some(detail) = probe_detail.as_deref()
+    {
+        eprintln!("[fyrun] ARM64 monitor image rejected: {detail}");
+    }
     Ok((decision.engine, opened_monitor, decision.reason))
 }
 

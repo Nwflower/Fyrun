@@ -8,6 +8,12 @@ pub fn sha256_hex(path: impl AsRef<Path>) -> io::Result<String> {
     hash_file(File::open(path)?)
 }
 
+pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(bytes);
+    Sha256::hex(&hash.finalize())
+}
+
 pub(super) fn hash_file(file: File) -> io::Result<String> {
     let mut input = io::BufReader::with_capacity(65536, file);
     let mut hash = Sha256::new();
