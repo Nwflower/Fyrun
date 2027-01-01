@@ -21,7 +21,7 @@ pub use gpu::gpu_3d::*;
 pub use gpu::{GpuBackendKind, GpuDisplayConfig, Soft2dBackend, proto as gpu_proto};
 pub use input::{TABLET_ABS_MAX, VirtioInput, VirtioInputInjector};
 pub use net::{NetBackend, NetProfile, SendOutcome, TcpSegmentation, TxFrame, TxOffload};
-pub use rng::{RngBackend, VirtioRng};
+pub use rng::{RngBackend, RngProfile, VirtioRng};
 use sound::pcm::Pcm;
 pub use sound::{AudioBackend, AudioDirection, AudioFormat, PcmSampleFormat};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -374,7 +374,8 @@ impl Backend {
         match self {
             Self::Gpu(_) if i == 1 => 16,
             Self::Gpu(g) if g.caps.features & gpu_proto::VIRGL != 0 => 256,
-            Self::Gpu(_) | Self::Input(_) | Self::Rng(_) => 64,
+            Self::Rng(rng) => rng.queue_size(),
+            Self::Gpu(_) | Self::Input(_) => 64,
             _ => MAX_QUEUE,
         }
     }

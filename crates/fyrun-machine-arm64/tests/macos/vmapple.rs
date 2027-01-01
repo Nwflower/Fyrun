@@ -346,6 +346,21 @@ fn enable(m: &mut Arm64Machine) {
     m.gic().sysreg_write(0, ICC_IGRPEN1_EL1, 1).unwrap();
 }
 #[test]
+fn rng_descriptor_table_spans_a_page_after_reset() {
+    use fyrun_types::MmioHandler;
+
+    let m = machine(vec![]);
+    let rng = &m.devices().virtio_rng;
+    rng.config_write(4, 2, 6).unwrap();
+    for _ in 0..2 {
+        let mut size = [0; 2];
+        assert_eq!(rng.mmio_read(24, &mut size), BusAccessResult::Handled);
+        assert_eq!(usize::from(u16::from_le_bytes(size)) * 16, 4096);
+        rng.reset().unwrap();
+    }
+}
+
+#[test]
 fn msi_and_intx() {
     let mut m = machine(vec![]);
     enable(&mut m);

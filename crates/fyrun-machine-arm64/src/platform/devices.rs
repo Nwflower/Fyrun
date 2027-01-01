@@ -15,7 +15,7 @@ use fyrun_devices::PciSlot;
 use fyrun_devices::nvme::{NVME_BAR0_SIZE, NvmeController};
 use fyrun_devices::usb::{XHCI_BAR0_SIZE, XhciController};
 use fyrun_devices::virtio::{
-    BAR_SIZE as VIRTIO_BAR_SIZE, GpuDisplayConfig, VirtioInput, VirtioPci,
+    BAR_SIZE as VIRTIO_BAR_SIZE, GpuDisplayConfig, RngProfile, VirtioInput, VirtioPci,
 };
 use fyrun_devices::wireless::{BAR_SIZE as WLAN_BAR_SIZE, ReimsWlan};
 use fyrun_memory::GuestMemoryManager;
@@ -355,11 +355,16 @@ pub fn attach_all_with_backends(
     attach_virtio(pci, tablet_slot, &virtio_input_tablet)?;
 
     let rng_slot = PciSlot::VirtioRng as u8;
-    let virtio_rng = Arc::new(VirtioPci::rng(
+    let virtio_rng = Arc::new(VirtioPci::rng_with_profile(
         mem_dyn.clone(),
         pci.intx_sink(rng_slot),
         pci.intx_gsi(rng_slot, 0),
         DeterministicRng::default(),
+        if pci.gic().v2m().is_some() {
+            RngProfile::AppleVmapple
+        } else {
+            RngProfile::Standard
+        },
     ));
     attach_virtio(pci, rng_slot, &virtio_rng)?;
 
