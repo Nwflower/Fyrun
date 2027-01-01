@@ -7,14 +7,16 @@ use super::{Entry, FAST_WAYS, FastTlb, Layout, Slot, TlbSet, asid};
 use crate::abi::{IBTC_LEN, IbtcEntry};
 use crate::engine::IbtcContext;
 use crate::ram::Ram;
-use fyrun_arm64::{CpuState, Invalidate};
+use fyrun_arm64::{CpuState, Invalidate, TlbiRange};
+
+#[cfg(test)]
+mod range_tests;
 
 pub(crate) const ASID_WAYS: usize = 32;
 const BANK_COUNT: usize = 3;
 const BANK_EL0: usize = 0;
 const BANK_EL1_PAN0: usize = 1;
 const BANK_EL1_PAN1: usize = 2;
-
 
 #[inline]
 fn bank_index(el: u8, pan: bool) -> usize {
@@ -109,6 +111,12 @@ impl TlbBank {
     fn invalidate_va(&mut self, va: u64, shift: u8, only_global: bool) {
         self.tlb.invalidate_va(va, only_global);
         self.ibtc.invalidate_va(va, shift, only_global);
+    }
+
+    fn invalidate_va_range(&mut self, range: TlbiRange, only_global: bool) {
+        self.tlb.invalidate_va_range(range, only_global);
+        self.ibtc
+            .invalidate_pages(range.start, range.tg_shift, range.pages, only_global);
     }
 }
 
@@ -500,7 +508,7 @@ impl FastTlbBanks {
             .unwrap_or(0)
     }
 
-    /// Targeted invalidation for `Invalidate::{Asid, Va, AllAsidsVa}`.
+    /// Targeted invalidation for `Invalidate::{Asid, Va, AllAsidsVa, VaRange, AllAsidsVaRange}`.
     /// Caller handles `Invalidate::All` via `clear_fast()`.
     pub fn invalidate_targeted(&mut self, kind: Invalidate, operand: u64, cpu: &CpuState) {
         let layout = Layout::new(cpu, self.len());
@@ -516,6 +524,27 @@ impl FastTlbBanks {
                 for set in &mut self.sets {
                     if set.matches_asid(target_asid) {
                         set.banks.iter_mut().for_each(TlbBank::invalidate_nonglobal);
+                    }
+                }
+            }
+            Invalidate::VaRange | Invalidate::AllAsidsVaRange => {
+                let Some(range) = TlbiRange::decode(operand) else {
+                    self.clear_all();
+                    return;
+                };
+                let target = (kind == Invalidate::VaRange).then(|| cpu.sys.asid(operand));
+                for (index, set) in self.sets.iter_mut().enumerate() {
+                    let only_global = target.is_some_and(|a| !set.matches_asid(a));
+                    if self.guarded_key.is_some_and(|(i, ..)| i == index) {
+                        self.guarded_ibtc.invalidate_pages(
+                            range.start,
+                            range.tg_shift,
+                            range.pages,
+                            only_global,
+                        );
+                    }
+                    for bank in &mut set.banks {
+                        bank.invalidate_va_range(range, only_global);
                     }
                 }
             }

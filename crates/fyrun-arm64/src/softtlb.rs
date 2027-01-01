@@ -1,5 +1,5 @@
 //! Four ways per set. Each entry covers one *guest* granule even for block mappings.
-use crate::{AccessKind, ExecutionStats, Interpreter, Invalidate};
+use crate::{AccessKind, ExecutionStats, Interpreter, Invalidate, TlbiRange};
 use fyrun_types::VmmError;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,6 +42,13 @@ struct Entry {
 struct Set {
     ways: [Option<Entry>; 4],
     victim: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    All,
+    Va(u64),
+    Range(TlbiRange),
 }
 
 struct Table {
@@ -129,21 +136,30 @@ impl Table {
         }
     }
 
-    fn invalidate(&mut self, kind: Invalidate, va: u64, asid: u16) -> u64 {
+    fn invalidate(&mut self, target: Target, asid: Option<u16>) -> u64 {
         if self.occupied == 0 {
             return 0;
         }
         let before = self.occupied;
-        if kind == Invalidate::Va {
-            // Set selection ignores the regime. Global tags are indexed with ASID zero.
+        let indexed = match target {
+            Target::Va(va) => Some((va, va)),
+            Target::Range(r) if r.pages <= 16 && matches!(r.tg_shift, 12 | 14) => {
+                Some((r.start, r.end - 1))
+            }
+            _ => None,
+        };
+        if let (Some(id), Some((start, last))) = (asid, indexed) {
+            // Cover distinct sets at both supported page sizes, even if TG differs.
             for shift in [12, 14] {
-                let i = self.index(Tag {
-                    page: va,
-                    shift,
-                    asid,
-                    regime: Tag::EL0,
-                });
-                self.invalidate_set(i, kind, va, asid);
+                for page in (start >> shift)..=(last >> shift) {
+                    let i = self.index(Tag {
+                        page: page << shift,
+                        shift,
+                        asid: id,
+                        regime: Tag::EL0,
+                    });
+                    self.invalidate_set(i, target, asid);
+                }
             }
             for word in 0..self.exceptional.len() {
                 let mut bits = self.exceptional[word];
@@ -154,7 +170,7 @@ impl Table {
                     if let Some(entry) = slot
                         && entry.needs_scan()
                     {
-                        if !entry.matches_invalidation(kind, va, asid) {
+                        if !entry.matches_invalidation(target, asid) {
                             continue;
                         }
                         *slot = None;
@@ -165,7 +181,7 @@ impl Table {
             }
         } else {
             for i in 0..self.sets.len() {
-                self.invalidate_set(i, kind, va, asid);
+                self.invalidate_set(i, target, asid);
                 if self.occupied == 0 {
                     break;
                 }
@@ -177,9 +193,9 @@ impl Table {
         (before - self.occupied) as u64
     }
 
-    fn invalidate_set(&mut self, i: usize, kind: Invalidate, va: u64, asid: u16) {
+    fn invalidate_set(&mut self, i: usize, target: Target, asid: Option<u16>) {
         for slot in &mut self.sets[i].ways {
-            if slot.is_some_and(|e| e.matches_invalidation(kind, va, asid)) {
+            if slot.is_some_and(|e| e.matches_invalidation(target, asid)) {
                 *slot = None;
                 self.occupied -= 1;
             }
@@ -192,19 +208,22 @@ impl Entry {
         self.mapping.level != 3 || !matches!(self.tag.shift, 12 | 14)
     }
 
-    fn matches_invalidation(self, kind: Invalidate, va: u64, asid: u16) -> bool {
-        let tag = self.tag;
-        match kind {
-            Invalidate::All => true,
-            Invalidate::Asid => tag.asid == asid && !self.mapping.global,
-            Invalidate::Va if !self.mapping.global && tag.asid != asid => false,
-            Invalidate::Va | Invalidate::AllAsidsVa => {
-                let shift = match self.mapping.level {
-                    1 => 30,
-                    2 => 2 * tag.shift - 3,
-                    _ => tag.shift,
-                };
-                va >> shift == (tag.page & 0x00ff_ffff_ffff_ffff) >> shift
+    fn matches_invalidation(self, target: Target, asid: Option<u16>) -> bool {
+        if asid.is_some_and(|id| id != self.tag.asid) {
+            return false;
+        }
+        let shift = match self.mapping.level {
+            1 => 30,
+            2 => 2 * self.tag.shift - 3,
+            _ => self.tag.shift,
+        };
+        let page = self.tag.page & 0x00ff_ffff_ffff_ffff;
+        match target {
+            Target::All => true,
+            Target::Va(va) => va >> shift == page >> shift,
+            Target::Range(range) => {
+                let size = 1u64 << shift;
+                range.overlaps(page & !(size - 1), size)
             }
         }
     }
@@ -269,19 +288,33 @@ impl SoftTlb {
         stats.tlb_refills += 1;
         stats.data_refills += u64::from(kind != AccessKind::Fetch);
     }
+
+    fn invalidate(&mut self, kind: Invalidate, operand: u64, asid: u16) -> u64 {
+        use Invalidate::*;
+        let (target, local_asid) = match kind {
+            All => (Target::All, None),
+            Asid => return self.local.invalidate(Target::All, Some(asid)),
+            Va | AllAsidsVa => {
+                // Xt[43:0] represents VA[55:12]. Ignore the optional TTL hint.
+                let va = (operand << 12) & 0x00ff_ffff_ffff_ffff;
+                (Target::Va(va), (kind == Va).then_some(asid))
+            }
+            VaRange | AllAsidsVaRange => match TlbiRange::decode(operand) {
+                Some(r) => (Target::Range(r), (kind == VaRange).then_some(asid)),
+                None => (Target::All, None),
+            },
+        };
+        // Global tags always use ASID zero, even for ASID-scoped operations.
+        self.local.invalidate(target, local_asid)
+            + self.global.invalidate(target, local_asid.map(|_| 0))
+    }
 }
 
 impl<P> Interpreter<P> {
     pub(crate) fn invalidate(&mut self, kind: Invalidate, operand: u64) {
-        let Some(cache) = &mut self.cache else {
-            return;
-        };
-        let asid = self.cpu.sys.asid(operand);
-        // Xt[43:0] represents VA[55:12]. Ignore the optional TTL hint.
-        let va = (operand << 12) & 0x00ff_ffff_ffff_ffff;
-        self.stats.tlb_invalidations += cache.local.invalidate(kind, va, asid);
-        if kind != Invalidate::Asid {
-            self.stats.tlb_invalidations += cache.global.invalidate(kind, va, 0);
+        if let Some(cache) = &mut self.cache {
+            self.stats.tlb_invalidations +=
+                cache.invalidate(kind, operand, self.cpu.sys.asid(operand));
         }
     }
 }
@@ -323,6 +356,90 @@ mod tests {
     }
 
     #[test]
+    fn tlbi_range_matches_individual_4k_invalidations() -> Result<(), VmmError> {
+        use Invalidate::*;
+        for (range, single) in [(VaRange, Va), (AllAsidsVaRange, AllAsidsVa)] {
+            for (tg, shift) in [(1u64, 12), (2, 14), (3, 16)] {
+                for (count, fields) in [(4, 1u64 << 39), (64, 1 << 44)] {
+                    for start in [0x4001_0000u64, 0xffff_fe00_4001_0000] {
+                        let end = start + (count << shift);
+                        let operand = (7 << 48)
+                            | (tg << 46)
+                            | fields
+                            | (3 << 37)
+                            | ((start >> shift) & crate::ones(37));
+                        let mut actual = SoftTlb::new(8192)?;
+                        let mut expected = SoftTlb::new(8192)?;
+                        let entries = [
+                            (start - 4096, 12, 3),
+                            (start, 12, 3),
+                            (start ^ (0xab << 56), 12, 3),
+                            (start + 4096, 12, 3),
+                            (end - 4096, 12, 3),
+                            (end, 12, 3),
+                            (start ^ (1 << 55), 12, 3),
+                            (start, 14, 3),
+                            (start - 0x10000, 12, 2),
+                            (start - 0x10000, 14, 2),
+                            (start - 0x8000, 12, 1),
+                            (start + (1 << 30) + 0x6000, 12, 1),
+                        ];
+                        let mut stats = ExecutionStats::default();
+                        for cache in [&mut actual, &mut expected] {
+                            for (page, shift, level) in entries {
+                                for (asid, global) in [(7, false), (8, false), (0, true)] {
+                                    let tag = Tag {
+                                        page,
+                                        shift,
+                                        asid,
+                                        ..PAGE
+                                    };
+                                    let mut entry = mapping(page, global);
+                                    entry.level = level;
+                                    cache.insert(tag, entry, AccessKind::Read, &mut stats);
+                                }
+                            }
+                        }
+                        let removed: u64 = (start..end)
+                            .step_by(4096)
+                            .map(|va| expected.invalidate(single, va >> 12, 7))
+                            .sum();
+                        assert_eq!(removed, if range == VaRange { 16 } else { 24 });
+                        assert_eq!(actual.invalidate(range, operand, 7), removed);
+                        for (a, e) in [
+                            (&actual.local, &expected.local),
+                            (&actual.global, &expected.global),
+                        ] {
+                            assert_eq!(a.occupied, e.occupied);
+                            for (a, e) in a.sets.iter().zip(&e.sets) {
+                                let ids = |s: &Set| {
+                                    s.ways
+                                        .map(|w| w.map(|v| (v.tag.page, v.tag.asid, v.tag.shift)))
+                                };
+                                assert_eq!(ids(a), ids(e));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_tlbi_range_flushes_both_tables() -> Result<(), VmmError> {
+        for operand in [0, (1 << 46) | crate::ones(37)] {
+            let mut cache = SoftTlb::new(64)?;
+            let mut stats = ExecutionStats::default();
+            let tag = Tag { asid: 8, ..PAGE };
+            cache.insert(tag, mapping(0, false), AccessKind::Read, &mut stats);
+            cache.insert(PAGE, mapping(0, true), AccessKind::Read, &mut stats);
+            assert_eq!(cache.invalidate(Invalidate::VaRange, operand, 7), 2);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn indexed_va_matches_full_scan_after_replacement() -> Result<(), VmmError> {
         for global in [false, true] {
             let mut table = Table::new(256)?;
@@ -358,12 +475,12 @@ mod tests {
                 let before = table.occupied;
                 let mut removed = 0;
                 for slot in expected.iter_mut().flat_map(|s| &mut s.ways) {
-                    if slot.is_some_and(|e| e.matches_invalidation(Invalidate::Va, va, asid)) {
+                    if slot.is_some_and(|e| e.matches_invalidation(Target::Va(va), Some(asid))) {
                         *slot = None;
                         removed += 1;
                     }
                 }
-                assert_eq!(table.invalidate(Invalidate::Va, va, asid), removed);
+                assert_eq!(table.invalidate(Target::Va(va), Some(asid)), removed);
                 assert_eq!(table.occupied, before - removed as usize);
                 for (a, b) in table.sets.iter().zip(expected) {
                     let ids = |set: &Set| set.ways.map(|e| e.map(|e| e.mapping.base));
@@ -424,7 +541,7 @@ mod tests {
             );
             assert_eq!(cache.global.occupied + cache.local.occupied, 1);
         }
-        assert_eq!(cache.local.invalidate(Invalidate::Asid, 0, tag.asid), 1);
+        assert_eq!(cache.invalidate(Invalidate::Asid, 0, tag.asid), 1);
         assert!(cache.lookup(tag, AccessKind::Fetch, &mut stats).is_none());
         Ok(())
     }

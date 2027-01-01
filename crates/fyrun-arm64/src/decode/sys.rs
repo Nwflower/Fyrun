@@ -108,7 +108,8 @@ pub(super) fn decode(w: u32) -> Result<Instruction, DecodeFault> {
             let crm = (w >> 8) & 15;
             let kind = match (crm, (w >> 5) & 7) {
                 // Range operands encode scale and count, not a single VA.
-                (2 | 5 | 6, 1 | 3 | 5 | 7) => Invalidate::All,
+                (2 | 5 | 6, 1 | 5) => Invalidate::VaRange,
+                (2 | 5 | 6, 3 | 7) => Invalidate::AllAsidsVaRange,
                 (1 | 3 | 7, 0) if rt == 31 => Invalidate::All,
                 (1 | 3 | 7, 1 | 5) => Invalidate::Va,
                 (1 | 3 | 7, 2) => Invalidate::Asid,

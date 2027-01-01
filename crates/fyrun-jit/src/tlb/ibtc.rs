@@ -26,7 +26,7 @@ pub(super) struct IbtcState {
     has_occupied: bool,
     has_lower_or_nonglobal: bool,
     has_global: bool,
-    has_block: [bool; 2],
+    pub(super) has_block: [bool; 2],
     page_bloom: [u64; IBTC_BLOOM_WORDS],
     pub(super) ctx: Option<IbtcContext>,
 }
@@ -218,8 +218,20 @@ impl IbtcState {
         }
     }
 
+    #[cfg(test)]
     #[inline]
-    fn should_scan(&self, va: u64, shift: u8, only_global: bool) -> bool {
+    pub(super) fn should_scan(&self, va: u64, shift: u8, only_global: bool) -> bool {
+        self.should_scan_pages(va, shift, 1, only_global)
+    }
+
+    #[inline]
+    pub(super) fn should_scan_pages(
+        &self,
+        va: u64,
+        shift: u8,
+        pages: u64,
+        only_global: bool,
+    ) -> bool {
         if !self.has_occupied || (only_global && !self.has_global) {
             return false;
         }
@@ -231,11 +243,16 @@ impl IbtcState {
             return true;
         }
         self.ctx.is_none_or(|c| c.layout.shift(va) != shift)
-            || self.bloom_may_contain(page_key(va, shift))
+            || pages > 16
+            || (0..pages).any(|p| self.bloom_may_contain(page_key(va, shift) + p))
     }
 
     pub(super) fn invalidate_va(&mut self, va: u64, shift: u8, only_global: bool) {
-        if !self.should_scan(va, shift, only_global) {
+        self.invalidate_pages(va, shift, 1, only_global);
+    }
+
+    pub(super) fn invalidate_pages(&mut self, va: u64, shift: u8, pages: u64, only_global: bool) {
+        if !self.should_scan_pages(va, shift, pages, only_global) {
             return;
         }
         let upper = va & (1 << 55) != 0;
@@ -249,7 +266,7 @@ impl IbtcState {
             if half_has_block {
                 (pc & (1 << 55) != 0) == upper
             } else {
-                page_key(pc, shift) == target_page
+                (target_page..target_page + pages).contains(&page_key(pc, shift))
             }
         };
         self.prune(mask, hit);

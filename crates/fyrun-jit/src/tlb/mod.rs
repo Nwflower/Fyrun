@@ -3,7 +3,7 @@ pub(crate) mod banks;
 mod ibtc;
 mod lookup;
 use crate::ram::{Ram, RamExt, Window};
-use fyrun_arm64::CpuState;
+use fyrun_arm64::{CpuState, TlbiRange};
 
 pub(crate) const FAST_WAYS: usize = 2;
 
@@ -119,7 +119,7 @@ pub(crate) struct FastTlb {
     // Exact counts fit in the previous summary flags and their padding.
     occupied: u16,
     ng_or_lower: u16,
-    blocks: [u16; 2],
+    pub(super) blocks: [u16; 2],
     // Only allocated when the slow-exit profiler inspects a memory access.
     profile: Vec<Slot>,
     context: Option<Context>,
@@ -214,7 +214,7 @@ impl FastTlb {
         );
     }
 
-    fn install_set_entry(&mut self, set: usize, entry: Entry, flags: u8) {
+    pub(super) fn install_set_entry(&mut self, set: usize, entry: Entry, flags: u8) {
         if flags == 0 {
             return;
         }
@@ -332,6 +332,30 @@ impl FastTlb {
             }
         }
     }
+    pub fn invalidate_va_range(&mut self, range: TlbiRange, only_global: bool) {
+        let (Some(ctx), true) = (self.context, self.occupied != 0) else {
+            return;
+        };
+        let half = usize::from(range.upper);
+        let shift = if range.upper { ctx.upper } else { ctx.lower };
+        if self.blocks[half] == 0 && range.tg_shift == shift && range.pages <= 16 {
+            for p in 0..range.pages {
+                self.invalidate_matching_va(range.start + (p << shift), shift, only_global);
+            }
+            return;
+        }
+        let size = 1u64 << shift;
+        self.prune(false, |e, flags| {
+            if only_global && flags & GLOBAL as u8 == 0 {
+                return false;
+            }
+            let page = e.tag() & 0x00ff_ffff_ffff_ffff;
+            // BLOCK does not distinguish L1 from L2. Keep ordinary pages precise.
+            (page & (1 << 55) != 0) == range.upper
+                && (flags & BLOCK as u8 != 0 || range.overlaps(page & !(size - 1), size))
+        });
+    }
+
     pub fn matches(&self, active: &Self, asid: u16, el: u8, pan: bool) -> bool {
         let Some(mut expected) = active.context else {
             return false;
@@ -530,6 +554,16 @@ mod tests {
     /// ALL cached 4 KiB slots in that 2 MiB block on `TLBI VAE1`!
     #[test]
     fn tlbi_vae1_on_2mib_block_mapping_invalidates_all_slots_in_block() -> Result<(), VmmError> {
+        check_block_remap(0xd508_872c, 0x200)
+    }
+
+    #[test]
+    fn tlbi_range_inside_block_evicts_slots_outside_the_range() -> Result<(), VmmError> {
+        // RVALE1 X12 targets two different 4K subpages in the same 2 MiB block.
+        check_block_remap(0xd508_86ac, (1 << 46) | 0x280)
+    }
+
+    fn check_block_remap(tlbi: u32, operand: u64) -> Result<(), VmmError> {
         const STEP: u64 = 0x1000;
         let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 8 << 20))?;
         let (blk_a, blk_b, tbl) = (
@@ -551,17 +585,11 @@ mod tests {
         ] {
             put(p, v)?;
         }
-        // Code: LDR X5,[X10]; LDR X6,[X11]; TLBI VAE1, X12; LDR X7,[X10]; LDR X8,[X11]
-        let code: Vec<u8> = [
-            0xf940_0145u32,
-            0xf940_0166,
-            0xd508_872c,
-            0xf940_0147,
-            0xf940_0168,
-        ]
-        .iter()
-        .flat_map(|w| w.to_le_bytes())
-        .collect();
+        // Code: LDR X5,[X10]; LDR X6,[X11]; TLBI with X12; LDR X7,[X10]; LDR X8,[X11]
+        let code: Vec<u8> = [0xf940_0145u32, 0xf940_0166, tlbi, 0xf940_0147, 0xf940_0168]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
         m.memory().write_gpa(Gpa(tbl + 3 * STEP), &code)?;
         let mut s = CpuState {
             pc: 0,
@@ -570,8 +598,7 @@ mod tests {
         (s.sys.sctlr_el1, s.sys.mair_el1) = (1, 0xff);
         s.sys.tcr_el1 = (2 << 32) | (2 << 30) | (25 << 16) | 25;
         s.sys.ttbr0_el1 = (1 << 48) | tbl;
-        // X10 = blk+0, X11 = blk+0x1000, X12 = TLBI VAE1 operand for blk+0 (different 4K slot than X11!)
-        (s.x[10], s.x[11], s.x[12]) = (0x20_0000, 0x20_1000, (1 << 48) | (0x20_0000 >> 12));
+        (s.x[10], s.x[11], s.x[12]) = (0x20_0000, 0x20_1000, (1 << 48) | operand);
         let cfg = m.config().exec_config;
         let mut jit = Tier1JitEngine::new(cfg, m.vcpu_platform(0)?, 0)?;
         let mut vm = Interpreter::new(cfg, TranslationMode::SoftTlb, m.vcpu_platform(0)?, 0)?;
@@ -583,7 +610,7 @@ mod tests {
             (jit.state().x[5], jit.state().x[6]),
             (0xaaaa_1111, 0xaaaa_2222)
         );
-        // Remap L2[1] to 2 MiB block blk_b, then run TLBI VAE1 on blk+0 and reload BOTH blk+0 & blk+0x1000!
+        // Remap L2[1] to 2 MiB block blk_b, then invalidate and reload both subpages.
         put(tbl + STEP + 8, blk_b | 0xf01)?;
         assert_eq!(jit.run(3)?.retired, 3);
         assert_eq!(vm.run(3)?.retired, 3);

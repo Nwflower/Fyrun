@@ -1,5 +1,4 @@
 use crate::Tier1JitEngine;
-use crate::abi::EMPTY_IBTC;
 use crate::fast_traps::tests::{check, pair};
 use fyrun_arm64::{Interpreter, PauthPolicy::FullQarma5, TranslationMode};
 use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
@@ -64,7 +63,7 @@ fn both_smp_modes_switch_stacks_inside_one_block() -> Result<(), VmmError> {
         let before = j.stats().native_entries;
         assert_eq!(check(&mut j, &mut v, 10)?, 0);
         assert_eq!(j.stats().native_entries - before, 1);
-        assert_eq!(j.jit_ctx.ibtc == EMPTY_IBTC.as_ptr(), guarded);
+        assert_eq!(j.jit_ctx.ibtc == j.fast.guarded_ibtc().as_ptr(), guarded);
         let s = j.state();
         assert_eq!(
             (s.sp_el0, s.sp_el1, s.pstate.spsel),
