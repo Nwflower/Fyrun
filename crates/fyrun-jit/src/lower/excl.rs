@@ -53,12 +53,7 @@ impl Encoder {
         self.flush_registers();
         let mut packed = 0;
         if let Some(t) = insn {
-            if t.rn == 31 && layout.check_sp {
-                self.test_al(15);
-                misses
-                    .plain
-                    .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
-            }
+            self.guard_sp(t.rn, layout, &mut misses);
             self.lookup(
                 t.bytes,
                 false,

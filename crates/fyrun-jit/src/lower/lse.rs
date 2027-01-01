@@ -68,12 +68,7 @@ impl Encoder {
     ) -> Result<Misses, VmmError> {
         let mut misses = Misses::default();
         self.get(Ax, rn, true);
-        if rn == 31 && layout.check_sp {
-            self.test_al(15);
-            misses
-                .plain
-                .push(self.jump(Some(Cc::NotEqual)), ExitEdge::SpUnaligned);
-        }
+        self.guard_sp(rn, layout, &mut misses);
         if guard == StoreGuard::Smp {
             self.lookup(bytes, false, ATOMIC | WRITE, layout, &mut misses.plain);
             self.mov(R9, Ax, true);

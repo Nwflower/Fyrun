@@ -453,6 +453,7 @@ impl Encoder {
             let dst = self.allocate(r, true);
             self.mov(dst, s, true);
         } else if sp {
+            self.sp_aligned_16 = false;
             self.mov(SP_REG, s, true);
         }
     }
