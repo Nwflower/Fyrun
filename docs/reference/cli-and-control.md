@@ -7,6 +7,7 @@
 | 命令 | 说明 |
 | --- | --- |
 | `fyrun [probe]` | 检测宿主机虚拟化能力（Windows WHP / Linux KVM），无需外部镜像 |
+| `fyrun probe suspend --gpu-dylib <路径>` | 只读探测原生 `reims_vgpu` 库的持久化挂起能力，输出 JSON `{"supported": <bool>, "reason"?: "<原因>"}` |
 | `fyrun boot [选项]` | 在 Windows x64（WHP）上通过 Q35 平台启动 Linux 内核或 UEFI 固件 |
 | `fyrun run [--arch x86_64\|arm64] [选项]` | 跨平台虚拟机运行入口（默认 x86-64 Q35；`arm64` 自动转发至 `fyrun arm64`） |
 | `fyrun arm64 [选项]` | 启动 ARM64 虚拟机（通用 Linux 平台与实验性 Apple 虚拟化兼容平台） |
@@ -130,9 +131,9 @@ cargo test --locked -p fyrun-machine-arm64 --test arm64_smp whp -- --ignored
 
 | 方法名 | 参数 | 说明 |
 | --- | --- | --- |
-| `hello` | 无 | 返回协议版本、引擎版本、进程 ID 与已实现的能力列表 `capabilities` |
+| `hello` | 无 | 返回协议版本、引擎版本、进程 ID、已实现的能力列表 `capabilities`，以及可选只读字段 `persistent_suspend`（`{"supported": <bool>, "reason"?: "<原因>"}`） |
 | `ping` | 无 | 探活检查，返回 `ok`、`pong` 与 `protocol` |
-| `info` | 无 | 返回协议版本、引擎版本、客体架构、CPU 数、内存（MiB）、进程 ID 与能力列表 |
+| `info` | 无 | 返回协议版本、引擎版本、客体架构、CPU 数、内存（MiB）、进程 ID、能力列表，以及可选只读字段 `persistent_suspend`（`{"supported": <bool>, "reason"?: "<原因>"}`） |
 | `status` | 无 | 返回运行状态、CPU 数、内存（MiB）、运行时长、退出次数与端口转发列表 |
 | `power_button` | 无 | 触发 ACPI / 软关机信号 |
 | `shutdown` | `{"mode": "acpi"\|"force"}`（可选，默认 `acpi`） | 请求软关机或强制停止 |

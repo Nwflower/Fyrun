@@ -328,6 +328,14 @@ impl ReimsGpu {
         self.timeline.clone()
     }
 
+    pub fn persistent_suspend_caps(&self) -> PersistentSuspendCaps {
+        self.access(|live| Ok(live.backend.persistent_suspend_caps()))
+            .unwrap_or_else(|e| PersistentSuspendCaps {
+                supported: false,
+                reason: Some(e.to_string()),
+            })
+    }
+
     pub fn fault(&self) -> Option<VmmError> {
         self.host
             .fault

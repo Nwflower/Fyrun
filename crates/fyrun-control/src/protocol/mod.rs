@@ -14,9 +14,9 @@ mod wire;
 pub use events::*;
 pub use wire::{
     CAP_DISPLAY_FIRST_FRAME, CAP_DISPLAY_WINDOW_STATE, CAP_INPUT_HOTKEY, CAP_MEMORY_PRIORITY_HIGH,
-    CAP_VM_LOAD_STATE, DisplayWindowState, LineAccumulator, format_control_event,
-    format_display_first_frame_event, format_error_response, format_input_hotkey_event,
-    format_ready_event, format_stopped_event,
+    CAP_VM_LOAD_STATE, DisplayWindowState, LineAccumulator, PersistentSuspendInfo,
+    format_control_event, format_display_first_frame_event, format_error_response,
+    format_input_hotkey_event, format_ready_event, format_stopped_event,
 };
 use wire::{DisplayResult, Identity, result_response, serialize_result};
 
@@ -160,6 +160,11 @@ pub trait ControlHandler: Send + Sync {
     /// Advertise only extensions implemented by this machine.
     fn capabilities(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Read-only persistent suspend capability probe for clients to gate suspend actions.
+    fn persistent_suspend_info(&self) -> Option<PersistentSuspendInfo> {
+        None
     }
 
     fn display_window_state(&self) -> Option<DisplayWindowState> {
@@ -309,6 +314,7 @@ pub fn handle_request_line(line: &str, handler: &dyn ControlHandler) -> String {
                     "pid": std::process::id(),
                 }),
                 capabilities: handler.capabilities(),
+                persistent_suspend: handler.persistent_suspend_info(),
             },
         ),
         "ping" => result_response(
@@ -324,6 +330,7 @@ pub fn handle_request_line(line: &str, handler: &dyn ControlHandler) -> String {
             &Identity {
                 snapshot: handler.info(),
                 capabilities: handler.capabilities(),
+                persistent_suspend: handler.persistent_suspend_info(),
             },
         ),
         "status" => serialize_result(id, &handler.status()),

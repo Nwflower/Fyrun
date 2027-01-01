@@ -6,10 +6,46 @@ pub(crate) fn run_args(args: &[String]) -> Result<ExitCode, AppError> {
     match args.first().map(String::as_str) {
         None => run(),
         Some("usb") => run_usb(),
+        Some("suspend") => run_suspend(&args[1..]),
         Some(other) => Err(AppError::Cli(format!(
-            "unknown probe subcommand: {other} (expected none or usb)"
+            "unknown probe subcommand: {other} (expected none, usb, or suspend)"
         ))),
     }
+}
+
+fn run_suspend(args: &[String]) -> Result<ExitCode, AppError> {
+    let mut gpu_dylib: Option<&str> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--gpu-dylib" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| AppError::Cli("--gpu-dylib requires a path".to_owned()))?;
+                gpu_dylib = Some(value.as_str());
+            }
+            other => {
+                return Err(AppError::Cli(format!(
+                    "unknown probe suspend option: {other} (expected --gpu-dylib <path>)"
+                )));
+            }
+        }
+    }
+    let path = gpu_dylib
+        .ok_or_else(|| AppError::Cli("probe suspend requires --gpu-dylib <path>".to_owned()))?;
+    let lib = std::sync::Arc::new(
+        fyrun_host::HostLibrary::open(path).map_err(|e| AppError::Runtime(e.to_string()))?,
+    );
+    // SAFETY: Caller supplies a trusted reims_vgpu library matching the pinned ABI.
+    let caps = unsafe { fyrun_machine_x86::probe_persistent_suspend(lib) }
+        .map_err(|e| AppError::Runtime(e.to_string()))?;
+    let info = fyrun_control::protocol::PersistentSuspendInfo {
+        supported: caps.supported,
+        reason: caps.reason,
+    };
+    let json = serde_json::to_string(&info).map_err(|e| AppError::Runtime(e.to_string()))?;
+    println!("{json}");
+    Ok(ExitCode::from(EXIT_OK))
 }
 
 #[cfg(windows)]
@@ -72,4 +108,25 @@ pub(crate) fn run() -> Result<ExitCode, AppError> {
     Err(AppError::WhpUnavailable(
         "requires Windows x64 or Linux x64".to_owned(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_suspend_requires_gpu_dylib_flag() {
+        assert!(matches!(
+            run_suspend(&[]),
+            Err(AppError::Cli(msg)) if msg.contains("--gpu-dylib")
+        ));
+        assert!(matches!(
+            run_suspend(&["--gpu-dylib".into()]),
+            Err(AppError::Cli(msg)) if msg.contains("--gpu-dylib")
+        ));
+        assert!(matches!(
+            run_suspend(&["--unknown".into()]),
+            Err(AppError::Cli(msg)) if msg.contains("unknown")
+        ));
+    }
 }

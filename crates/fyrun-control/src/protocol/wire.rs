@@ -21,12 +21,21 @@ pub struct DisplayWindowState {
     pub hwnd: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistentSuspendInfo {
+    pub supported: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Serialize)]
 pub(super) struct Identity<T> {
     #[serde(flatten)]
     pub snapshot: T,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persistent_suspend: Option<PersistentSuspendInfo>,
 }
 
 #[derive(Serialize)]

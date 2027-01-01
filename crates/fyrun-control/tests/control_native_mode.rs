@@ -22,6 +22,7 @@ struct Native {
     hwnd: Option<u64>,
     window_gen: Option<u64>,
     fail_acpi: bool,
+    suspend: Option<PersistentSuspendInfo>,
 }
 
 impl Native {
@@ -32,6 +33,7 @@ impl Native {
             hwnd: Some(197124),
             window_gen: None,
             fail_acpi: false,
+            suspend: None,
         }
     }
 }
@@ -71,6 +73,9 @@ impl ControlHandler for Native {
         ]
         .map(String::from)
         .into()
+    }
+    fn persistent_suspend_info(&self) -> Option<PersistentSuspendInfo> {
+        self.suspend.clone()
     }
     fn display_info(&self) -> Option<DisplayInfoSnapshot> {
         self.base.display_info()
@@ -180,6 +185,17 @@ fn display_info_uses_atomic_window_snapshot_for_both_session_paths() {
         assert_eq!(ipc(&h, PROBE), expected);
         assert_eq!(ipc(&h, &PROBE.replace("method", "cmd")), expected);
     }
+    h.suspend = Some(PersistentSuspendInfo {
+        supported: false,
+        reason: Some("DriverBug::CaptureReplay".into()),
+    });
+    for line in &mut expected[1..=2] {
+        line["result"]["persistent_suspend"] = json!({
+            "supported": false,
+            "reason": "DriverBug::CaptureReplay",
+        });
+    }
+    assert_eq!(ipc(&h, PROBE), expected);
 }
 
 #[test]

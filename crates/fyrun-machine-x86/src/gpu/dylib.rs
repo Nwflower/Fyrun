@@ -15,6 +15,17 @@ use fyrun_types::ReimsGpuConfig;
 use std::sync::Arc;
 pub type NativeReimsGpuBackend = fyrun_gpu_native::dylib::NativeReimsGpuBackend<Imports>;
 
+/// Probes persistent GPU suspend capability from a trusted `reims_vgpu` library.
+///
+/// # Safety
+/// The library must implement the pinned `reims_vgpu.h` ABI and native-caps v1 for present exports.
+pub unsafe fn probe_persistent_suspend(
+    library: Arc<HostLibrary>,
+) -> crate::Result<fyrun_gpu_reims::PersistentSuspendCaps> {
+    // SAFETY: Caller guarantees the pinned ABI and native-caps v1 contract.
+    unsafe { fyrun_gpu_native::abi::probe_persistent_suspend(library) }
+}
+
 /// # Safety
 /// The library must implement the pinned reims_vgpu.h ABI, including allocation,
 /// callback and threading guarantees, and native-caps v1 for matching exports.

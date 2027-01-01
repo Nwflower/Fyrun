@@ -9,8 +9,8 @@ use std::time::Instant;
 use fyrun_control::protocol::{
     CAP_DISPLAY_FIRST_FRAME, CAP_DISPLAY_WINDOW_STATE, CAP_INPUT_HOTKEY, CAP_MEMORY_PRIORITY_HIGH,
     CAP_VM_LOAD_STATE, ControlEndpointSpec, ControlError, ControlEvent, ControlEventHub,
-    ControlHandler, DisplayInfoSnapshot, DisplayWindowState, PortForwardInfo, StatusSnapshot,
-    VmInfoSnapshot,
+    ControlHandler, DisplayInfoSnapshot, DisplayWindowState, PersistentSuspendInfo,
+    PortForwardInfo, StatusSnapshot, VmInfoSnapshot,
 };
 use fyrun_host::IpcAddress;
 use fyrun_host::window::{AgentCursorState, WindowThread};
@@ -152,6 +152,10 @@ impl ControlHandler for BootControlHandler {
 
     fn info(&self) -> VmInfoSnapshot {
         self.inner.info()
+    }
+
+    fn persistent_suspend_info(&self) -> Option<PersistentSuspendInfo> {
+        self.inner.persistent_suspend_info()
     }
 
     fn forwards(&self) -> Vec<PortForwardInfo> {

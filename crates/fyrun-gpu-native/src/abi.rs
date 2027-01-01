@@ -361,3 +361,69 @@ impl RvgNativeExtensions {
         }
     }
 }
+
+/// Probes persistent GPU suspend support using a temporary headless device.
+///
+/// # Safety
+/// `library` must implement the pinned `reims_vgpu.h` ABI and native-caps v1 for present exports.
+pub unsafe fn probe_persistent_suspend(
+    library: std::sync::Arc<HostLibrary>,
+) -> Result<fyrun_gpu_reims::PersistentSuspendCaps> {
+    use fyrun_gpu_reims::PersistentSuspendCaps;
+    unsafe extern "C" fn noop_raise(_: Handle, _: u32) {}
+    // SAFETY: Caller guarantees native-caps v1 for any present export.
+    let native = unsafe { RvgNativeExtensions::load(&library) };
+    if native.persistent_suspend_caps.is_none() {
+        return Ok(PersistentSuspendCaps {
+            supported: false,
+            reason: Some("legacy reims_vgpu DLL lacks suspend capability probe".into()),
+        });
+    }
+    // SAFETY: Caller guarantees the pinned graphics vtable ABI.
+    let api = unsafe { x86::RvgVtable::load(&library) }?;
+    // SAFETY: Keep the library pinned because native threads may outlive device release.
+    unsafe { crate::dylib::pin_module(api, library) }?;
+    let callbacks = RvgGraphicsCallbacks {
+        struct_size: size_of::<RvgGraphicsCallbacks>() as u32,
+        ctx: std::ptr::null_mut(),
+        raise_interrupt: Some(noop_raise),
+        cursor_glyph: None,
+        cursor_show: None,
+        cursor_move: None,
+        route_doorbell: None,
+        pool_add: None,
+        pool_remove: None,
+        scanout_written: None,
+    };
+    let config = x86::RvgGraphicsDeviceConfig {
+        struct_size: size_of::<x86::RvgGraphicsDeviceConfig>() as u32,
+        callbacks: &callbacks,
+        window: std::ptr::null(),
+        memory_map: std::ptr::null(),
+        memory_files: std::ptr::null(),
+        guest_arch: RVG_GUEST_ARCH_X86_64,
+        display_count: 0,
+        display_windows: std::ptr::null(),
+        pool_physical_address: 0,
+        pool_physical_length: 0,
+        pool_host_memory: 0,
+        headless_mode_width: 0,
+        headless_mode_height: 0,
+        headless_modes: std::ptr::null(),
+        connected_displays: 0,
+        loads_snapshot: 0,
+    };
+    let mut handle: Handle = std::ptr::null_mut();
+    // SAFETY: `config` and `callbacks` live through the call; `handle` is writable.
+    let code = unsafe { (api.create)(&config, &mut handle) };
+    if code != RVG_OK || handle.is_null() {
+        return Err(device(format!(
+            "reims_vgpu headless probe device creation failed ({code})"
+        )));
+    }
+    // SAFETY: `handle` is live and belongs to `api`/`native`.
+    let caps = unsafe { native.suspend(handle) };
+    // SAFETY: Release the temporary headless probe device once the string has been copied.
+    unsafe { (api.release)(handle) };
+    Ok(caps)
+}

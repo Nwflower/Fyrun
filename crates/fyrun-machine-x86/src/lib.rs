@@ -38,7 +38,7 @@ pub use fyrun_host::adapters::{HostAudioBackend, HostNetBackend, HostRngBackend}
 pub use fyrun_hypervisor_kvm::probe as probe_kvm;
 pub use gpu::{
     NativeGpuOptions, NativeReimsGpuBackend, X86NativeWindow, native_gpu_factory,
-    native_gpu_factory_with_window,
+    native_gpu_factory_with_window, probe_persistent_suspend,
 };
 pub use irq::Interrupts;
 pub use machine::Machine;

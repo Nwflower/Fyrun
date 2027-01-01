@@ -2,8 +2,8 @@
 use crate::control::{display as control_display, snapshot as control_snapshot};
 use crate::{Machine, device};
 use fyrun_control::protocol::{
-    CONTROL_PROTOCOL_VERSION, ControlError, ControlHandler, PortForwardInfo, StatusSnapshot,
-    VmInfoSnapshot,
+    CONTROL_PROTOCOL_VERSION, ControlError, ControlHandler, PersistentSuspendInfo, PortForwardInfo,
+    StatusSnapshot, VmInfoSnapshot,
 };
 use fyrun_types::{GuestArch, VcpuRunControl as Run, VmmError};
 use std::{
@@ -81,6 +81,15 @@ impl MachineControlHandle {
 impl ControlHandler for MachineControlHandle {
     fn info(&self) -> VmInfoSnapshot {
         self.info.clone()
+    }
+    fn persistent_suspend_info(&self) -> Option<PersistentSuspendInfo> {
+        let machine = self.machine().ok()?;
+        let gpu = machine.gpu.as_ref()?;
+        let caps = gpu.persistent_suspend_caps();
+        Some(PersistentSuspendInfo {
+            supported: caps.supported,
+            reason: caps.reason,
+        })
     }
     fn status(&self) -> StatusSnapshot {
         let (state, vm_exits) = match self.machine() {
