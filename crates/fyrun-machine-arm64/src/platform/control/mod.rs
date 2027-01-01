@@ -26,6 +26,7 @@ pub struct Arm64ControlHandler {
     machine: Arc<Arm64Machine>,
     started: Instant,
     terminal: AtomicU8,
+    forwards: Vec<PortForwardInfo>,
     disks: Vec<Arc<dyn BlockBackend>>,
 }
 
@@ -35,8 +36,14 @@ impl Arm64ControlHandler {
             machine,
             started: Instant::now(),
             terminal: AtomicU8::new(0),
+            forwards: Vec::new(),
             disks: vec![],
         }
+    }
+
+    pub fn with_forwards(mut self, forwards: Vec<PortForwardInfo>) -> Self {
+        self.forwards = forwards;
+        self
     }
 
     pub fn with_writable_disks(mut self, disks: Vec<Arc<dyn BlockBackend>>) -> Self {
@@ -103,7 +110,7 @@ impl ControlHandler for Arm64ControlHandler {
         }
     }
     fn forwards(&self) -> Vec<PortForwardInfo> {
-        vec![]
+        self.forwards.clone()
     }
     fn stop_reason(&self) -> Option<&'static str> {
         match self.terminal.load(Ordering::Acquire) {

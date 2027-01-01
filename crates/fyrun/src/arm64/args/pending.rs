@@ -17,6 +17,8 @@ pub(super) struct Pending<'a> {
     pub(super) display: Option<GpuDisplayConfig>,
     pub(super) slice_budget: u64,
     pub(super) net_nat: bool,
+    pub(super) forwards: Vec<PortForwardSpec>,
+    pub(super) pool: Option<u64>,
     pub(super) vsock_cid: Option<u64>,
     pub(super) vsock_socket: Option<fyrun_host::IpcAddress>,
     pub(super) plugin_path: Option<&'a str>,
@@ -58,6 +60,8 @@ impl Default for Pending<'_> {
             display: None,
             slice_budget: DEFAULT_SLICE_BUDGET,
             net_nat: false,
+            forwards: Vec::new(),
+            pool: None,
             vsock_cid: None,
             vsock_socket: None,
             plugin_path: None,
@@ -163,6 +167,15 @@ impl<'a> Pending<'a> {
         if self.net_nat {
             self.devices.network = Some(Default::default());
         }
+        if !self.forwards.is_empty() {
+            let net = self
+                .devices
+                .network
+                .as_mut()
+                .ok_or("--port-forward requires --net-nat or --net-mode nat")?;
+            net.port_forwards = std::mem::take(&mut self.forwards);
+            net.validate().map_err(|e| format!("--port-forward: {e}"))?;
+        }
         if let (Some(net), Some(mac)) = (&mut self.devices.network, self.devices.net_mac) {
             net.guest_mac = mac;
             net.validate().map_err(|e| format!("--net-mac: {e}"))?;
@@ -188,7 +201,7 @@ impl<'a> Pending<'a> {
         }
         Ok(plugin)
     }
-    fn validate_layout(&mut self) -> Result<u64, String> {
+    fn validate_layout(&mut self) -> Result<Arm64MachineConfig, String> {
         let ram_size = self
             .memory_mib
             .checked_mul(MemoryLayout::MIB)
@@ -210,11 +223,19 @@ impl<'a> Pending<'a> {
         }
         super::super::vmapple::check_distinct_outputs(&[
             ("--boot-fb-ppm", self.boot.ppm),
+            ("--screenshot-out", self.boot.screenshot),
             ("--serial-log", self.serial_log),
             ("--telemetry-log", self.telemetry_log),
             ("--save-state-on-exit", self.save_state),
             ("--dtb-out", self.dtb_out),
         ])?;
+        if let Some(path) = self.boot.screenshot {
+            if Some(path) == self.load_state {
+                return Err("--screenshot-out and --load-state require distinct paths".into());
+            }
+            fyrun_host::output::validate_new_target("screenshot", path)
+                .map_err(|e| format!("--screenshot-out: {e}"))?;
+        }
         if self.load_state.is_some() && self.dtb_out.is_some() {
             return Err("--dtb-out cannot be combined with --load-state".into());
         }
@@ -222,7 +243,22 @@ impl<'a> Pending<'a> {
             self.nvme.as_ref(),
             self.virtio_blk.as_ref(),
         )?;
-        Ok(ram_size)
+        let mut cfg = match self.board {
+            Arm64MachineProfile::LinuxVirt => Arm64MachineConfig::new(RAM_BASE, ram_size),
+            Arm64MachineProfile::Vmapple => Arm64MachineConfig::vmapple(ram_size),
+        }
+        .with_vcpus(self.cpus);
+        if let Some(size) = self.pool {
+            if self.board == Arm64MachineProfile::Vmapple && size > cfg.platform.pool_room_size {
+                return Err("--pool-mib exceeds the vmapple pool space below 1 TiB".into());
+            }
+            cfg.platform.pool_room_size = size;
+        }
+        cfg.exec_config.pauth_policy = self.pauth;
+        if let Some(serial) = self.boot.serial {
+            cfg = cfg.with_serial(serial);
+        }
+        Ok(cfg)
     }
     pub(super) fn resolve(mut self) -> Result<Arm64Args<'a>, String> {
         self.validate_boot()?;
@@ -232,7 +268,7 @@ impl<'a> Pending<'a> {
             .transpose()?;
         self.validate_xnu()?;
         let plugin = self.channels()?;
-        let ram_size = self.validate_layout()?;
+        let config = self.validate_layout()?;
         let budget = self
             .budget
             .unwrap_or(if self.timeout.is_some() || self.control.is_some() {
@@ -249,7 +285,7 @@ impl<'a> Pending<'a> {
             realtime: self.realtime || self.control.is_some() || self.vsock_socket.is_some(),
             boot: self.boot,
             devices: self.devices,
-            board: self.board,
+            config,
             firmware,
             xnu: self.xnu,
             image: self.image,
@@ -261,11 +297,8 @@ impl<'a> Pending<'a> {
             initrd: self.initrd,
             cmdline: self.cmdline,
             dtb_out: self.dtb_out,
-            cpus: self.cpus,
-            ram_size,
             engine: self.engine,
             engine_explicit: self.engine_explicit,
-            pauth: self.pauth,
             budget,
             slice_budget: self.slice_budget,
             control: self.control,

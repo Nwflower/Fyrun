@@ -104,6 +104,57 @@ fn reply(r: &mut impl BufRead) -> Value {
 }
 
 #[test]
+fn vmapple_reports_live_ephemeral_ports_on_ready_and_rpc() {
+    use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
+    let rig = Rig::new("forwards");
+    fs::write(rig.0.join("echo.bin"), 0x14000000u32.to_le_bytes()).unwrap(); // b .
+    let (stdin, mut tx) = io::pipe().unwrap();
+    let (rx, stdout) = io::pipe().unwrap();
+    let child = ManagedChild::spawn(
+        rig.cmd()
+            .args([
+                "--machine-profile",
+                "vmapple",
+                "--control",
+                "stdio",
+                "--engine",
+                "interp",
+                "--net-mode",
+                "nat",
+                "--port-forward",
+                "127.0.0.1:0:22",
+                "--port-forward",
+                "0:80",
+                "--pool-mib",
+                "512",
+            ])
+            .stdin(stdin)
+            .stdout(stdout),
+    )
+    .unwrap();
+    let mut r = BufReader::new(rx);
+    let ready = read(&mut r);
+    assert_eq!(ready["event"], "ready");
+    let forwards = &ready["forwards"];
+    assert_eq!(forwards.as_array().unwrap().len(), 2);
+    for (i, guest) in [22, 80].into_iter().enumerate() {
+        let addr: SocketAddrV4 = forwards[i]["host"].as_str().unwrap().parse().unwrap();
+        assert_eq!(*addr.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(addr.port(), 0);
+        assert_eq!(forwards[i]["guest"], guest);
+        assert_eq!(forwards[i]["proto"], "tcp");
+        TcpStream::connect_timeout(&addr.into(), Duration::from_secs(2)).unwrap();
+    }
+    for method in ["port_forwards", "forward.list", "status"] {
+        request(&mut tx, method, Value::Null);
+        assert_eq!(&reply(&mut r)["forwards"], forwards);
+    }
+    request(&mut tx, "shutdown", Value::Null);
+    reply(&mut r);
+    rig.finish(child, 0);
+}
+
+#[test]
 fn stdio_echo_pause_snapshot_resume_and_graceful_shutdown() {
     let rig = Rig::new("stdio");
     let (stdin, mut tx) = io::pipe().unwrap();

@@ -54,6 +54,10 @@
   实验选项 `--engine whp` 仅支持已启用 Windows Hypervisor Platform 的 Windows x64 宿主、`--machine-profile linux-virt` 和 `--cpus 1`。自动选择不会启用 WHP。分区创建失败、硬件执行失败或全程没有硬件执行的客体指令时，命令返回非零退出码。
   验证时检查 `actual_engine=whp` 和 `hardware_retired`。后者只统计硬件完成的 ARM64 指令。`hardware_pct` 是它占已完成客体指令总数 `guest_retired` 的百分比。`blocks` 统计完成的翻译块，`refills`、`loads`、`stores` 统计影子页填充和硬件访存，`slow_steps` 统计解释器步数，包括异常步骤。每块都要返回宿主，当前以正确性验证为主。
 - **存储、网络与图形**：`--nvme <路径>[,ro]`、`--virtio-blk <路径>[,ro]`、`--net-nat`、`--net-mac`、`--vsock-cid`、`--vsock-socket`、`--window`、`--native-fullscreen`、`--exit-hotkey`、`--display <宽x高>`、`--display-width`、`--display-height`。
+  - `--port-forward <[127.0.0.1:]宿主端口:客体端口>` 可重复使用，须显式指定 `--net-nat` 或 `--net-mode nat`。例如 `127.0.0.1:0:22` 让系统分配本机 TCP 端口。可从 `ready` 事件、`status`、`port_forwards` 或 `forward.list` 的 `forwards` 字段读取实际地址。
+  - `--window-title <标题>` 需要启用窗口。XNU 启动画面使用指定标题，默认值为 `FyRun ARM64 · BootArgs.Video`。原生 Reims vGPU 的窗口标题由渲染库管理，当前 ABI 没有设置标题的接口。
+  - `--screenshot-out <路径>` 在退出时将 VirtIO-GPU 的第 0 路画面原子写入新 PNG 文件。该通道未激活时命令报错，原生 Reims 窗口的首帧事件不代表该通道已激活。XNU 启动画面可用 `--boot-fb-ppm` 导出。
+  - `--pool-mib <N>`（别名 `--gpu-pool-mib`）指定 RAM 之后的 GPU 共享池地址空间，取值为 2 至 65536 之间的偶数，单位为 MiB。vmapple 的起点按 1 GiB 向上对齐，默认可用空间延伸至 1 TiB 边界。linux-virt 的起点按 2 MiB 对齐，默认不预留。
 - **快照、控制与观测**：`--load-state`、`--save-state-on-exit`、`--control`、`--profile`、`--plugin-spec`、`--serial-log`、`--quiet-serial`、`--expect`、`--send`、`--send-after`、`--send-delay-ms`、`--timeout-secs`、`--emit-jit-stats`、`--telemetry-log`、`--trace-pc`、`--trace-el0-svc`。
 
 在支持 WHP 的 Windows x64 宿主上，可直接运行以下验收用例，无需外部镜像。第一组验证串口、快照恢复和失败退出，第二组对照解释器验证 TLBI 后的重映射和写保护异常。

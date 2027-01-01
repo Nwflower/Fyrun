@@ -382,7 +382,7 @@ fn start(
     }
     crate::shared::device_resources::ensure_distinct_disks(a.nvme.as_ref(), a.blk.as_ref())?;
     let devices = super::devices::open(&a.devices)?;
-    let forwards = super::devices::forwards(&devices);
+    let forwards = devices.forwards();
     let mut m = machine(a)?;
     attach(&mut m, a, lib)?;
     if let Err(e) = super::devices::attach(devices, &mut m, &a.devices) {

@@ -2,6 +2,7 @@
 use super::args::Arm64Args;
 use crate::shared::device_options::Options;
 use crate::shared::device_resources::{Console, Devices};
+use fyrun_control::protocol::PortForwardInfo;
 use fyrun_devices::virtio::LocalDirFsBackend;
 use fyrun_host::adapters::HostNetBackend;
 use fyrun_machine_arm64::platform::{self, Arm64MachineBackends, FsExport};
@@ -15,8 +16,9 @@ pub(super) fn prepare_backends(
     chosen: platform::FdtChosen,
     library: Option<Arc<fyrun_host::HostLibrary>>,
     writable_disks: &mut Vec<Arc<dyn BlockBackend>>,
-) -> Result<Arm64MachineBackends> {
+) -> Result<(Arm64MachineBackends, Vec<PortForwardInfo>)> {
     let devices = Devices::open(&a.devices, None)?;
+    let forwards = devices.forwards();
     let mut open_disk = |d: &crate::shared::device_options::Disk<'_>| -> Result<_> {
         let backend = d.open(&a.devices)?;
         if !d.ro {
@@ -49,7 +51,7 @@ pub(super) fn prepare_backends(
         // launcher pins the module through machine destruction and quiescence.
         backends = unsafe { backends.with_native_gpu_library(lib, opts) }?;
     }
-    Ok(backends)
+    Ok((backends, forwards))
 }
 
 fn attach(devices: Devices, backends: &mut Arm64MachineBackends, opts: &Options<'_>) -> Result<()> {

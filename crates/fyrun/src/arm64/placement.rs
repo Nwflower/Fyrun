@@ -51,15 +51,8 @@ fn read_bounded_file(path: &Path, label: &str, max_bytes: u64) -> Result<Vec<u8>
 pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, VmmError> {
     let dev = |msg: &str| VmmError::Device(msg.to_owned());
     use fyrun_machine_arm64::platform::Arm64MachineProfile;
-    let mut cfg = match a.board {
-        Arm64MachineProfile::LinuxVirt => Arm64MachineConfig::new(RAM_BASE, a.ram_size),
-        Arm64MachineProfile::Vmapple => Arm64MachineConfig::vmapple(a.ram_size),
-    }
-    .with_vcpus(a.cpus);
-    cfg.exec_config.pauth_policy = a.pauth;
-    if let Some(serial) = a.boot.serial {
-        cfg = cfg.with_serial(serial);
-    }
+    let mut cfg = a.config.clone();
+    let ram_size = cfg.platform.ram_size;
     let Some(path) = a.image else {
         return Ok(Placement {
             load_addr: cfg.entry_pc,
@@ -71,14 +64,14 @@ pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, 
             fdt_len: 0,
         });
     };
-    let image = read_bounded_file(path, "--image", a.ram_size)?;
+    let image = read_bounded_file(path, "--image", ram_size)?;
     if image.is_empty() {
         return Err(dev("--image file is empty"));
     }
     if a.xnu {
         let load_addr = a.load_addr.unwrap_or(RAM_BASE + 0x80000);
         // Only LinuxVirt constructs a temporary FDT. VMApple starts without one.
-        if a.board == Arm64MachineProfile::LinuxVirt {
+        if cfg.profile == Arm64MachineProfile::LinuxVirt {
             cfg.fdt_pa = if load_addr >= RAM_BASE + 0x80000 {
                 RAM_BASE
             } else {
@@ -99,13 +92,13 @@ pub(crate) fn plan_placement(a: &Arm64Args<'_>, page: u64) -> Result<Placement, 
     }
     let initrd_data = a
         .initrd
-        .map(|p| read_bounded_file(p, "--initrd", a.ram_size))
+        .map(|p| read_bounded_file(p, "--initrd", ram_size))
         .transpose()?;
     let ram_end = RAM_BASE
-        .checked_add(a.ram_size)
+        .checked_add(ram_size)
         .ok_or_else(|| dev("RAM overflow"))?;
-    let usable_end = usable_end(ram_end, a.cpus)?;
-    if a.board == Arm64MachineProfile::Vmapple {
+    let usable_end = usable_end(ram_end, cfg.vcpu_count)?;
+    if cfg.profile == Arm64MachineProfile::Vmapple {
         let load_addr = a.load_addr.unwrap_or(RAM_BASE + ENTRY_DEFAULT_OFFSET);
         cfg.entry_pc = a.entry_pc.unwrap_or(load_addr);
         if load_addr
@@ -232,7 +225,7 @@ pub(crate) fn install_xnu(
     }
     let mut random_seed = [0; 64];
     fyrun_host::adapters::HostRngBackend.fill(&mut random_seed)?;
-    let mut remaining = a.ram_size;
+    let mut remaining = a.config.platform.ram_size;
     let mut read = |path: &Path, label: &str| {
         let bytes = read_bounded_file(path, label, remaining)?;
         remaining -= bytes.len() as u64;
@@ -293,7 +286,7 @@ pub(crate) fn install_blobs(
     if a.boot.blobs.is_empty() {
         return Ok(());
     }
-    let limit = usable_end(RAM_BASE + a.ram_size, a.cpus)?;
+    let limit = usable_end(RAM_BASE + a.config.platform.ram_size, a.config.vcpu_count)?;
     // The headless framebuffer sits above topOfKernelData but below the stacks.
     let limit = machine
         .xnu_headless_vram()

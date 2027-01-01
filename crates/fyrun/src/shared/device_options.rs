@@ -176,6 +176,14 @@ impl<'a> Options<'a> {
     }
 }
 
+pub fn gpu_pool_size(raw: &str) -> Result<u64, String> {
+    raw.parse::<u64>()
+        .ok()
+        .filter(|n| (2..=65536).contains(n) && n.is_multiple_of(2))
+        .map(|n| n * fyrun_types::MemoryLayout::MIB)
+        .ok_or_else(|| "--pool-mib must be even and in 2..=65536".into())
+}
+
 pub fn profile(path: &str) -> Result<fyrun_types::TuningProfile, String> {
     use fyrun_types::MAX_TUNING_PROFILE_BYTES;
     use std::{fs::File, io::Read};
