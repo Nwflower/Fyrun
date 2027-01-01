@@ -121,19 +121,24 @@ fn auto_falls_back_to_jit_without_monitor_image_and_logs_reason() {
     let (out, err) = r.run_line("arm64 --image auto.bin --memory-mib 32 --engine auto", 0);
     assert!(out.contains("AUTO-OK\n"), "{out}");
     assert!(
-        err.contains("requested_engine=auto selected_engine="),
+        err.contains("requested_engine=auto selected_engine=jit"),
         "{err}"
     );
-    assert!(err.contains("reason="), "{err}");
+    if cfg!(all(windows, target_arch = "x86_64", feature = "rootstock")) {
+        assert!(err.contains("monitor image not found"), "{err}");
+    } else {
+        assert!(err.contains("reason="), "{err}");
+    }
 
     let (_, err_trace) = r.run_line(
         "arm64 --image auto.bin --memory-mib 32 --engine auto --trace-pc 0x100001000",
         0,
     );
     assert!(
-        err_trace.contains("requested_engine=auto selected_engine="),
+        err_trace.contains("requested_engine=auto selected_engine=jit"),
         "{err_trace}"
     );
+    assert!(err_trace.contains("--trace-pc"), "{err_trace}");
 }
 
 #[test]

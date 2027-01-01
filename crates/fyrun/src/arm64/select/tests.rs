@@ -269,6 +269,7 @@ fn table_driven_engine_selection() {
 
 #[test]
 fn default_monitor_candidates_check_share_then_exe_dir() {
+    const { assert!(PREFER_MONITOR_DEFAULT) };
     let exe = Path::new("/opt/fyrun/bin/fyrun");
     assert_eq!(
         candidate_monitor_paths(exe),

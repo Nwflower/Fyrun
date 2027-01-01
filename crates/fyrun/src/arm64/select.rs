@@ -4,8 +4,9 @@ use fyrun_machine_arm64::{PauthPolicy, SmpEngineKind};
 #[cfg(any(all(windows, target_arch = "x86_64", feature = "rootstock"), test))]
 use std::path::{Path, PathBuf};
 
-/// Flipped to `true` only in the final default-switch commit after full acceptance passes.
-pub(crate) const PREFER_MONITOR_DEFAULT: bool = false;
+/// Default ARM64 `auto` selection prefers Rootstock Monitor on Windows x86-64 when WHP and a
+/// valid monitor image are available, falling back to JIT otherwise.
+pub(crate) const PREFER_MONITOR_DEFAULT: bool = true;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EngineRequest {
