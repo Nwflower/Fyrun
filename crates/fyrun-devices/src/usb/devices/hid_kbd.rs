@@ -58,7 +58,19 @@ impl UsbKeyboard {
             return Ok(());
         }
         if self.hid.reports.len() >= 256 {
-            return Err(UsbError::Nak);
+            if pressed {
+                // Drop new presses when full without marking the key held.
+                return Err(UsbError::Nak);
+            }
+            // Releases must never be lost or keys remain stuck in the guest.
+            *bits &= !mask;
+            let report = self.report();
+            if let Some(last) = self.hid.reports.back_mut() {
+                *last = report;
+            } else {
+                self.hid.reports.push_back(report);
+            }
+            return Ok(());
         }
         *bits ^= mask;
         self.hid.push(self.report())

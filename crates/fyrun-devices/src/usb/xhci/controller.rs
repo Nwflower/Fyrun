@@ -155,35 +155,25 @@ impl XhciController {
             Ok(())
         }
     }
-    // The owner may be inside a guest-memory, backend or IRQ callback. Writers
-    // must be able to return before that callback finishes (including on the
-    // same thread). Enqueue and release ownership under the same mutex.
-    fn run(
+    fn finish_owner(
         &self,
-        reset: bool,
-        op: impl FnOnce(&Self, &mut Engine) -> Result<()> + Send + 'static,
+        mut engine: Box<Engine>,
+        mut frame: u32,
+        mut running: u32,
+        mut result: Result<()>,
     ) -> Result<()> {
-        let mut state = self.lock()?;
-        if state.frozen {
-            return Err(fault("quiesced"));
-        }
-        let Some(mut engine) = state.engine.take() else {
-            state
-                .queue
-                .try_reserve(1)
-                .map_err(|_| fault("work queue allocation failed"))?;
-            state.queue.push_back(Box::new(op));
-            if reset {
-                self.reset_pending.store(true, Ordering::Release);
-                state.visible.sts |= 0x801;
+        struct PanicCleanup<'a>(&'a XhciController, bool);
+        impl Drop for PanicCleanup<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+                    state.owner = None;
+                    state.queue.clear();
+                    self.0.idle.notify_all();
+                }
             }
-            return Ok(());
-        };
-        state.owner = Some(thread::current().id());
-        drop(state);
-        let mut frame = engine.regs.mf;
-        let mut running = engine.regs.cmd & 1;
-        let mut result = op(self, &mut engine);
+        }
+        let mut cleanup = PanicCleanup(self, false);
         loop {
             if frame == engine.regs.mf && engine.regs.cmd & 1 != 0 {
                 engine.flush_unclocked();
@@ -213,6 +203,7 @@ impl XhciController {
             let Some(next) = state.queue.pop_front() else {
                 state.owner = None;
                 state.engine = Some(engine);
+                cleanup.1 = true;
                 self.idle.notify_all();
                 return result;
             };
@@ -221,6 +212,64 @@ impl XhciController {
             // failure to the owner rather than silently discarding it.
             result = result.and(next(self, &mut engine));
         }
+    }
+    // The owner may be inside a guest-memory, backend or IRQ callback. Writers
+    // must be able to return before that callback finishes (including on the
+    // same thread). Enqueue and release ownership under the same mutex.
+    fn run(
+        &self,
+        reset: bool,
+        op: impl FnOnce(&Self, &mut Engine) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
+        if state.frozen {
+            return Err(fault("quiesced"));
+        }
+        let Some(mut engine) = state.engine.take() else {
+            state
+                .queue
+                .try_reserve(1)
+                .map_err(|_| fault("work queue allocation failed"))?;
+            state.queue.push_back(Box::new(op));
+            if reset {
+                self.reset_pending.store(true, Ordering::Release);
+                state.visible.sts |= 0x801;
+            }
+            return Ok(());
+        };
+        state.owner = Some(thread::current().id());
+        drop(state);
+        let frame = engine.regs.mf;
+        let running = engine.regs.cmd & 1;
+        let result = op(self, &mut engine);
+        self.finish_owner(engine, frame, running, result)
+    }
+    // Isolate HID input errors (e.g. full report queue) from any concurrent controller owner
+    // such as a peripheral polling thread. When idle, return input errors directly to the
+    // caller; when busy, enqueue non-blocking and drop rejected presses without failing the owner.
+    fn run_input(
+        &self,
+        op: impl FnOnce(&Self, &mut Engine) -> (Result<()>, Result<()>) + Send + 'static,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
+        if state.frozen {
+            return Err(fault("quiesced"));
+        }
+        let Some(mut engine) = state.engine.take() else {
+            state
+                .queue
+                .try_reserve(1)
+                .map_err(|_| fault("work queue allocation failed"))?;
+            state.queue.push_back(Box::new(move |hc, s| op(hc, s).1));
+            return Ok(());
+        };
+        state.owner = Some(thread::current().id());
+        drop(state);
+        let frame = engine.regs.mf;
+        let running = engine.regs.cmd & 1;
+        let (input_res, ctrl_res) = op(self, &mut engine);
+        let owner_res = self.finish_owner(engine, frame, running, ctrl_res);
+        input_res.and(owner_res)
     }
     pub(super) fn drained(&self) -> Result<MutexGuard<'_, Shared>> {
         let state = self.lock()?;
@@ -295,13 +344,14 @@ impl XhciController {
             return Err(fault("too many contacts"));
         }
         let contacts = contacts.to_vec();
-        self.run(false, move |hc, s| {
+        self.run_input(move |hc, s| {
             let Some(Device::Trackpad(t)) = &mut s.devices[p] else {
-                return Err(fault("no trackpad"));
+                return (Err(fault("no trackpad")), Ok(()));
             };
-            t.touch(&contacts, click)
-                .map_err(|_| fault("trackpad input rejected"))?;
-            s.retry(hc, p)
+            if t.touch(&contacts, click).is_err() {
+                return (Err(fault("trackpad input rejected")), Ok(()));
+            }
+            (Ok(()), s.retry(hc, p))
         })
     }
     pub fn attach_bluetooth(&self, port: u8, device: crate::wireless::UsbReimsBt) -> Result<()> {
@@ -337,13 +387,14 @@ impl XhciController {
     }
     pub fn key(&self, port: u8, usage: u8, pressed: bool) -> Result<()> {
         let p = port_index(port)?;
-        self.run(false, move |hc, s| {
+        self.run_input(move |hc, s| {
             let Some(Device::Keyboard(k)) = &mut s.devices[p] else {
-                return Err(fault("no keyboard"));
+                return (Err(fault("no keyboard")), Ok(()));
             };
-            k.key(usage, pressed)
-                .map_err(|_| fault("keyboard input rejected"))?;
-            s.retry(hc, p)
+            if k.key(usage, pressed).is_err() {
+                return (Err(fault("keyboard input rejected")), Ok(()));
+            }
+            (Ok(()), s.retry(hc, p))
         })
     }
     pub fn leds(&self, port: u8) -> Result<u8> {
@@ -356,13 +407,14 @@ impl XhciController {
     }
     pub fn pointer(&self, port: u8, buttons: u8, x: u16, y: u16, wheel: i8) -> Result<()> {
         let p = port_index(port)?;
-        self.run(false, move |hc, s| {
+        self.run_input(move |hc, s| {
             let Some(Device::Tablet(t)) = &mut s.devices[p] else {
-                return Err(fault("no tablet"));
+                return (Err(fault("no tablet")), Ok(()));
             };
-            t.pointer(buttons, x, y, wheel)
-                .map_err(|_| fault("tablet input rejected"))?;
-            s.retry(hc, p)
+            if t.pointer(buttons, x, y, wheel).is_err() {
+                return (Err(fault("tablet input rejected")), Ok(()));
+            }
+            (Ok(()), s.retry(hc, p))
         })
     }
     pub fn wake(&self, port: u8) -> Result<()> {

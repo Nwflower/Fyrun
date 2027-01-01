@@ -185,3 +185,102 @@ fn clear_endpoint_halt_completes_without_stalling_ep0() {
         Err(UsbError::Stall)
     );
 }
+
+#[test]
+fn keyboard_full_queue_drops_press_and_preserves_releases_without_stuck_keys() {
+    let mut kbd = UsbKeyboard::default();
+    for _ in 0..127 {
+        kbd.key(4, true).unwrap();
+        kbd.key(4, false).unwrap();
+    }
+    kbd.key(4, true).unwrap();
+    kbd.key(5, true).unwrap();
+    // Queue is now full (256 reports) with keys 4 and 5 held.
+    assert_eq!(kbd.key(6, true), Err(UsbError::Nak));
+    // Releasing held keys must succeed even while full and coalesce into the final report.
+    kbd.key(4, false).unwrap();
+    kbd.key(5, false).unwrap();
+    // Releasing the dropped key 6 is a clean no-op.
+    kbd.key(6, false).unwrap();
+
+    let mut last_kbd = [0u8; 8];
+    let mut drained = 0;
+    while kbd.interrupt(0x81, &mut last_kbd).is_ok() {
+        drained += 1;
+    }
+    assert_eq!(drained, 256);
+    assert_eq!(last_kbd, [0; 8], "keyboard must not leave any key stuck");
+    assert_eq!(kbd.report(), [0; 8]);
+}
+
+#[test]
+fn busy_xhci_full_hid_queue_drops_press_and_preserves_release_without_failing_poll_thread() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    // 1. Busy MMIO owner draining queued `advance_microframes` + overflowing key press + releases.
+    let (h, f) = keyboard();
+    for _ in 0..127 {
+        h.key(8, 4, true).unwrap();
+        h.key(8, 4, false).unwrap();
+    }
+    h.key(8, 4, true).unwrap();
+    h.key(8, 5, true).unwrap();
+
+    f.trb(CMD + 48, 0, 0, kind(23));
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    *f.on_read.lock().unwrap() = Some(Box::new(move || {
+        entered_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    let owner_h = Arc::clone(&h);
+    let owner = std::thread::spawn(move || owner_h.mmio_write(DB, &0u32.to_le_bytes()));
+    entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // While xHCI is busy: queue a poll tick + full-queue key press (dropped) + key releases.
+    h.advance_microframes(8).unwrap();
+    h.key(8, 6, true).unwrap();
+    h.key(8, 4, false).unwrap();
+    h.key(8, 5, false).unwrap();
+    release_tx.send(()).unwrap();
+
+    // Neither the busy owner nor the queued poll tick may fail because key 6 hit a full queue.
+    assert_eq!(owner.join().unwrap(), Bus::Handled);
+    h.advance_microframes(8).unwrap();
+    // When idle and still full, a new press reports Err to the caller; dropped key 6 is not stuck.
+    assert!(h.key(8, 7, true).is_err());
+    h.key(8, 6, false).unwrap();
+
+    // 2. `advance_microframes` ITSELF as the engine owner must not fail when an overflowing
+    //    key press queues behind it.
+    let (h3, f3) = keyboard();
+    // Port 8 has a waiting EP1 TRB on an empty queue so `advance_microframes` -> `retry` reads DMA;
+    // port 9 has a second keyboard whose 256-report queue is completely full.
+    f3.trb(EP1, DATA, 8, kind(1) | IOC);
+    write(&h3, DB + 4, 3);
+    h3.attach_keyboard(9).unwrap();
+    for _ in 0..127 {
+        h3.key(9, 4, true).unwrap();
+        h3.key(9, 4, false).unwrap();
+    }
+    h3.key(9, 4, true).unwrap();
+    h3.key(9, 5, true).unwrap();
+    let (en2_tx, en2_rx) = channel();
+    let (rel2_tx, rel2_rx) = channel();
+    *f3.on_read.lock().unwrap() = Some(Box::new(move || {
+        en2_tx.send(()).unwrap();
+        rel2_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    let poll_h = Arc::clone(&h3);
+    let poll_thread = std::thread::spawn(move || poll_h.advance_microframes(8));
+    en2_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    // While `advance_microframes` owns xHCI, queue an overflowing key press and releases.
+    h3.key(9, 6, true).unwrap();
+    h3.key(9, 4, false).unwrap();
+    h3.key(9, 5, false).unwrap();
+    rel2_tx.send(()).unwrap();
+    poll_thread.join().unwrap().unwrap();
+    assert!(h3.key(9, 7, true).is_err());
+    h3.key(9, 6, false).unwrap();
+}
