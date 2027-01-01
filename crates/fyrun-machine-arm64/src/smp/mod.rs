@@ -2,6 +2,7 @@
 mod idle;
 mod pause;
 pub(crate) use pause::PauseGate;
+pub use pause::ExternalRunSession;
 mod runner;
 mod startup;
 mod telemetry;

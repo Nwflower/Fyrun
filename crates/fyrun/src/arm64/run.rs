@@ -306,6 +306,7 @@ fn execute(
         native_display: a.boot.display,
         vsock: a.vsock_cid.map(|cid| (cid, a.vsock_socket.take())),
         console_port: a.devices.console.map(str::to_owned),
+        disable_snapshots: false,
     };
     let mut zeros = Vec::new();
     let session = launch.prepare(plan.cfg, backends, |machine| {

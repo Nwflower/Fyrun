@@ -29,12 +29,13 @@ pub fn launch(
         unsafe extern "C" {
             fn _exit(status: i32) -> !;
         }
-        let code = result.unwrap_or_else(|e| {
+        if let Err(e) = result {
             eprintln!("FAIL fyrun: {e}");
-            EXIT_RUNTIME_ERR
-        });
+        } else {
+            eprintln!("FAIL fyrun: native GPU did not quiesce before exit");
+        }
         // SAFETY: The ABI requires bypassing CRT exit handlers if the driver is still live.
-        unsafe { _exit(i32::from(code)) }
+        unsafe { _exit(i32::from(EXIT_RUNTIME_ERR)) }
     }
     result
 }

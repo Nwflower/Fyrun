@@ -267,6 +267,12 @@ impl Arm64Machine {
     pub fn wake(&self) -> &Arc<VcpuWake> {
         &self.context.wake
     }
+    pub fn begin_external_run(
+        &self,
+        realtime: bool,
+    ) -> Result<crate::smp::ExternalRunSession<'_>, VmmError> {
+        self.gate.begin_external(self, realtime)
+    }
     pub fn fdt(&self) -> &[u8] {
         &self.fdt
     }

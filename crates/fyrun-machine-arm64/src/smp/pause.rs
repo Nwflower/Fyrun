@@ -23,6 +23,31 @@ pub(crate) struct PauseGate {
 
 pub(super) struct Session<'a>(&'a Arm64Machine);
 
+/// Neutral pause and exit-counter lifecycle for an external vCPU runner.
+pub struct ExternalRunSession<'a>(Session<'a>);
+
+impl ExternalRunSession<'_> {
+    pub fn is_pause_requested(&self) -> bool {
+        self.0.0.gate.paused()
+    }
+
+    pub fn is_frozen(&self) -> bool {
+        self.0.0.gate.frozen()
+    }
+
+    pub fn add_exits(&self, delta: u64) {
+        self.0.0.gate.exits.fetch_add(delta, Ordering::Relaxed);
+    }
+
+    pub fn checkpoint(&self, vcpu: u16) -> Result<()> {
+        self.0.0.gate.checkpoint(self.0.0, vcpu, CpuState::default)
+    }
+
+    pub fn mark_finished(&self, vcpu: u16) -> Result<()> {
+        self.0.0.gate.finished(vcpu, &CpuState::default())
+    }
+}
+
 impl Drop for Session<'_> {
     fn drop(&mut self) {
         let gate = &self.0.gate;
@@ -89,7 +114,10 @@ impl PauseGate {
         }
         let mut slots = self.lock()?;
         let index = usize::from(id);
-        slots[index] = Some(capture());
+        let slot = slots
+            .get_mut(index)
+            .ok_or_else(|| VmmError::InvalidConfig(format!("invalid vCPU index {id}")))?;
+        *slot = Some(capture());
         self.changed.notify_all();
         while self.requested.load(Ordering::Acquire) && !machine.wake().is_stopped() {
             let seq = machine.wake().current_seq();
@@ -97,14 +125,28 @@ impl PauseGate {
             machine.wake().wait_since(seq, Duration::from_secs(60))?;
             slots = self.lock()?;
         }
-        slots[index] = None;
+        if let Some(slot) = slots.get_mut(index) {
+            *slot = None;
+        }
         Ok(())
     }
 
     pub(super) fn finished(&self, id: u16, cpu: &CpuState) -> Result<()> {
-        self.lock()?[usize::from(id)] = Some(cpu.clone());
+        let mut slots = self.lock()?;
+        let slot = slots
+            .get_mut(usize::from(id))
+            .ok_or_else(|| VmmError::InvalidConfig(format!("invalid vCPU index {id}")))?;
+        *slot = Some(cpu.clone());
         self.changed.notify_all();
         Ok(())
+    }
+
+    pub(crate) fn begin_external<'a>(
+        &self,
+        machine: &'a Arm64Machine,
+        realtime: bool,
+    ) -> Result<ExternalRunSession<'a>> {
+        self.begin(machine, realtime).map(ExternalRunSession)
     }
 
     pub(crate) fn frozen(&self) -> bool {

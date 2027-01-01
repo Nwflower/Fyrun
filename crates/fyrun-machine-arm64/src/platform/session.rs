@@ -29,6 +29,7 @@ pub struct LaunchOptions {
     pub native_display: Option<(u32, u32)>,
     pub vsock: Option<(u64, Option<IpcAddress>)>,
     pub console_port: Option<String>,
+    pub disable_snapshots: bool,
 }
 
 pub struct RunOptions {
@@ -56,6 +57,7 @@ pub struct PreparedSession {
     boot_window_title: Option<String>,
     control: Option<ControlEndpointSpec>,
     forwards: Vec<PortForwardInfo>,
+    disable_snapshots: bool,
 }
 
 impl LaunchOptions {
@@ -111,6 +113,7 @@ impl LaunchOptions {
             boot_window_title,
             control: self.control,
             forwards: self.forwards,
+            disable_snapshots: self.disable_snapshots,
         })
     }
 }
@@ -136,7 +139,8 @@ impl PreparedSession {
             let handler = Arc::new(
                 Arm64ControlHandler::new(self.machine.clone())
                     .with_forwards(self.forwards)
-                    .with_writable_disks(disks.to_vec()),
+                    .with_writable_disks(disks.to_vec())
+                    .with_snapshots_supported(!self.disable_snapshots),
             );
             let events: Arc<dyn ControlHandler> = match &self.window {
                 Some(w) => w.control(handler.clone()),

@@ -28,6 +28,7 @@ pub struct Arm64ControlHandler {
     terminal: AtomicU8,
     forwards: Vec<PortForwardInfo>,
     disks: Vec<Arc<dyn BlockBackend>>,
+    snapshots_supported: bool,
 }
 
 impl Arm64ControlHandler {
@@ -38,7 +39,13 @@ impl Arm64ControlHandler {
             terminal: AtomicU8::new(0),
             forwards: Vec::new(),
             disks: vec![],
+            snapshots_supported: true,
         }
+    }
+
+    pub fn with_snapshots_supported(mut self, enabled: bool) -> Self {
+        self.snapshots_supported = enabled;
+        self
     }
 
     pub fn with_forwards(mut self, forwards: Vec<PortForwardInfo>) -> Self {
@@ -78,7 +85,11 @@ impl Arm64ControlHandler {
 
 impl ControlHandler for Arm64ControlHandler {
     fn capabilities(&self) -> Vec<String> {
-        vec![CAP_VM_LOAD_STATE.into()]
+        if self.snapshots_supported {
+            vec![CAP_VM_LOAD_STATE.into()]
+        } else {
+            Vec::new()
+        }
     }
 
     fn info(&self) -> VmInfoSnapshot {
@@ -210,6 +221,11 @@ impl ControlHandler for Arm64ControlHandler {
         self.machine.gate.resume(&self.machine).map_err(failure)
     }
     fn vm_snapshot_save(&self, path: &str) -> Rpc<u64> {
+        if !self.snapshots_supported {
+            return Err(ControlError::unsupported(
+                "vm_snapshot_save is not supported by the active execution backend",
+            ));
+        }
         let _guard = self.active()?;
         let states = self.machine.gate.snapshot().map_err(failure)?;
         for disk in &self.disks {
@@ -221,5 +237,63 @@ impl ControlHandler for Arm64ControlHandler {
             .metadata()
             .map(|m| m.len())
             .map_err(|e| ControlError::vm_state(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{Arm64MachineConfig, RAM_BASE};
+
+    #[test]
+    fn disabled_snapshots_omit_capability_and_reject_save() {
+        let machine = Arc::new(Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 16 << 20)).unwrap());
+        let default_handler = Arm64ControlHandler::new(machine.clone());
+        assert!(default_handler.capabilities().iter().any(|c| c == CAP_VM_LOAD_STATE));
+
+        let no_snap = Arm64ControlHandler::new(machine).with_snapshots_supported(false);
+        assert!(no_snap.capabilities().is_empty());
+        let err = no_snap.vm_snapshot_save("unused.snap").unwrap_err();
+        assert_eq!(err.code, "E_UNSUPPORTED");
+    }
+
+    #[test]
+    fn external_run_session_supports_pause_resume_and_exit_count() {
+        let machine = Arc::new(
+            Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 16 << 20).with_vcpus(2)).unwrap(),
+        );
+        let handler = Arc::new(Arm64ControlHandler::new(machine.clone()));
+        let session = machine.begin_external_run(true).unwrap();
+        session.add_exits(7);
+        assert_eq!(handler.status().state, "running");
+        assert_eq!(handler.status().vm_exits, 7);
+
+        let pause_res = std::thread::scope(|s| {
+            let h = handler.clone();
+            let pauser = s.spawn(move || h.vm_pause());
+            let w0 = s.spawn(|| {
+                while !session.is_pause_requested() {
+                    std::thread::yield_now();
+                }
+                session.checkpoint(0).unwrap();
+            });
+            let w1 = s.spawn(|| {
+                while !session.is_pause_requested() {
+                    std::thread::yield_now();
+                }
+                session.checkpoint(1).unwrap();
+            });
+            let paused = pauser.join().unwrap();
+            assert!(paused.is_ok());
+            assert_eq!(handler.status().state, "paused");
+            handler.vm_resume().unwrap();
+            assert_eq!(handler.status().state, "running");
+            w0.join().unwrap();
+            w1.join().unwrap();
+            paused
+        });
+        assert!(pause_res.is_ok());
+        drop(session);
+        assert_eq!(handler.status().state, "stopped");
     }
 }
