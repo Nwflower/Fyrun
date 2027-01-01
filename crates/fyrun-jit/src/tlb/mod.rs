@@ -12,6 +12,9 @@ pub const ATOMIC: u32 = 4;
 pub const EXCLUSIVE: u32 = 8;
 pub const GLOBAL: u32 = 16;
 pub const BLOCK: u32 = 32;
+// Readable UP mapping with no compiled or write-evicted code in its granule.
+// Kept in the existing eligibility byte so Entry remains 32 bytes.
+pub const IC_CLEAN: u32 = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -274,18 +277,19 @@ impl FastTlb {
         slot.tag == (va & slot.mask) && slot.pa != (pa & slot.mask)
     }
     // Code is tracked in 4 KiB slices; multiple tags (including TBI aliases) can name it.
-    pub fn evict_physical_page(&mut self, page: u64) {
+    pub fn evict_physical_page(&mut self, page: u64, flags: u32) {
         let (Some(ctx), true) = (self.context, self.has_populated) else {
             return;
         };
-        self.prune(false, |e, _| {
+        self.prune(false, |e, eligibility| {
             let tag = e.rd_tag.min(e.wr_tag);
             let shift = if tag & (1 << 55) != 0 {
                 ctx.upper
             } else {
                 ctx.lower
             };
-            page & (u64::MAX << shift) == tag.wrapping_add(e.pa_delta)
+            u32::from(eligibility) & flags != 0
+                && page & (u64::MAX << shift) == tag.wrapping_add(e.pa_delta)
         });
     }
 
@@ -461,7 +465,7 @@ impl Encoder {
             self.shift(Shr, R8, layout.lower - scale, true);
         }
         self.immediate(And, R8, (layout.mask << scale) as i32);
-        let extra = permission & (ATOMIC | EXCLUSIVE);
+        let extra = permission & (ATOMIC | EXCLUSIVE | IC_CLEAN);
         if extra != 0 {
             self.mov(Dx, R8, true);
             self.shift(Shr, Dx, scale, true);

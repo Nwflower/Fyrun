@@ -1,3 +1,7 @@
+mod cursor;
+
+pub(super) use cursor::CacheCursor;
+
 use super::abi::{ARG, CTX, ENTRY, PC, SLOW};
 use super::compile::Block;
 use super::emit::x64::{Encoder, Reg, Rel32};
@@ -150,40 +154,17 @@ impl CodeCache {
             Err(_) => true,
         }
     }
-}
 
-#[derive(Default)]
-pub(super) struct CacheCursor {
-    seen_cache_epoch: u64,
-    seen_evict_seq: u64,
-    seen_pages: usize,
-    seen_tail: u64,
-}
-
-impl CacheCursor {
-    pub fn sync(&mut self, cache: &Cache, fast: &mut FastTlbBanks) {
-        if self.seen_cache_epoch != cache.epoch || self.seen_evict_seq != cache.evict_seq {
-            // Clearing context tags alone leaves the actual RX targets live.
-            fast.clear_all_ibtc();
-            fast.clear_all_ibtc_ctx();
-            if self.seen_cache_epoch != cache.epoch {
-                self.seen_pages = 0;
-            }
-            self.seen_cache_epoch = cache.epoch;
-            self.seen_evict_seq = cache.evict_seq;
-        }
-        // A peer may have published code over a writable data translation
-        // in any ASID bank since this CPU last entered native code.
-        for &page in &cache.published_pages[self.seen_pages..] {
-            fast.evict_physical_page_all(page);
-        }
-        self.seen_pages = cache.published_pages.len();
-        if self.seen_tail != cache.tail_seq {
-            if let Some(tail) = &cache.tail {
-                fast.evict_physical_page_all(tail.key.physical_page);
-            }
-            self.seen_tail = cache.tail_seq;
-        }
+    pub(super) fn data_page_state(&self, pa: u64, mask: u64, smp: bool) -> (bool, bool) {
+        let Ok(cache) = self.read() else {
+            return (true, false);
+        };
+        let code = cache.has_code(pa, mask);
+        let ic_clean = !smp
+            && !code
+            && (cache.dirty_code_pages.is_empty()
+                || (0..=!mask >> 12).all(|i| !cache.dirty_code_pages.contains(&(pa + (i << 12)))));
+        (code, ic_clean)
     }
 }
 

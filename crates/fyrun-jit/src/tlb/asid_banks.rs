@@ -525,9 +525,16 @@ impl FastTlbBanks {
         (self.active_set, self.lru_clock) = (0, 0);
     }
     /// Evicts `page` across every cached ASID way and privilege/PAN bank so publishing a
-    /// compiled code page strips writable fast-path tags even in inactive cached ASIDs.
+    /// compiled code page strips writable and IC-clean tags even in inactive cached ASIDs.
     pub fn evict_physical_page_all(&mut self, page: u64) {
-        self.for_each_bank(|bank| bank.tlb.evict_physical_page(page));
+        self.for_each_bank(|bank| {
+            bank.tlb
+                .evict_physical_page(page, super::READ | super::WRITE)
+        });
+    }
+
+    pub fn evict_ic_clean_page_all(&mut self, page: u64) {
+        self.for_each_bank(|bank| bank.tlb.evict_physical_page(page, super::IC_CLEAN));
     }
 
     fn switch_to_tag(&mut self, tag: BankTag, reuse_asid: bool) {

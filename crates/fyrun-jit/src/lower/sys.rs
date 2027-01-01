@@ -5,7 +5,7 @@ use crate::CntvctFastPath;
 use crate::abi::*;
 use crate::emit::sse::Xmm::X0;
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*};
-use crate::tlb::{Layout, WRITE};
+use crate::tlb::{IC_CLEAN, Layout, WRITE};
 use fyrun_arm64::arch as timer;
 use fyrun_arm64::{CpuState, Index, Instruction, Operand, Transfer};
 use fyrun_types::VmmError;
@@ -210,6 +210,20 @@ pub(crate) extern "C" fn jit_cntvct_helper(ctx: &mut JitContext, id: u32) -> u64
 }
 
 impl Encoder {
+    pub(crate) fn ic_ivau(&mut self, pc: u64, word: u32, rt: u8, layout: Layout) {
+        // Preserve NZCV across the lookup and in the precise interpreter exit.
+        self.stage_flags();
+        self.get(Ax, rt, false);
+        let mut sites = crate::exits::Sites::default();
+        self.lookup(1, false, IC_CLEAN, layout, &mut sites);
+        self.defer(
+            crate::exits::Misses::plain(sites),
+            pc,
+            crate::exits::ExitAction::Retry(word),
+            0,
+        );
+    }
+
     pub(crate) fn cache_zero(
         &mut self,
         pc: u64,

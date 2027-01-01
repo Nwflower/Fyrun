@@ -1,14 +1,14 @@
 //! Slow-step TLB refill, targeted TLBI dispatch, and MMU snapshot helpers.
 pub(crate) use super::asid_banks::FastTlbBanks;
-use super::{ATOMIC, BLOCK, EXCLUSIVE, GLOBAL, Layout, READ, Slot, WRITE, asid};
+use super::{ATOMIC, BLOCK, EXCLUSIVE, GLOBAL, IC_CLEAN, Layout, READ, Slot, WRITE, asid};
 use crate::engine::Tier1JitEngine;
 use crate::probe::Invalidation;
 use crate::ram::{CodeWindows, JitPlatform, RamExt, Window};
-use fyrun_arm64::LocalIc;
 use fyrun_arm64::native::Tag;
 use fyrun_arm64::{
     AccessKind, ExecutionStats, Instruction, Interpreter, Invalidate, Platform, StepOutcome,
 };
+use fyrun_arm64::{IcKind, LocalIc};
 
 pub(crate) struct Page {
     asid: u32,
@@ -68,7 +68,7 @@ impl Page {
         })
     }
 
-    pub fn slot(&self, va: u64, ram: Window, code: bool) -> Slot {
+    pub fn slot(&self, va: u64, ram: Window, code: bool, ic_clean: bool) -> Slot {
         let rw = self.flags
             & if code || !ram.write {
                 READ
@@ -76,7 +76,9 @@ impl Page {
                 READ | WRITE
             };
         let extra = if rw != 0 {
-            (u32::from(self.global) * GLOBAL) | (u32::from(self.block) * BLOCK)
+            (u32::from(self.global) * GLOBAL)
+                | (u32::from(self.block) * BLOCK)
+                | (u32::from(ic_clean && rw & READ != 0) * IC_CLEAN)
         } else {
             0
         };
@@ -253,7 +255,8 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         if crosses || page.flags == 0 {
             return true;
         }
-        let code = self.cache.has_code(page.pa, page.mask);
+        let smp = self.vm.platform().is_smp();
+        let (code, ic_clean) = self.cache.data_page_state(page.pa, page.mask, smp);
         let Some(mut ram) = self.vm.platform().ram() else {
             if !load {
                 self.clear_fast();
@@ -263,7 +266,6 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let mut fw_opt = self.vm.platform().firmware_ram();
         let windows = CodeWindows::new(&ram, fw_opt.as_ref());
         let fw_ptr = ram.extra_code_pointer(fw_opt.as_mut());
-        let smp = self.vm.platform().is_smp();
         self.fast
             .bind(self.vm.state(), smp, &mut ram, &mut self.stats);
         if self.window != Some(windows.primary)
@@ -278,7 +280,7 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         let host = fw_ptr
             .map(|p| p.wrapping_add(index) as u64)
             .filter(|&h| (fw_win.base | h) & 7 == 0);
-        let mut slot = page.slot(va, fw_win, code);
+        let mut slot = page.slot(va, fw_win, code, ic_clean);
         if !self.allow_fast_write(smp) {
             slot.flags &= !WRITE;
         }
@@ -320,7 +322,8 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             len,
             page.mask,
         );
-        let code = self.cache.has_code(page.pa, page.mask);
+        let smp = self.vm.platform().is_smp();
+        let (code, ic_clean) = self.cache.data_page_state(page.pa, page.mask, smp);
         let page_size = (!page.mask + 1) as usize;
         if crosses
             || page.flags == 0
@@ -332,13 +335,12 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
         {
             return;
         }
-        let smp = self.vm.platform().is_smp();
         let entry = self.vm.platform().ram().and_then(|mut ram| {
             self.fast
                 .bind(self.vm.state(), smp, &mut ram, &mut self.stats);
             self.window
                 .filter(|&w| w == ram.window())
-                .map(|w| page.slot(va, w, code))
+                .map(|w| page.slot(va, w, code, ic_clean))
         });
         if !load && entry.is_none() {
             self.clear_fast();
@@ -478,6 +480,19 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
             } else if let Some((bytes, va, load, exclusive)) = atomic {
                 self.stats.fast_misses += 1;
                 self.refill(va, u64::from(bytes), load, exclusive, false);
+            } else if let Some(Instruction::Ic {
+                kind: IcKind::Va,
+                rt,
+                shareable: true,
+            }) = insn
+                && !self.vm.platform().is_smp()
+            {
+                // A retired IVAU performed an exact read translation without
+                // touching the data. Reuse it to seed cold maintenance loops.
+                let va = self.vm.state().reg(rt, false);
+                if !self.refill_firmware_slot(va, 1, true) {
+                    self.refill(va, 1, true, false, false);
+                }
             }
         }
     }
