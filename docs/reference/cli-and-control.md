@@ -54,7 +54,8 @@
   Rootstock Monitor 后端支持 Linux 与 VMApple 平台以及控制通道、窗口键鼠输入、截图、暂停/恢复、网络、端口转发和声音。默认按可执行文件旁的 `../share/rootstock.bin`、`rootstock.bin` 顺序查找镜像，也可用 `--monitor <路径>` 显式指定；显式指定 `--engine monitor` 或 `--engine jit` 时不会静默回退，Monitor 启动后发生错误亦不会中途切换引擎。Monitor 后端当前不支持快照恢复与保存，运行中收到 `vm.snapshot.save` 时返回 `E_UNSUPPORTED` 且不在能力列表中声明 `vm.load_state`。
   实验选项 `--engine whp` 仅支持已启用 Windows Hypervisor Platform 的 Windows x64 宿主、`--machine-profile linux-virt` 和 `--cpus 1`。自动选择不会启用 WHP。分区创建失败、硬件执行失败或全程没有硬件执行的客体指令时，命令返回非零退出码。
   验证时检查 `actual_engine=whp` 和 `hardware_retired`。后者只统计硬件完成的 ARM64 指令。`hardware_pct` 是它占已完成客体指令总数 `guest_retired` 的百分比。`blocks` 统计完成的翻译块，`refills`、`loads`、`stores` 统计影子页填充和硬件访存，`slow_steps` 统计解释器步数，包括异常步骤。每块都要返回宿主，当前以正确性验证为主。
-- **存储、网络与图形**：`--nvme <路径>[,ro]`、`--virtio-blk <路径>[,ro]`、`--net-nat`、`--net-mac`、`--vsock-cid`、`--vsock-socket`、`--window`、`--native-fullscreen`、`--exit-hotkey`、`--display <宽x高>`、`--display-width`、`--display-height`。
+- **存储、网络与图形**：`--nvme <路径>[,ro]`、`--virtio-blk <路径>[,ro]`、`--net-nat`、`--net-mac`、`--vsock-cid`、`--vsock-socket`、`--window`、`--native-fullscreen`、`--exit-hotkey`、`--display <宽x高>`、`--reims-gpu-ram-import <on|off>`、`--display-width`、`--display-height`。
+  - `--reims-gpu-ram-import <on|off>`（默认 `on`，须搭配 `--reims-gpu-lib`）控制是否使用共享内存后备并将客体 RAM 布局与句柄导入原生 Reims 图形库。仅在启用原生图形库且取值为 `on` 时分配共享内存，其余配置（未传 `--reims-gpu-lib` 或取值为 `off`）均保持匿名内存后备。创建或共享内存分配失败时不做自动重试，可显式改为 `--reims-gpu-ram-import off` 重试（代价为关闭硬件视频解码且显示/表面拷贝变多）。
   - `--port-forward <[127.0.0.1:]宿主端口:客体端口>` 可重复使用，须显式指定 `--net-nat` 或 `--net-mode nat`。例如 `127.0.0.1:0:22` 让系统分配本机 TCP 端口。可从 `ready` 事件、`status`、`port_forwards` 或 `forward.list` 的 `forwards` 字段读取实际地址。
   - `--window-title <标题>` 需要启用窗口。XNU 启动画面使用指定标题，默认值为 `FyRun ARM64 · BootArgs.Video`。原生 Reims vGPU 的窗口标题由渲染库管理，当前 ABI 没有设置标题的接口。
   - `--screenshot-out <路径>` 在退出时将 VirtIO-GPU 的第 0 路画面原子写入新 PNG 文件。该通道未激活时命令报错，原生 Reims 窗口的首帧事件不代表该通道已激活。XNU 启动画面可用 `--boot-fb-ppm` 导出。

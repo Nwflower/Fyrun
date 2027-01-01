@@ -1,5 +1,5 @@
 //! Atomic output staging, target safety validation, and `RVMMAR64` snapshot I/O.
-use super::codec::{Codec, Phase, restore_once, save_manager};
+use super::codec::{DevicePause, Phase, restore_once, save_manager};
 use super::radio::Fence;
 use crate::CpuState;
 use crate::platform::Arm64Machine;
@@ -261,43 +261,6 @@ impl RamRestore {
     }
 }
 
-// Match the manager's key order and unwind only the successfully stopped prefix.
-// Once mutations can begin, only a committed device image is safe to resume.
-struct RestorePause {
-    devices: Vec<Codec>,
-    paused: usize,
-    preparing: bool,
-}
-
-impl RestorePause {
-    fn quiesce(&mut self) -> Result<()> {
-        for codec in &self.devices {
-            codec.quiesce()?;
-            self.paused += 1;
-        }
-        Ok(())
-    }
-
-    fn resume(&mut self) -> Result<()> {
-        let prefix = std::mem::take(&mut self.paused);
-        let mut result = Ok(());
-        for codec in self.devices[..prefix].iter().rev() {
-            result = combine(result, codec.resume());
-        }
-        result
-    }
-}
-
-impl Drop for RestorePause {
-    fn drop(&mut self) {
-        if self.preparing
-            && let Err(e) = self.resume()
-        {
-            eprintln!("restore preparation unwind failed: {e}");
-        }
-    }
-}
-
 pub(super) fn restore_with_rollback(
     machine: &Arm64Machine,
     bytes: &[u8],
@@ -310,18 +273,11 @@ pub(super) fn restore_with_rollback(
         .map_err(allocation_error)?;
     zeros.resize_with(cpu_count, CpuState::default);
     let radio = machine.devices().radio.as_ref();
-    let (manager, mut devices) = save_manager(machine, &zeros, Phase::Capture)?;
-    devices.sort_by_cached_key(|c| (c.device_kind(), c.instance_id()));
+    let (manager, devices) = save_manager(machine, &zeros, Phase::Capture)?;
     let fence = Fence::acquire(radio)?;
-    let mut pause = RestorePause {
-        devices,
-        paused: 0,
-        preparing: true,
-    };
+    let mut pause = DevicePause::new(devices);
     let prepare = (|| {
-        for codec in &pause.devices {
-            codec.check_save_ready()?;
-        }
+        pause.check_save_ready()?;
         pause.quiesce()?;
         let mut rollback = io::Cursor::new(Vec::new());
         manager.save(&mut rollback)?;
@@ -342,7 +298,7 @@ pub(super) fn restore_with_rollback(
             );
         }
     };
-    pause.preparing = false;
+    pause.unwind_on_drop = false;
     let mut resume_started = false;
     let result = (|| {
         if let Some(ram) = &mut ram {

@@ -65,6 +65,7 @@ fn usage() -> String {
   --native-fullscreen    Borderless fullscreen (implies --window)
   --exit-hotkey <chord>  Publish native_exit_menu or stop without --control
   --display <WxH>        Reims GPU mode (default 1280x720, requires --reims-gpu-lib)
+  --reims-gpu-ram-import <on|off>  Share guest RAM with native Reims GPU (default on; off disables hardware video decode and increases display copies)
   --display-width <px>   VirtIO-GPU width (1..=4096, default 640)
   --display-height <px>  VirtIO-GPU height (1..=4096, default 480)
   --trace-pc <HEX,...>   Watch up to 32 aligned PCs (repeatable, default ring 16)
@@ -120,6 +121,7 @@ pub struct Arm64Args<'a> {
     pub control: Option<ControlEndpointSpec>,
     pub profile: Option<TuningProfile>,
     pub display: Option<GpuDisplayConfig>,
+    pub reims_gpu_ram_import: bool,
     pub nvme: Option<DiskArg<'a>>,
     pub virtio_blk: Option<DiskArg<'a>>,
     pub load_state: Option<&'a Path>,
@@ -150,6 +152,16 @@ fn parse_engine(raw: &str) -> Result<EngineRequest, String> {
         }
         other => Err(format!(
             "invalid --engine {other:?} (expected auto, jit, interp, whp or monitor)"
+        )),
+    }
+}
+
+fn parse_ram_import(raw: &str) -> Result<bool, String> {
+    match raw {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        other => Err(format!(
+            "invalid --reims-gpu-ram-import {other:?} (expected on or off)"
         )),
     }
 }
@@ -280,6 +292,9 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
             "--exit-hotkey" => options.boot.window.set_hotkey(value()?)?,
             "--display" => {
                 options.boot.display = Some(crate::shared::cli_args::parse_display(value()?)?)
+            }
+            "--reims-gpu-ram-import" => {
+                options.reims_gpu_ram_import = Some(parse_ram_import(value()?)?);
             }
             "--display-width" | "--display-height" => {
                 options.set_dimension(flag, value()?)?;
@@ -493,5 +508,41 @@ mod tests {
     fn boot_conflicts_precede_firmware_io() {
         let args = ["--image", "kernel", "--firmware", "missing"].map(String::from);
         assert!(matches!(parse(&args),Err(e) if e.starts_with("--firmware requires")));
+    }
+
+    #[test]
+    fn reims_gpu_ram_import_defaults_on_and_validates_values() {
+        assert!(usage().contains("--reims-gpu-ram-import <on|off>"));
+        assert!(parse(&flags("")).unwrap().unwrap().reims_gpu_ram_import);
+        assert!(
+            parse(&flags("--reims-gpu-lib lib"))
+                .unwrap()
+                .unwrap()
+                .reims_gpu_ram_import
+        );
+        assert!(
+            parse(&flags("--reims-gpu-lib lib --reims-gpu-ram-import on"))
+                .unwrap()
+                .unwrap()
+                .reims_gpu_ram_import
+        );
+        assert!(
+            !parse(&flags("--reims-gpu-lib lib --reims-gpu-ram-import off"))
+                .unwrap()
+                .unwrap()
+                .reims_gpu_ram_import
+        );
+        for bad in [
+            "--reims-gpu-ram-import off",
+            "--reims-gpu-ram-import on",
+            "--reims-gpu-lib lib --reims-gpu-ram-import auto",
+            "--reims-gpu-lib lib --reims-gpu-ram-import true",
+            "--reims-gpu-lib lib --reims-gpu-ram-import on --reims-gpu-ram-import off",
+        ] {
+            assert!(
+                matches!(parse(&flags(bad)), Err(e) if e.contains("--reims-gpu-ram-import")),
+                "{bad}"
+            );
+        }
     }
 }

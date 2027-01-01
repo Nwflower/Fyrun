@@ -396,7 +396,256 @@ fn arm64_subslice_import_preserves_nonzero_section_offset_and_rejects_invalid_bo
     );
     let err = res.err();
     assert!(
-        matches!(err, Some(VmmError::MemoryMap(ref msg)) if msg.contains("shared section")),
-        "expected shared section requirement error, got {err:?}"
+        matches!(err, Some(VmmError::MemoryMap(ref msg)) if msg.contains("shared section") && msg.contains("--reims-gpu-ram-import off")),
+        "expected shared section requirement error with fallback hint, got {err:?}"
     );
+}
+
+thread_local! {
+    static DECLINE_BASE: Cell<Option<RvgVtable>> = const { Cell::new(None) };
+    static DECLINE_CALLS: Cell<u32> = const { Cell::new(0) };
+    static DECLINE_SAW_NULL_MAP: Cell<bool> = const { Cell::new(false) };
+    #[cfg(windows)]
+    static DECLINE_SECTION: Cell<Handle> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+extern "C" fn decline_if_imported_create(
+    raw: *const RvgGraphicsDeviceConfig,
+    out: *mut Handle,
+) -> Status {
+    DECLINE_CALLS.set(DECLINE_CALLS.get() + 1);
+    // SAFETY: The adapter lends an initialized device config for the duration of create.
+    let cfg = unsafe { &*raw };
+    if cfg.memory_map.is_null() && cfg.memory_files.is_null() {
+        DECLINE_SAW_NULL_MAP.set(true);
+    }
+    if !cfg.memory_files.is_null() {
+        #[cfg(windows)]
+        {
+            // SAFETY: Non-null `memory_files` holds one `RvgMemoryRangeFile`.
+            let handle = unsafe { (*cfg.memory_files.cast::<RvgMemoryRangeFile>()).handle };
+            DECLINE_SECTION.set(handle);
+        }
+        return RVG_ERR_INVALID_ARGUMENT;
+    }
+    let Some(base) = DECLINE_BASE.take() else {
+        return RVG_ERR_INVALID_ARGUMENT;
+    };
+    // SAFETY: Forward borrowed arguments unchanged to the static fixture.
+    unsafe { (base.create)(raw, out) }
+}
+
+#[test]
+fn guest_ram_backing_is_shared_only_for_native_gpu_with_import_on() {
+    let ram_size = 16 << 20;
+
+    // 1. linux-virt without native GPU uses anonymous RAM.
+    let linux = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, ram_size)).unwrap();
+    let linux_lease = linux.memory().acquire_lease(Gpa(RAM_BASE), 0x4000).unwrap();
+    assert_eq!(linux_lease.host_region_kind(), HostRegionKind::Anonymous);
+
+    // 2. vmapple without native GPU (mock GPU) uses anonymous RAM.
+    let mock_vmapple = Arm64Machine::new(Arm64MachineConfig::vmapple(ram_size)).unwrap();
+    let mock_lease = mock_vmapple
+        .memory()
+        .acquire_lease(Gpa(RAM_BASE), 0x4000)
+        .unwrap();
+    assert_eq!(mock_lease.host_region_kind(), HostRegionKind::Anonymous);
+
+    // 3. Native GPU with import_guest_ram = false uses anonymous RAM and passes NULL map/files.
+    let trace = Arc::new(Trace::default());
+    let base = api(trace.clone());
+    DECLINE_BASE.set(Some(base));
+    DECLINE_SAW_NULL_MAP.set(false);
+    let wrapped = RvgVtable {
+        create: decline_if_imported_create,
+        ..base
+    };
+    // SAFETY: Static fixture exports follow the pinned ABI contract.
+    let mut gpu = unsafe { NativeArm64GpuLibrary::from_static_vtable(wrapped, Default::default()) };
+    gpu.import_guest_ram = false;
+    let cfg = Arm64MachineConfig::vmapple(ram_size).with_pool_room(POOL, config().pool_size);
+    let off_machine = Arm64Machine::new_with_backends(
+        cfg,
+        Arm64MachineBackends {
+            native_gpu: Some(gpu),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(DECLINE_SAW_NULL_MAP.get());
+    let off_lease = off_machine
+        .memory()
+        .acquire_lease(Gpa(RAM_BASE), 0x4000)
+        .unwrap();
+    assert_eq!(off_lease.host_region_kind(), HostRegionKind::Anonymous);
+    off_machine.devices().gpu.transport().close().unwrap();
+    assert!(trace.released.load(SeqCst));
+    drop(off_machine);
+}
+
+#[test]
+fn consecutive_failed_imports_retain_only_one_section() {
+    // Run in an isolated child process so exercising the process-global failed-import latch
+    // does not block sibling tests in `arm64_devices`.
+    const ENV: &str = "FYRUN_TEST_FAILED_IMPORT_SUBPROCESS";
+    if std::env::var_os(ENV).is_none() {
+        let exe = std::env::current_exe().unwrap();
+        let output = std::process::Command::new(exe)
+            .env(ENV, "1")
+            .args([
+                "--exact",
+                "devices::gpu_ram_import::consecutive_failed_imports_retain_only_one_section",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "failed-import subprocess failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MapViewOfFile(
+            mapping: Handle,
+            access: u32,
+            hi: u32,
+            lo: u32,
+            size: usize,
+        ) -> *mut std::ffi::c_void;
+        fn UnmapViewOfFile(ptr: *mut std::ffi::c_void) -> i32;
+    }
+
+    let make = |import: bool| -> Result<(Arm64Machine, Arc<Trace>), VmmError> {
+        let trace = Arc::new(Trace::default());
+        let base = api(trace.clone());
+        DECLINE_BASE.set(Some(base));
+        let wrapped = RvgVtable {
+            create: decline_if_imported_create,
+            ..base
+        };
+        // SAFETY: Static fixture exports follow the pinned ABI contract.
+        let mut gpu =
+            unsafe { NativeArm64GpuLibrary::from_static_vtable(wrapped, Default::default()) };
+        gpu.import_guest_ram = import;
+        let cfg = Arm64MachineConfig::vmapple(16 << 20).with_pool_room(POOL, config().pool_size);
+        let machine = Arm64Machine::new_with_backends(
+            cfg,
+            Arm64MachineBackends {
+                native_gpu: Some(gpu),
+                ..Default::default()
+            },
+        )?;
+        Ok((machine, trace))
+    };
+
+    DECLINE_CALLS.set(0);
+    #[cfg(windows)]
+    DECLINE_SECTION.set(std::ptr::null_mut());
+
+    // Attempt 1: invokes native create once, fails without automatic retry, and retains its section.
+    let err1 = make(true)
+        .err()
+        .expect("attempt 1 must fail when native create declines import");
+    let msg1 = err1.to_string();
+    assert!(msg1.contains("invalid argument"), "{msg1}");
+    assert!(msg1.contains("--reims-gpu-ram-import off"), "{msg1}");
+    assert!(msg1.contains("hardware video decode"), "{msg1}");
+    assert!(msg1.contains("copies"), "{msg1}");
+    assert_eq!(
+        DECLINE_CALLS.get(),
+        1,
+        "must not automatically retry on failure"
+    );
+
+    #[cfg(windows)]
+    {
+        let h1 = DECLINE_SECTION.get();
+        assert!(!h1.is_null());
+        // SAFETY: Retained section handle from attempt 1 must remain mappable.
+        let view = unsafe { MapViewOfFile(h1, 2, 0, 0, 4096) };
+        assert!(
+            !view.is_null(),
+            "first failed import section must remain conservatively retained"
+        );
+        // SAFETY: Valid view returned by MapViewOfFile.
+        unsafe { assert_ne!(UnmapViewOfFile(view), 0) };
+    }
+
+    // Attempts 2 and 3: fail immediately before native create and do not retain additional sections.
+    for attempt in 2..=3 {
+        let err = make(true)
+            .err()
+            .expect("subsequent import after failure must fail fast");
+        let msg = err.to_string();
+        assert!(msg.contains("conservatively retained"), "{attempt}: {msg}");
+        assert!(
+            msg.contains("--reims-gpu-ram-import off"),
+            "{attempt}: {msg}"
+        );
+        assert_eq!(
+            DECLINE_CALLS.get(),
+            1,
+            "attempt {attempt} must fail before invoking native create"
+        );
+    }
+
+    // Verify directly via Weak<SharedSliceBacking> that a second backing is dropped, not retained.
+    let layout = Arm64MachineConfig::vmapple(16 << 20)
+        .memory_layout()
+        .unwrap();
+    let mem = GuestMemoryManager::empty(layout).unwrap();
+    let backing = Arc::new(SharedSliceBacking {
+        region: SharedRegion::new(0x8000).unwrap(),
+        extra_offset: 0,
+        kind_override: None,
+    });
+    let weak_backing = Arc::downgrade(&backing);
+    mem.map_region_slice(
+        Gpa(RAM_BASE),
+        backing,
+        0,
+        0x4000,
+        AddressRangeKind::Ram,
+        MemoryProt::RWX,
+        false,
+    )
+    .unwrap();
+    let lease = mem.acquire_lease(Gpa(RAM_BASE), 0x4000).unwrap();
+    drop(mem);
+    let trace = Arc::new(Trace::default());
+    let wrapped = RvgVtable {
+        create: decline_if_imported_create,
+        ..api(trace)
+    };
+    // SAFETY: Static fixture; registry must reject before pinning or calling create.
+    let res = unsafe {
+        NativeArm64ReimsGpuBackend::from_vtable_with_ram(
+            wrapped,
+            None,
+            Arc::new(Host),
+            &config(),
+            Default::default(),
+            Some(lease),
+        )
+    };
+    assert!(res.is_err());
+    assert_eq!(DECLINE_CALLS.get(), 1);
+    assert!(
+        weak_backing.upgrade().is_none(),
+        "rejected follow-up import must drop its backing rather than accumulating"
+    );
+
+    // Explicitly opting out (`import_guest_ram = false`) still succeeds in the same process.
+    let (m_off, t_off) = make(false).unwrap();
+    let off_lease = m_off.memory().acquire_lease(Gpa(RAM_BASE), 0x4000).unwrap();
+    assert_eq!(off_lease.host_region_kind(), HostRegionKind::Anonymous);
+    drop(m_off);
+    assert!(t_off.released.load(SeqCst));
 }

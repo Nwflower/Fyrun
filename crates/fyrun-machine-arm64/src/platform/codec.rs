@@ -308,8 +308,8 @@ pub(super) enum Phase {
 
 pub(super) type Codec = Arc<dyn VmStateCodec>;
 
-// The outer restore transaction owns readiness, quiesce and resume across
-// rollback capture, RAM writes and both possible PCI mapping commits.
+// Outer save and restore transactions own readiness, quiesce and resume across
+// VMState serialization, RAM persistence/writes, and PCI mapping commits.
 struct DeferredResumeCodec(Codec);
 
 impl VmStateCodec for DeferredResumeCodec {
@@ -333,6 +333,59 @@ impl VmStateCodec for DeferredResumeCodec {
     }
     fn load_from(&self, version: u32, reader: &mut dyn Read) -> Result<(), VmmError> {
         self.0.load_from(version, reader)
+    }
+}
+
+// Match VmStateManager's key order and unwind only the successfully stopped prefix.
+pub(super) struct DevicePause {
+    devices: Vec<Codec>,
+    paused: usize,
+    pub(super) unwind_on_drop: bool,
+}
+
+impl DevicePause {
+    pub(super) fn new(mut devices: Vec<Codec>) -> Self {
+        devices.sort_by_cached_key(|c| (c.device_kind(), c.instance_id()));
+        Self {
+            devices,
+            paused: 0,
+            unwind_on_drop: true,
+        }
+    }
+
+    pub(super) fn check_save_ready(&self) -> Result<(), VmmError> {
+        for codec in &self.devices {
+            codec.check_save_ready()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn quiesce(&mut self) -> Result<(), VmmError> {
+        for codec in &self.devices {
+            codec.quiesce()?;
+            self.paused += 1;
+        }
+        Ok(())
+    }
+
+    pub(super) fn resume(&mut self) -> Result<(), VmmError> {
+        let prefix = std::mem::take(&mut self.paused);
+        let mut result = Ok(());
+        for codec in self.devices[..prefix].iter().rev() {
+            result = combine(result, codec.resume());
+        }
+        result
+    }
+}
+
+impl Drop for DevicePause {
+    fn drop(&mut self) {
+        if self.unwind_on_drop
+            && self.paused > 0
+            && let Err(e) = self.resume()
+        {
+            eprintln!("device quiesce unwind failed: {e}");
+        }
     }
 }
 
@@ -380,9 +433,7 @@ fn register_codecs(
     }
     match machine.vmapple() {
         None => codecs.push(machine.aux().clone()),
-        Some(avp) if phase == Phase::Save => avp.register(&mut manager)?,
         Some(avp) => {
-            // Mirror VmappleDevices::register so the auxiliary disk is fenced too.
             codecs.push(avp.clone());
             if let Some(blk) = &avp.aux_blk {
                 codecs.push(blk.clone());
@@ -406,11 +457,7 @@ fn register_codecs(
         }));
     }
     for codec in &codecs {
-        manager.register(if phase == Phase::Save {
-            codec.clone()
-        } else {
-            Arc::new(DeferredResumeCodec(codec.clone()))
-        })?;
+        manager.register(Arc::new(DeferredResumeCodec(codec.clone())))?;
     }
     Ok((manager, codecs))
 }
@@ -420,11 +467,21 @@ fn save_with_cpus<T>(
     cpus: &[CpuState],
     persist: impl FnOnce(Vec<u8>) -> Result<T, VmmError>,
 ) -> Result<T, VmmError> {
+    if machine.gate.vcpus_active() {
+        return Err(VmmError::VmState(
+            "vCPUs must be paused before saving state".into(),
+        ));
+    }
     let fence = Fence::acquire(machine.devices().radio.as_ref())?;
-    let saved = save_manager(machine, cpus, Phase::Save).and_then(|(manager, _)| {
-        let mut cursor = Cursor::new(Vec::new());
-        manager.save(&mut cursor)?;
-        persist(cursor.into_inner())
+    let saved = save_manager(machine, cpus, Phase::Save).and_then(|(manager, devices)| {
+        let mut pause = DevicePause::new(devices);
+        pause.check_save_ready()?;
+        let body = pause.quiesce().and_then(|()| {
+            let mut cursor = Cursor::new(Vec::new());
+            manager.save(&mut cursor)?;
+            persist(cursor.into_inner())
+        });
+        combine(body, pause.resume())
     });
     combine(saved, fence.release())
 }

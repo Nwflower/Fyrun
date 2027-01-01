@@ -1,6 +1,7 @@
 //! Live `fyrun-gpu-reims::ReimsGpu` PCIe transport endpoint wired into the ARM64 `vmapple` machine.
 use crate::platform::hv_adapter::Arm64HypervisorVm;
 use crate::platform::irq::pci_requester_id;
+use crate::platform::ram::RAM_IMPORT_FALLBACK_HINT;
 use crate::platform::{NativeArm64GpuLibrary, NativeArm64ReimsGpuBackend, pcie::PciHost};
 use fyrun_core::bus::DeviceBus;
 use fyrun_gpu_reims::{BackendFactory, DoorbellOptions, MockReimsGpuBackend, ReimsGpu};
@@ -83,7 +84,8 @@ impl ReimsGpuEndpoint {
         }
         config.enable_dirty_scanout_watch = true;
         config.enable_route_doorbell = true;
-        let ram = if library.import_guest_ram {
+        let import_guest_ram = library.import_guest_ram;
+        let ram = if import_guest_ram {
             let ram_len = usize::try_from(platform.ram_size)
                 .map_err(|_| VmmError::InvalidConfig("ram_size exceeds host usize".into()))?;
             let lease = mem.acquire_lease(platform.ram_base, ram_len)?;
@@ -92,9 +94,9 @@ impl ReimsGpuEndpoint {
                 lease.host_region_kind(),
                 fyrun_types::HostRegionKind::Anonymous
             ) {
-                return Err(VmmError::MemoryMap(
-                    "ARM64 native GPU RAM import requires shared section backing".into(),
-                ));
+                return Err(VmmError::MemoryMap(format!(
+                    "ARM64 native GPU RAM import requires shared section backing; {RAM_IMPORT_FALLBACK_HINT}"
+                )));
             }
             Some(lease)
         } else {
@@ -102,7 +104,14 @@ impl ReimsGpuEndpoint {
         };
         let captured: Arc<OnceLock<Arc<NativeArm64ReimsGpuBackend>>> = Arc::new(OnceLock::new());
         let factory = library.factory(config.clone(), ram, Some(captured.clone()));
-        let mut endpoint = Self::build_gpu(slot, bus, mem, pci, config, factory)?;
+        let mut endpoint =
+            Self::build_gpu(slot, bus, mem, pci, config, factory).map_err(|err| {
+                if import_guest_ram {
+                    append_ram_import_hint(err)
+                } else {
+                    err
+                }
+            })?;
         endpoint.native = captured.get().map(Arc::downgrade);
         Ok(endpoint)
     }
@@ -201,6 +210,22 @@ impl ReimsGpuEndpoint {
         value: u32,
     ) -> Result<(), VmmError> {
         self.gpu.config_write(offset, width, value)
+    }
+}
+
+fn append_ram_import_hint(err: VmmError) -> VmmError {
+    let attach = |msg: String| {
+        if msg.contains("--reims-gpu-ram-import off") {
+            msg
+        } else {
+            format!("{msg}; {RAM_IMPORT_FALLBACK_HINT}")
+        }
+    };
+    match err {
+        VmmError::Device(msg) => VmmError::Device(attach(msg)),
+        VmmError::MemoryMap(msg) => VmmError::MemoryMap(attach(msg)),
+        VmmError::InvalidConfig(msg) => VmmError::InvalidConfig(attach(msg)),
+        other => VmmError::Device(attach(other.to_string())),
     }
 }
 

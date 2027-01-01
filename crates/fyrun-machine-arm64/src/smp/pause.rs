@@ -213,6 +213,10 @@ impl PauseGate {
         self.requested.load(Ordering::Acquire)
     }
 
+    pub(crate) fn vcpus_active(&self) -> bool {
+        self.running.load(Ordering::Acquire) && !self.frozen()
+    }
+
     pub(crate) fn pause(&self, machine: &Arm64Machine) -> Result<()> {
         let mut slots = self.lock()?;
         if self.requested.swap(true, Ordering::AcqRel) {

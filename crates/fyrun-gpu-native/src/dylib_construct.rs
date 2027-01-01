@@ -234,7 +234,7 @@ impl Arm64Exports {
             unsafe { pin_module(api, lib.clone()) }?;
         }
         let window = register(prepared.table.ctx, &prepared.modes, &native)?;
-        let imported = RamImport::import(ram, cfg)?;
+        let mut imported = RamImport::import(ram, cfg)?;
         let map = imported.as_ref().map(|imp| RvgMemoryMap {
             ranges: &imp.range,
             range_count: 1,
@@ -243,7 +243,11 @@ impl Arm64Exports {
             .as_ref()
             .and_then(|imp| imp.file.as_ref())
             .map_or(ptr::null(), |f| ptr::from_ref(f).cast());
-        prepared.create(cfg, map, files, window)
+        let backend = prepared.create(cfg, map, files, window)?;
+        if let Some(imp) = imported.as_mut() {
+            imp.commit();
+        }
+        Ok(backend)
     }
 }
 
@@ -319,12 +323,69 @@ impl NativeArm64ReimsGpuBackend {
     }
 }
 
+struct RamImportRegistry {
+    retained: Vec<RegionLease>,
+    failed_import_retained: bool,
+}
+
+impl RamImportRegistry {
+    const fn new() -> Self {
+        Self {
+            retained: Vec::new(),
+            failed_import_retained: false,
+        }
+    }
+
+    fn retain(&mut self, lease: RegionLease) -> Result<()> {
+        if self.failed_import_retained {
+            return Err(device(
+                "previous native GPU creation with guest RAM import failed in this process and its RAM mapping is conservatively retained; refusing additional RAM imports in the same process (restart or retry with --reims-gpu-ram-import off)",
+            ));
+        }
+        self.retained.push(lease);
+        Ok(())
+    }
+
+    fn mark_failed(&mut self) {
+        self.failed_import_retained = true;
+    }
+}
+
+struct FailedImportGuard<'a> {
+    registry: &'a Mutex<RamImportRegistry>,
+    armed: bool,
+}
+
+impl FailedImportGuard<'_> {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for FailedImportGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(mut reg) = self.registry.lock()
+        {
+            reg.mark_failed();
+        }
+    }
+}
+
+// reims_vgpu.h: a GPU import may outlive both device and VM teardown.
+static IMPORTS: Mutex<RamImportRegistry> = Mutex::new(RamImportRegistry::new());
+
 struct RamImport {
     range: RvgMemoryRange,
     file: Option<RvgMemoryRangeFile>,
+    guard: FailedImportGuard<'static>,
 }
 
 impl RamImport {
+    fn commit(&mut self) {
+        self.guard.disarm();
+    }
+
     fn import(ram: Option<RegionLease>, cfg: &ReimsGpuConfig) -> Result<Option<Self>> {
         let Some(lease) = ram else {
             return Ok(None);
@@ -398,12 +459,59 @@ impl RamImport {
             physical_length: len,
             host_address: lease.host_ptr().cast(),
         };
-        // reims_vgpu.h: a GPU import may outlive both device and VM teardown.
-        static IMPORTS: Mutex<Vec<RegionLease>> = Mutex::new(Vec::new());
         IMPORTS
             .lock()
             .map_err(|_| device("RAM import registry poisoned"))?
-            .push(lease);
-        Ok(Some(Self { range, file }))
+            .retain(lease)?;
+        Ok(Some(Self {
+            range,
+            file,
+            guard: FailedImportGuard {
+                registry: &IMPORTS,
+                armed: true,
+            },
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fyrun_memory::GuestMemoryManager;
+    use fyrun_types::{Gpa, MemoryLayout};
+
+    #[test]
+    fn failed_import_registry_retains_single_lease_and_blocks_accumulation() {
+        let layout = MemoryLayout::vmapple_arm64();
+        let make_lease = || {
+            let mem = GuestMemoryManager::new_ram(layout, 0x4000).unwrap();
+            mem.acquire_lease(Gpa(layout.high_ram_base), 0x4000)
+                .unwrap()
+        };
+        let reg = Mutex::new(RamImportRegistry::new());
+        {
+            reg.lock().unwrap().retain(make_lease()).unwrap();
+            let _guard = FailedImportGuard {
+                registry: &reg,
+                armed: true,
+            };
+            // Drop without disarming simulates native create failure.
+        }
+        assert_eq!(reg.lock().unwrap().retained.len(), 1);
+        for _ in 0..3 {
+            let err = reg
+                .lock()
+                .unwrap()
+                .retain(make_lease())
+                .expect_err("subsequent import after failure must be rejected");
+            let msg = err.to_string();
+            assert!(msg.contains("conservatively retained"), "{msg}");
+            assert!(msg.contains("--reims-gpu-ram-import off"), "{msg}");
+        }
+        assert_eq!(
+            reg.lock().unwrap().retained.len(),
+            1,
+            "consecutive failures must retain at most one lease"
+        );
     }
 }

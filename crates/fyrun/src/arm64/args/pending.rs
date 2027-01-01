@@ -16,6 +16,7 @@ pub(super) struct Pending<'a> {
     pub(super) control: Option<ControlEndpointSpec>,
     pub(super) profile_path: Option<&'a str>,
     pub(super) display: Option<GpuDisplayConfig>,
+    pub(super) reims_gpu_ram_import: Option<bool>,
     pub(super) slice_budget: u64,
     pub(super) net_nat: bool,
     pub(super) forwards: Vec<PortForwardSpec>,
@@ -61,6 +62,7 @@ impl Default for Pending<'_> {
             control: None,
             profile_path: None,
             display: None,
+            reims_gpu_ram_import: None,
             slice_budget: DEFAULT_SLICE_BUDGET,
             net_nat: false,
             forwards: Vec::new(),
@@ -120,6 +122,9 @@ impl<'a> Pending<'a> {
             self.xnu,
             self.initrd.is_some(),
         )?;
+        if self.reims_gpu_ram_import.is_some() && self.devices.gpu.is_none() {
+            return Err("--reims-gpu-ram-import requires --reims-gpu-lib".into());
+        }
         if self.board == Arm64MachineProfile::Vmapple {
             if self.cpus > 32 || self.memory_mib > ((1 << 40) - RAM_BASE) >> 20 {
                 return Err("vmapple supports at most 32 CPUs and RAM ending at 1 TiB".into());
@@ -314,6 +319,7 @@ impl<'a> Pending<'a> {
             control: self.control,
             profile,
             display: self.display,
+            reims_gpu_ram_import: self.reims_gpu_ram_import.unwrap_or(true),
             nvme: self.nvme,
             virtio_blk: self.virtio_blk,
             load_state: self.load_state,

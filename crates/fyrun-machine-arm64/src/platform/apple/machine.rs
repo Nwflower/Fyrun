@@ -19,7 +19,7 @@ use crate::{
     },
     smp::VcpuWake,
 };
-use fyrun_core::{bus::DeviceBus, vmstate::VmStateManager};
+use fyrun_core::bus::DeviceBus;
 use fyrun_devices::{
     PciSlot,
     virtio::{BlockProfile, VirtioPci},
@@ -211,16 +211,6 @@ impl VmappleDevices {
             aux_blk,
             gicv2m,
         }))
-    }
-    pub(in crate::platform) fn register(
-        self: &Arc<Self>,
-        manager: &mut VmStateManager,
-    ) -> Result<(), VmmError> {
-        manager.register(self.clone())?;
-        if let Some(dev) = &self.aux_blk {
-            manager.register(dev.clone())?;
-        }
-        Ok(())
     }
     pub(in crate::platform) fn reset(&self, gic: &GicV3) -> Result<(), VmmError> {
         // Release the physical level and its contributing sources together.

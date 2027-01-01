@@ -8,6 +8,7 @@ mod devices {
     mod gpu;
     mod gpu_adt;
     mod gpu_ram_import;
+    mod gpu_snapshot;
     mod gpu_window;
     mod native_caps;
     mod pci;

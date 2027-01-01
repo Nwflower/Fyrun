@@ -50,6 +50,9 @@ pub(super) fn prepare_backends(
         // SAFETY: --reims-gpu-lib explicitly trusts the pinned native ABI. The
         // launcher pins the module through machine destruction and quiescence.
         backends = unsafe { backends.with_native_gpu_library(lib, opts) }?;
+        if let Some(gpu) = &mut backends.native_gpu {
+            gpu.import_guest_ram = a.reims_gpu_ram_import;
+        }
     }
     Ok((backends, forwards))
 }

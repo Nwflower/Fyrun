@@ -57,7 +57,12 @@ impl Arm64Machine {
         config.validate()?;
         config.exec_config.validate()?;
         let layout = config.memory_layout()?;
-        let memory = super::ram::allocate_guest_ram(layout, config.platform.ram_size)?;
+        let share_guest_ram = backends
+            .native_gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.import_guest_ram);
+        let memory =
+            super::ram::allocate_guest_ram(layout, config.platform.ram_size, share_guest_ram)?;
         let bus = Arc::new(DeviceBus::new());
         let mem_dyn: Arc<dyn GuestMemory> = memory.clone();
         let gic = GicV3::new(config.vcpu_count, mem_dyn)?;

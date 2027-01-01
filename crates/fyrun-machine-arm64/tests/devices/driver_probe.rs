@@ -195,17 +195,44 @@ mod native {
         unsafe { (api.release)(h) };
     }
 
-    fn probe(lib: &Arc<HostLibrary>) {
+    const SURFACE_PAGES_LO: u32 = 1 << 0;
+    const PAGES_16K_HI: u32 = 1 << 2;
+    const QUIET_SCHEDULED: u32 = 1 << 3;
+    const VT_MESSAGES_HI: u32 = 1 << 20;
+
+    struct ProbeFeatures {
+        lo: u32,
+        hi: u32,
+    }
+
+    fn probe(lib: &Arc<HostLibrary>, import_guest_ram: bool) -> ProbeFeatures {
         // SAFETY: The opt-in DLL must implement reims_vgpu.h. The test retains it through exit.
-        let gpu = unsafe { NativeArm64GpuLibrary::new(lib.clone(), Default::default()) }.unwrap();
+        let mut gpu =
+            unsafe { NativeArm64GpuLibrary::new(lib.clone(), Default::default()) }.unwrap();
+        gpu.import_guest_ram = import_guest_ram;
         let mut m = machine(Arm64MachineBackends {
             native_gpu: Some(gpu),
             ..Default::default()
         });
         assert!(m.devices().gpu.mock_backend().is_none());
+        let ram_lease = m.memory().acquire_lease(Gpa(RAM_BASE), 0x4000).unwrap();
+        if import_guest_ram {
+            assert_ne!(
+                ram_lease.host_region_kind(),
+                fyrun_types::HostRegionKind::Anonymous,
+                "import_guest_ram=on must back guest RAM with a shared section"
+            );
+        } else {
+            assert_eq!(
+                ram_lease.host_region_kind(),
+                fyrun_types::HostRegionKind::Anonymous,
+                "import_guest_ram=off must keep anonymous guest RAM"
+            );
+        }
+        drop(ram_lease);
         configure_pci(&mut m);
         eprintln!(
-            "00:04.0 1234:5247 BAR0={BAR0:#x} BAR2={BAR2:#x} BAR4={BAR4:#x} BAR5=absent MSI-X[0]=0x1fff0040/160"
+            "00:04.0 1234:5247 import_guest_ram={import_guest_ram} BAR0={BAR0:#x} BAR2={BAR2:#x} BAR4={BAR4:#x} BAR5=absent MSI-X[0]=0x1fff0040/160"
         );
         let magic = m.read_u32(BAR0).unwrap();
         let version = m.read_u32(BAR0 + 4).unwrap();
@@ -213,27 +240,28 @@ mod native {
         let hi = m.read_u32(BAR0 + 12).unwrap();
         let ext = m.read_u32(BAR0 + 0x58).unwrap();
         eprintln!(
-            "RGFX magic={magic:#010x} version={version} features=0x{hi:08x}{lo:08x} ext={ext:#010x}"
+            "RGFX magic={magic:#010x} version={version} features=0x{hi:08x}{lo:08x} ext={ext:#010x} SURFACE_PAGES={} VT_MESSAGES={}",
+            lo & SURFACE_PAGES_LO != 0,
+            hi & VT_MESSAGES_HI != 0
         );
         assert_eq!((magic, version), (0x5846_4752, 3));
         assert_eq!(ext & (1 << 4), 0, "ARM64 cannot use DISPLAY_CONNECT");
+        if import_guest_ram {
+            assert_ne!(
+                lo & SURFACE_PAGES_LO,
+                0,
+                "shared section RAM import must enable SURFACE_PAGES"
+            );
+        } else {
+            assert_eq!(
+                lo & SURFACE_PAGES_LO,
+                0,
+                "disabled RAM import must not advertise SURFACE_PAGES"
+            );
+        }
+        assert_ne!(lo & QUIET_SCHEDULED, 0);
         // wire.rs: a 16 KiB page requirement is a host import property, not an ISA flag.
         // Ask for it even if absent and check the driver's accepted bits, plus a positive take.
-        const SURFACE_PAGES_LO: u32 = 1 << 0;
-        const PAGES_16K_HI: u32 = 1 << 2;
-        const QUIET_SCHEDULED: u32 = 1 << 3;
-        const VT_MESSAGES_HI: u32 = 1 << 20;
-        assert_ne!(
-            lo & SURFACE_PAGES_LO,
-            0,
-            "shared section RAM import must enable SURFACE_PAGES"
-        );
-        assert_ne!(
-            hi & VT_MESSAGES_HI,
-            0,
-            "shared section RAM import with hardware video must enable VT_MESSAGES"
-        );
-        assert_ne!(lo & QUIET_SCHEDULED, 0);
         m.write_u32(BAR0 + 0x28, PAGES_16K_HI).unwrap();
         m.write_u32(BAR0 + 0x24, QUIET_SCHEDULED).unwrap();
         let taken_hi = m.read_u32(BAR0 + 0x28).unwrap();
@@ -254,11 +282,10 @@ mod native {
             weak.upgrade().is_none(),
             "PCI transport survived machine teardown"
         );
+        ProbeFeatures { lo, hi }
     }
 
-    #[test]
-    #[ignore = "requires REIMS_ARM64_REAL_VGPU_DLL pointing at a trusted Release build"]
-    fn real_release_dll() {
+    fn run_real_dll_probe(import_guest_ram: bool, require_vt_messages: bool) {
         let path = std::env::var_os("REIMS_ARM64_REAL_VGPU_DLL").unwrap();
         let lib = Arc::new(HostLibrary::open(std::fs::canonicalize(path).unwrap()).unwrap());
         // SAFETY: The caller opts into the pinned reims_vgpu.h ABI. lib outlives all calls.
@@ -287,13 +314,27 @@ mod native {
         let finish: unsafe extern "C" fn(u64) -> bool =
             unsafe { lib.symbol("rvg_quiesce_for_exit") }.unwrap();
         let result = std::panic::catch_unwind(|| {
+            let check_features = |features: ProbeFeatures| {
+                if require_vt_messages {
+                    assert_ne!(
+                        features.lo & SURFACE_PAGES_LO,
+                        0,
+                        "hardware decode probe requires SURFACE_PAGES"
+                    );
+                    assert_ne!(
+                        features.hi & VT_MESSAGES_HI,
+                        0,
+                        "hardware decode probe requires VT_MESSAGES"
+                    );
+                }
+            };
             // Warm up on the actual ARM64 path first. Compare like-for-like process deltas
             // after warmup, since the DLL and the GPU driver keep process-scoped state.
-            probe(&lib);
+            check_features(probe(&lib, import_guest_ram));
             let start = handles();
             eprintln!("closed warmup handles={start}");
             for cycle in 1..=2 {
-                probe(&lib);
+                check_features(probe(&lib, import_guest_ram));
                 eprintln!("closed cycle={cycle} handles={}", handles());
             }
             let mid = handles();
@@ -303,11 +344,14 @@ mod native {
             }
             let vm = mid.saturating_sub(start);
             let direct = handles().saturating_sub(mid);
-            eprintln!("post-warmup handle growth: vmapple={vm} direct={direct}");
-            // Each imported VM pins 1 process-lifetime RAM section handle per reims_vgpu.h.
-            const PINNED_RAM_HANDLES_PER_CYCLE: u32 = 1;
+            eprintln!(
+                "post-warmup handle growth (import_guest_ram={import_guest_ram}): vmapple={vm} direct={direct}"
+            );
+            // Each imported VM pins 1 process-lifetime RAM section handle per reims_vgpu.h;
+            // opt-out mode keeps anonymous RAM and pins 0 extra handles.
+            let pinned_per_cycle: u32 = u32::from(import_guest_ram);
             assert!(
-                vm <= direct + 2 * PINNED_RAM_HANDLES_PER_CYCLE,
+                vm <= direct + 2 * pinned_per_cycle,
                 "more retained handles than the standalone DLL control plus pinned RAM sections"
             );
         });
@@ -324,5 +368,23 @@ mod native {
         if let Err(error) = result {
             std::panic::resume_unwind(error);
         }
+    }
+
+    #[test]
+    #[ignore = "requires REIMS_ARM64_REAL_VGPU_DLL (basic ABI/display with RAM import on; run with --exact)"]
+    fn real_release_dll() {
+        run_real_dll_probe(true, false);
+    }
+
+    #[test]
+    #[ignore = "requires REIMS_ARM64_REAL_VGPU_DLL (basic ABI/display with RAM import off; run with --exact)"]
+    fn real_release_dll_ram_import_off() {
+        run_real_dll_probe(false, false);
+    }
+
+    #[test]
+    #[ignore = "requires REIMS_ARM64_REAL_VGPU_DLL on a host with hardware video decode (asserts VT_MESSAGES; run with --exact)"]
+    fn real_release_dll_video_decode() {
+        run_real_dll_probe(true, true);
     }
 }
