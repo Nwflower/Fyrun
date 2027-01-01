@@ -25,6 +25,7 @@ DEFAULT_CAPS = (
     "save-state-on-exit",
     "prefault-limit-mib",
     "arm64-jit",
+    "arm64-macos-vmapple",
     "native-img",
 )
 
