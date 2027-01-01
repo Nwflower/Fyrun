@@ -1,6 +1,9 @@
 mod device;
+mod lock;
 mod ranges;
 pub(crate) use device::device_path;
+pub use lock::ImageLock;
+pub(crate) use lock::is_image_in_use;
 use std::{fs::File, io, path::Path};
 
 #[cfg(unix)]
@@ -143,6 +146,7 @@ impl ImageFile {
 pub struct RawImageBackend {
     image: ImageFile,
     caps: BlockCaps,
+    _lock: Option<ImageLock>,
 }
 
 impl RawImageBackend {
@@ -164,14 +168,24 @@ impl RawImageBackend {
             return Ok(Self {
                 image,
                 caps: Self::geometry(size, sector, writable)?,
+                _lock: None,
             });
         }
-        Self::from_file(file, sector, writable)
+        Self::from_file_at(file, path, sector, writable)
     }
 
     /// Takes ownership of a regular file or disk opened for positioned reads and, if
     /// writable, writes. Windows clients must supply a synchronous handle.
     pub fn from_file(file: File, sector: u32, writable: bool) -> Result<Self, VmmError> {
+        Self::from_file_at(file, Path::new("<fd>"), sector, writable)
+    }
+
+    fn from_file_at(
+        file: File,
+        path: &Path,
+        sector: u32,
+        writable: bool,
+    ) -> Result<Self, VmmError> {
         let (size, device) = device::geometry(&file)?;
         #[cfg(target_os = "linux")]
         {
@@ -190,11 +204,15 @@ impl RawImageBackend {
                 ));
             }
         }
+        let lock = (!device)
+            .then(|| ImageLock::acquire_for_file(&file, path, writable))
+            .transpose()?;
         let mut image = ImageFile::new(file, writable);
         image.device = device;
         Ok(Self {
             caps: Self::geometry(size, sector, writable)?,
             image,
+            _lock: lock,
         })
     }
 
@@ -242,14 +260,17 @@ impl RawImageBackend {
         size: u64,
         sector_size: u32,
     ) -> Result<Self, VmmError> {
+        let path = path.as_ref();
         let caps = Self::geometry(size, sector_size, true)?;
         let file = File::create_new(path).map_err(io_error)?;
+        let lock = ImageLock::acquire_for_file(&file, path, true)?;
         #[cfg(windows)]
         win::mark_sparse(&file)?;
         file.set_len(size).map_err(io_error)?;
         Ok(Self {
             image: ImageFile::new(file, true),
             caps,
+            _lock: Some(lock),
         })
     }
 }

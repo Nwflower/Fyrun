@@ -82,3 +82,102 @@ fn regular_file_geometry_rejects_empty_directory_and_misaligned_sizes() {
         }
     }
 }
+
+#[test]
+fn cross_process_dedicated_locks_cover_path_and_from_file() {
+    const CHILD_ENV: &str = "FYRUN_LOCK_TEST_CHILD";
+    if let Ok(mode) = std::env::var(CHILD_ENV) {
+        let path = std::env::var("FYRUN_LOCK_TEST_PATH").unwrap();
+        let res = match mode.as_str() {
+            "rw" => RawImageBackend::open_read_write(&path, 512).map(drop),
+            "ro" => RawImageBackend::open_read_only(&path, 512).map(drop),
+            "from_file_rw" => {
+                let f = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&path)
+                    .unwrap();
+                RawImageBackend::from_file(f, 512, true).map(drop)
+            }
+            "from_file_ro" => {
+                let f = fs::File::open(&path).unwrap();
+                RawImageBackend::from_file(f, 512, false).map(drop)
+            }
+            "qcow_rw" => fyrun_storage::Qcow2Backend::open_read_write(&path).map(drop),
+            other => panic!("unexpected mode {other}"),
+        };
+        if let Err(e) = res {
+            eprintln!("{e}");
+            std::process::exit(42);
+        }
+        return;
+    }
+
+    let dir = TempDir::new();
+    let raw = dir.0.join("disk.raw");
+    let link = dir.0.join("disk-link.raw");
+    let qcow = dir.0.join("disk.qcow2");
+    drop(RawImageBackend::create_sparse(&raw, 4096, 512).unwrap());
+    fs::hard_link(&raw, &link).unwrap();
+    fyrun_storage::create_qcow2(&qcow, 65536, 16, None).unwrap();
+
+    let exe = std::env::current_exe().unwrap();
+    let test_name = "raw::rw::cross_process_dedicated_locks_cover_path_and_from_file";
+    let child = |mode: &str, path: &std::path::Path| {
+        std::process::Command::new(&exe)
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD_ENV, mode)
+            .env("FYRUN_LOCK_TEST_PATH", path)
+            .output()
+            .unwrap()
+    };
+
+    // Exclusive path write blocks second RW, RO, from_file RW, and hardlink RW.
+    let w = RawImageBackend::open_read_write(&raw, 512).unwrap();
+    for (mode, target) in [
+        ("rw", &raw),
+        ("ro", &raw),
+        ("from_file_rw", &raw),
+        ("from_file_ro", &raw),
+        ("rw", &link),
+    ] {
+        let out = child(mode, target);
+        assert_eq!(out.status.code(), Some(42), "mode={mode} target={target:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("cannot lock image"), "mode={mode} err={err}");
+    }
+    drop(w);
+    assert!(child("rw", &raw).status.success());
+
+    // from_file(RO) blocks path-open RW (unified sentinel lock protocol).
+    let f = fs::File::open(&raw).unwrap();
+    let r = RawImageBackend::from_file(f, 512, false).unwrap();
+    assert_eq!(child("rw", &raw).status.code(), Some(42));
+    assert!(child("ro", &raw).status.success());
+    assert!(child("from_file_ro", &raw).status.success());
+    drop(r);
+
+    // from_file(RW) blocks second from_file(RW) in both same and child processes.
+    let f1 = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&raw)
+        .unwrap();
+    let f2 = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&raw)
+        .unwrap();
+    let w1 = RawImageBackend::from_file(f1, 512, true).unwrap();
+    assert!(RawImageBackend::from_file(f2, 512, true).is_err());
+    assert_eq!(child("from_file_rw", &raw).status.code(), Some(42));
+    drop(w1);
+
+    // QCOW2 exclusive write lock blocks another process.
+    let q = fyrun_storage::Qcow2Backend::open_read_write(&qcow).unwrap();
+    let out = child("qcow_rw", &qcow);
+    assert_eq!(out.status.code(), Some(42));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot lock image"));
+    drop(q);
+    assert!(child("qcow_rw", &qcow).status.success());
+}

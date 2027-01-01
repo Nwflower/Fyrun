@@ -496,3 +496,55 @@ fn qemu_final_snapshot_may_end_at_the_last_name_byte() {
     run(0, &["img", "snapshot", "-d", "test", p]);
     assert!(Qcow2Backend::open_read_only(p).is_ok());
 }
+
+#[test]
+fn dirty_qcow2_check_reports_incomplete_when_locked_and_errors_when_idle() {
+    use std::io::{Seek, SeekFrom, Write};
+    let dir = scratch();
+    let path = dir.path().join("dirty.qcow2");
+    let p = ps(&path);
+    create(&[p, "1M"], 0);
+    // Flip dirty bit (bit 0) and corrupt the first L1 entry to confirm an
+    // online check reports incomplete (valid=false), never valid=true.
+    {
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(72)).unwrap();
+        f.write_all(&1u64.to_be_bytes()).unwrap();
+        f.seek(SeekFrom::Start(65536)).unwrap();
+        f.write_all(&u64::MAX.to_be_bytes()).unwrap();
+        f.sync_all().unwrap();
+    }
+    // Idle dirty image fails check, info, and snapshot list.
+    img("check", &[p], 1);
+    img("info", &[p], 1);
+    img("snapshot", &["list", p], 1);
+
+    // Locked dirty image: check exits 0 with valid=false, in_use=true, incomplete=true.
+    let lock = fyrun_storage::ImageLock::acquire(&path, true).unwrap();
+    let out = img("check", &["--json", p], 0);
+    let report: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(report["in_use"], true, "{report}");
+    assert_eq!(report["incomplete"], true, "{report}");
+    let info = info_json(&path);
+    assert_eq!(info["in_use"], true, "{info}");
+    assert_eq!(info["incomplete"], true, "{info}");
+
+    // Snapshot list must propagate directory read errors rather than returning [].
+    {
+        let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(60)).unwrap();
+        f.write_all(&1u32.to_be_bytes()).unwrap();
+        f.write_all(&u64::MAX.to_be_bytes()).unwrap();
+        f.sync_all().unwrap();
+    }
+    img("snapshot", &["list", p], 1);
+    let err = Qcow2Backend::list_snapshots_inspect(&path)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("QCOW2") || err.contains("snapshot"),
+        "expected snapshot directory error, got: {err}"
+    );
+    drop(lock);
+}

@@ -72,6 +72,7 @@ pub struct Qcow2Backend {
     backing: Option<Box<dyn Mapped>>,
     state: RwLock<State>,
     cache: Mutex<Cache>,
+    _lock: crate::ImageLock,
 }
 
 impl std::fmt::Debug for Qcow2Backend {
@@ -146,6 +147,7 @@ impl Qcow2Backend {
         }
         chain.paths.push(absolute);
         let (file, len) = open_image(path, writable)?;
+        let lock = crate::ImageLock::acquire_for_file(&file, path, writable)?;
         let h = Header::read(&file, len, writable)?;
         let caps = image_caps(DiskFormat::Qcow2V3, h.size, 512, writable)?;
         let capacity = if chain.paths.len() > 1 {
@@ -185,6 +187,7 @@ impl Qcow2Backend {
             header: h,
             backing,
             cache,
+            _lock: lock,
             state: RwLock::new(State {
                 len,
                 l1_at,

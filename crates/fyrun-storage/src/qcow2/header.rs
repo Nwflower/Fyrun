@@ -130,6 +130,21 @@ pub(crate) struct Header {
 
 impl Header {
     pub fn read(file: &File, len: u64, writable: bool) -> Result<Self, VmmError> {
+        Self::read_inner(file, len, writable, false).map(|(h, _)| h)
+    }
+
+    /// Reads header metadata for read-only inspection, allowing the dirty bit
+    /// (returned as the second tuple element) while still rejecting corrupt images.
+    pub fn read_inspect(file: &File, len: u64) -> Result<(Self, bool), VmmError> {
+        Self::read_inner(file, len, false, true)
+    }
+
+    fn read_inner(
+        file: &File,
+        len: u64,
+        writable: bool,
+        allow_dirty: bool,
+    ) -> Result<(Self, bool), VmmError> {
         let mut b = [0; 104];
         read_exact_at(file, 0, &mut b)?;
         if word(&b, 0) != MAGIC {
@@ -147,14 +162,15 @@ impl Header {
         let mut header_len = 72;
         let mut order = 4;
         let flags = if version == 3 { long(&b, 72) } else { 0 };
+        let dirty = version == 3 && flags & 1 != 0;
         if version == 3 {
-            if flags & 3 != 0 {
+            if flags & 2 != 0 || (dirty && !allow_dirty) {
                 return Err(invalid("dirty or corrupt image"));
             }
             if flags & 4 != 0 {
                 return Err(VmmError::Unsupported("QCOW2 external data"));
             }
-            if flags & !(8 | 16) != 0 {
+            if flags & !(1 | 8 | 16) != 0 {
                 return Err(VmmError::Unsupported("QCOW2 incompatible feature"));
             }
             header_len = u64::from(word(&b, 100));
@@ -256,7 +272,7 @@ impl Header {
             }
             out.parse_backing(&head, header_len as usize, end as usize)?;
         }
-        Ok(out)
+        Ok((out, dirty))
     }
 
     // This engine implements no autoclear feature. Clear only after all

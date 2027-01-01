@@ -20,7 +20,19 @@ fn parent(path: &Path) -> Result<PathBuf, VmmError> {
 /// Write to an exclusive staging path. The caller owns publication and cleanup.
 pub fn compact_qcow2(src: &Path, dst: &Path, bits: Option<u32>) -> Result<(), VmmError> {
     let (file, len) = open_image(src, false)?;
-    let h = Header::read(&file, len, false)?;
+    let _lock = crate::ImageLock::acquire_for_file(&file, src, false)?;
+    compact_qcow2_locked(&file, len, src, dst, bits)
+}
+
+/// Compact from an already-locked source file handle to an exclusive staging path.
+pub fn compact_qcow2_locked(
+    file: &std::fs::File,
+    len: u64,
+    src: &Path,
+    dst: &Path,
+    bits: Option<u32>,
+) -> Result<(), VmmError> {
+    let h = Header::read(file, len, false)?;
     if h.version != 3 || h.snapshots != 0 {
         return Err(VmmError::Unsupported(
             "compact requires QCOW2 v3 without snapshots",
@@ -33,8 +45,8 @@ pub fn compact_qcow2(src: &Path, dst: &Path, bits: Option<u32>) -> Result<(), Vm
             "backed compact requires same directory and cluster size",
         ));
     }
-    validate_graph(&file, len, &h, false)?;
-    let root = load_entries(&file, h.l1, h.l1_bytes)?;
+    validate_graph(file, len, &h, false)?;
+    let root = load_entries(file, h.l1, h.l1_bytes)?;
     let c = h.cluster;
     create_layout(dst, h.size, bits, None, h.extended() && target >= 16384)?;
     if let Some(name) = &h.backing {
@@ -51,10 +63,7 @@ pub fn compact_qcow2(src: &Path, dst: &Path, bits: Option<u32>) -> Result<(), Vm
         if table == 0 {
             continue;
         }
-        for (j, words) in load_entries(&file, table, c)?
-            .chunks(h.stride())
-            .enumerate()
-        {
+        for (j, words) in load_entries(file, table, c)?.chunks(h.stride()).enumerate() {
             let entry = Entry::from_words(words);
             if entry.word == 0 && entry.bitmap == 0 {
                 continue;
@@ -68,11 +77,11 @@ pub fn compact_qcow2(src: &Path, dst: &Path, bits: Option<u32>) -> Result<(), Vm
             let part = &mut buf[..c.min(h.size - at) as usize];
             if entry.compressed() {
                 part.copy_from_slice(
-                    &entry.inflate(c, len, |at, buf| read_exact_at(&file, at, buf))?[..part.len()],
+                    &entry.inflate(c, len, |at, buf| read_exact_at(file, at, buf))?[..part.len()],
                 );
             } else if entry.host() != 0 {
                 let n = (len - entry.host()).min(part.len() as u64) as usize;
-                read_exact_at(&file, entry.host(), &mut part[..n])?;
+                read_exact_at(file, entry.host(), &mut part[..n])?;
                 part[n..].fill(0);
             }
             let step = h.unit().min(target);

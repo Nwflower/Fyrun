@@ -20,7 +20,7 @@ use std::{
 };
 
 pub use super::map::{ImageExtent, map_image};
-pub use compact::compact_qcow2;
+pub use compact::{compact_qcow2, compact_qcow2_locked};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageInfo {
@@ -31,6 +31,8 @@ pub struct ImageInfo {
     /// QCOW2 counts referenced host clusters including metadata.
     /// RAW reports filesystem allocation in units of 512 bytes.
     pub allocated_clusters: u64,
+    pub in_use: bool,
+    pub incomplete: bool,
 }
 
 /// Identify the container even when subsequent metadata validation fails.
@@ -109,12 +111,28 @@ fn inspect(path: &Path, offline: bool) -> Result<ImageInfo, VmmError> {
             cluster_size: 512,
             backing_file: None,
             allocated_clusters: virtual_size / 512,
+            in_use: false,
+            incomplete: false,
         });
     }
     let (file, len) = open_image(path, false)?;
     match format {
         DiskFormat::Qcow2V3 => {
-            let h = Header::read(&file, len, false)?;
+            let (h, dirty) = Header::read_inspect(&file, len)?;
+            if dirty {
+                if !crate::raw::is_image_in_use(path) {
+                    return Err(invalid("dirty or corrupt image"));
+                }
+                return Ok(ImageInfo {
+                    format,
+                    virtual_size: h.size,
+                    cluster_size: h.cluster,
+                    backing_file: h.backing,
+                    allocated_clusters: 0,
+                    in_use: true,
+                    incomplete: true,
+                });
+            }
             if let Some(name) = &h.backing {
                 backing_name(name, false)?;
             }
@@ -130,6 +148,8 @@ fn inspect(path: &Path, offline: bool) -> Result<ImageInfo, VmmError> {
                 cluster_size: h.cluster,
                 backing_file: h.backing,
                 allocated_clusters: alloc.allocated(),
+                in_use: false,
+                incomplete: false,
             })
         }
         DiskFormat::RawSparse => {
@@ -141,6 +161,8 @@ fn inspect(path: &Path, offline: bool) -> Result<ImageInfo, VmmError> {
                 cluster_size: 512,
                 backing_file: None,
                 allocated_clusters: allocated,
+                in_use: crate::raw::is_image_in_use(path),
+                incomplete: false,
             })
         }
     }
@@ -149,11 +171,14 @@ fn inspect(path: &Path, offline: bool) -> Result<ImageInfo, VmmError> {
 #[derive(Debug, Default)]
 pub struct Qcow2CheckReport {
     pub valid: bool,
+    pub in_use: bool,
+    pub incomplete: bool,
     pub virtual_size: u64,
     pub cluster_size: u64,
     pub allocated_clusters: u64,
     pub snapshot_count: u32,
     pub backing_file: Option<PathBuf>,
+    pub warnings: Vec<String>,
     pub errors: Vec<String>,
 }
 
@@ -171,21 +196,65 @@ pub(super) fn validate_graph(
 }
 
 impl Qcow2Backend {
+    /// Lists internal snapshots for read-only inspection even when an active VM
+    /// holds the image dirty. Returns `(snapshots, in_use)`. Errors while reading
+    /// the snapshot directory are always propagated instead of returning empty.
+    pub fn list_snapshots_inspect(
+        path: impl AsRef<Path>,
+    ) -> Result<(Vec<crate::Qcow2SnapshotInfo>, bool), VmmError> {
+        let path = path.as_ref();
+        let (file, len) = open_image(path, false)?;
+        let (h, dirty) = Header::read_inspect(&file, len)?;
+        if dirty && !crate::raw::is_image_in_use(path) {
+            return Err(invalid("dirty or corrupt image"));
+        }
+        let directory = snap::Directory::read(&file, &h, len, true)?;
+        Ok((
+            directory.entries.into_iter().map(|r| r.info).collect(),
+            dirty,
+        ))
+    }
+
     /// Verify every root without opening backing files or modifying the image.
+    /// When the image is dirty and actively locked by a running VM, returns
+    /// `valid = false, in_use = true, incomplete = true` with a warning instead
+    /// of claiming the image is valid.
     pub fn check(path: impl AsRef<Path>) -> Result<Qcow2CheckReport, VmmError> {
-        let (file, len) = open_image(path.as_ref(), false)?;
+        let path = path.as_ref();
+        let (file, len) = open_image(path, false)?;
         let mut report = Qcow2CheckReport::default();
-        let result = Header::read(&file, len, false).and_then(|h| {
-            report.virtual_size = h.size;
-            report.cluster_size = h.cluster;
-            report.snapshot_count = h.snapshots;
-            report.backing_file = h.backing.clone();
-            validate_graph(&file, len, &h, true)
-        });
-        match result {
-            Ok(count) => {
-                report.allocated_clusters = count;
-                report.valid = true;
+        let parsed = Header::read_inspect(&file, len);
+        match parsed {
+            Ok((h, true)) => {
+                report.virtual_size = h.size;
+                report.cluster_size = h.cluster;
+                report.snapshot_count = h.snapshots;
+                report.backing_file = h.backing.clone();
+                if crate::raw::is_image_in_use(path) {
+                    report.in_use = true;
+                    report.incomplete = true;
+                    report.valid = false;
+                    report
+                        .warnings
+                        .push("image is currently in use; check is incomplete".into());
+                } else {
+                    report
+                        .errors
+                        .push(invalid("dirty or corrupt image").to_string());
+                }
+            }
+            Ok((h, false)) => {
+                report.virtual_size = h.size;
+                report.cluster_size = h.cluster;
+                report.snapshot_count = h.snapshots;
+                report.backing_file = h.backing.clone();
+                match validate_graph(&file, len, &h, true) {
+                    Ok(count) => {
+                        report.allocated_clusters = count;
+                        report.valid = true;
+                    }
+                    Err(e) => report.errors.push(e.to_string()),
+                }
             }
             Err(e) => report.errors.push(e.to_string()),
         }
@@ -200,6 +269,7 @@ impl Qcow2Backend {
     ) -> Result<(), VmmError> {
         let path = path.as_ref();
         let (file, len) = open_image(path, true)?;
+        let _lock = crate::ImageLock::acquire_for_file(&file, path, true)?;
         let h = Header::read(&file, len, true)?;
         if h.version != 3 {
             return Err(VmmError::Unsupported("rebase requires QCOW2 v3"));

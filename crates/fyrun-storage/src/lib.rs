@@ -20,7 +20,7 @@ pub use qcow2::img::{
     inspect_image,
 };
 pub use qcow2::{BackingPolicy, Qcow2Backend, Qcow2Backend as Qcow2ImageBackend, Qcow2ReadBackend};
-pub use raw::RawImageBackend;
+pub use raw::{ImageLock, RawImageBackend};
 
 use fyrun_types::VmmError;
 pub use fyrun_types::{

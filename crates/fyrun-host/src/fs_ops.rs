@@ -2,23 +2,20 @@
 use fyrun_types::VmmError;
 use std::{io, path::Path};
 
-/// Returns the volume/device and file index/inode, following links.
+/// Returns the volume/device and file index/inode for an already-open file handle.
 #[cfg(windows)]
-pub fn file_identity(path: &Path) -> Result<(u64, u64), VmmError> {
+pub fn handle_identity(file: &std::fs::File) -> Result<(u64, u64), VmmError> {
     use std::mem::MaybeUninit;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
-    let file = std::fs::File::open(path)
-        .map_err(|e| VmmError::Device(format!("open disk {}: {e}", path.display())))?;
     let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
     // SAFETY: `file` is open and valid; `info` points to writable storage.
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
     if ok == 0 {
         return Err(VmmError::Device(format!(
-            "inspect disk identity {}: {}",
-            path.display(),
+            "inspect open disk identity: {}",
             io::Error::last_os_error()
         )));
     }
@@ -26,6 +23,28 @@ pub fn file_identity(path: &Path) -> Result<(u64, u64), VmmError> {
     let info = unsafe { info.assume_init() };
     let idx = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
     Ok((u64::from(info.dwVolumeSerialNumber), idx))
+}
+
+#[cfg(unix)]
+pub fn handle_identity(file: &std::fs::File) -> Result<(u64, u64), VmmError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file
+        .metadata()
+        .map_err(|e| VmmError::Device(format!("stat open disk: {e}")))?;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(any(windows, unix)))]
+pub fn handle_identity(_file: &std::fs::File) -> Result<(u64, u64), VmmError> {
+    Err(VmmError::Unsupported("disk identity check"))
+}
+
+/// Returns the volume/device and file index/inode, following links.
+#[cfg(windows)]
+pub fn file_identity(path: &Path) -> Result<(u64, u64), VmmError> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| VmmError::Device(format!("open disk {}: {e}", path.display())))?;
+    handle_identity(&file)
 }
 
 #[cfg(unix)]

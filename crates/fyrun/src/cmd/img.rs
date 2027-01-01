@@ -2,8 +2,8 @@
 use super::img_ops;
 use crate::shared::cli_args::{AppError, EXIT_OK};
 use fyrun_storage::{
-    DiskFormat, RawImageBackend, convert_qcow2_to_raw, convert_raw_to_qcow2, create_qcow2,
-    inspect_image, validate_disk_size,
+    DiskFormat, ImageLock, RawImageBackend, convert_qcow2_to_raw, convert_raw_to_qcow2,
+    create_qcow2, inspect_image, validate_disk_size,
 };
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -147,11 +147,20 @@ fn backing_chain(start_open: &Path, dst_canon: &Path) -> Result<(), AppError> {
     })
 }
 /// Exclusively owns `dir` (created via `create_dir` in `dst`'s parent); never pre-deletes `dst`.
+///
+/// When `overwrite` is true and `dst` already exists, holds an `ImageLock` from
+/// check until replacement and re-verifies file identity before publishing.
+/// When `dst` did not exist initially, publishes with `overwrite = false` so a
+/// competing file created in the meantime is never clobbered. On Windows there
+/// remains a narrow OS window between releasing `dst_lock` and `MoveFileExW`
+/// because replacing a file with an open handle lacking `FILE_SHARE_DELETE` fails.
 pub(super) struct StagedOutput {
     dir: PathBuf,
     pub(super) tmp: PathBuf,
     dst: PathBuf,
     overwrite: bool,
+    dst_existed: bool,
+    pub(super) dst_lock: Option<ImageLock>,
 }
 impl StagedOutput {
     fn prepare(dst: &Path, overwrite: bool) -> Result<Self, AppError> {
@@ -165,11 +174,17 @@ impl StagedOutput {
     }
     fn prepare_mode(dst: &Path, overwrite: bool, sibling: bool) -> Result<Self, AppError> {
         deny(dst.file_name().is_none(), "invalid path")?;
-        if path_exists(dst)? && !overwrite {
+        let dst_existed = path_exists(dst)?;
+        if dst_existed && !overwrite {
             return Err(AppError::Runtime(
                 "destination exists (use --overwrite)".into(),
             ));
         }
+        let dst_lock = if dst_existed && overwrite {
+            Some(ImageLock::acquire(dst, true).map_err(|e| at("lock destination", dst, e))?)
+        } else {
+            None
+        };
         let parent = parent_dir(dst);
         for _ in 0..64 {
             let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -194,6 +209,8 @@ impl StagedOutput {
                         tmp,
                         dst: dst.to_owned(),
                         overwrite,
+                        dst_existed,
+                        dst_lock,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -205,7 +222,10 @@ impl StagedOutput {
     pub(super) fn commit(self) -> Result<(), AppError> {
         self.commit_with(fyrun_host::fs_ops::atomic_publish)
     }
-    fn commit_with<F>(self, publish_fn: F) -> Result<(), AppError>
+    fn commit_with<F>(
+        #[cfg_attr(not(windows), allow(unused_mut))] mut self,
+        publish_fn: F,
+    ) -> Result<(), AppError>
     where
         F: FnOnce(&Path, &Path, bool) -> io::Result<()>,
     {
@@ -213,7 +233,16 @@ impl StagedOutput {
         let h = h.map_err(|e| at("open", &self.tmp, e))?;
         h.sync_all().map_err(|e| at("sync", &self.tmp, e))?;
         drop(h);
-        publish_fn(&self.tmp, &self.dst, self.overwrite).map_err(|e| at("finalize", &self.dst, e))
+        if let Some(lock) = &self.dst_lock {
+            lock.verify_path_identity()
+                .map_err(|e| at("verify destination", &self.dst, e))?;
+        }
+        // Only allow replacing an existing target if it existed at prepare time
+        // and passed lock + identity verification.
+        let allow_replace = self.overwrite && self.dst_existed;
+        #[cfg(windows)]
+        drop(self.dst_lock.take());
+        publish_fn(&self.tmp, &self.dst, allow_replace).map_err(|e| at("finalize", &self.dst, e))
     }
 }
 impl Drop for StagedOutput {
@@ -362,6 +391,9 @@ fn cmd_convert(args: &[String]) -> Result<(), AppError> {
         // RAW -> QCOW2 already skips all-zero output clusters.
     }
     let staged = StagedOutput::prepare(&dst, o.overwrite)?;
+    let src_lock = (!canon_eq(&canonical_target(&src)?, &canonical_target(&dst)?))
+        .then(|| ImageLock::acquire(&src, false).map_err(|e| at("lock source", &src, e)))
+        .transpose()?;
     let bits = o.cluster_bits.unwrap_or(DEFAULT_CLUSTER_BITS);
     let tmp = staged.tmp.as_path();
     use DiskFormat::{Qcow2V3, RawSparse};
@@ -377,6 +409,10 @@ fn cmd_convert(args: &[String]) -> Result<(), AppError> {
         (RawSparse, RawSparse) => fs::copy(&src, tmp).map(|_| ()).map_err(estr),
     };
     r.map_err(|e| AppError::Runtime(format!("convert: {e}")))?;
+    if let Some(lock) = &src_lock {
+        lock.verify_path_identity()
+            .map_err(|e| at("verify source", &src, e))?;
+    }
     staged.commit()
 }
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, AppError> {
@@ -427,6 +463,17 @@ mod tests {
         let err = st.commit().expect_err("must refuse overwrite");
         assert_eq!(err.exit_code(), ExitCode::from(1));
         assert_eq!(fs::read(&race).expect("read race"), b"RACER");
+        assert!(!dir.exists());
+        // Even with --overwrite, a destination that did not exist at prepare
+        // time must never overwrite a competing file created before commit.
+        let race_ow = root.join("race-overwrite.raw");
+        let st = StagedOutput::prepare(&race_ow, true).expect("prepare overwrite absent");
+        fs::write(&st.tmp, b"STAGED").expect("write staged");
+        fs::write(&race_ow, b"COMPETITOR").expect("external creator");
+        let dir = st.dir.clone();
+        let err = st.commit().expect_err("must refuse clobbering new target");
+        assert_eq!(err.exit_code(), ExitCode::from(1));
+        assert_eq!(fs::read(&race_ow).expect("read race_ow"), b"COMPETITOR");
         assert!(!dir.exists());
         fs::remove_dir_all(&root).expect("cleanup scratch");
     }

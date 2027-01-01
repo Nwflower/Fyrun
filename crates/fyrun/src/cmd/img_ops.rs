@@ -5,9 +5,9 @@ use super::img::{
 };
 use crate::shared::cli_args::AppError;
 use fyrun_storage::{
-    BackingPolicy, BlockBackend, DiskFormat, Qcow2Backend, RawImageBackend, create_qcow2,
-    inspect_image,
-    qcow2_img::{compact_qcow2, detect},
+    BackingPolicy, BlockBackend, DiskFormat, ImageLock, Qcow2Backend, RawImageBackend,
+    create_qcow2, inspect_image,
+    qcow2_img::{compact_qcow2_locked, detect},
 };
 use serde::Serialize;
 use serde_json::json;
@@ -126,6 +126,9 @@ fn check(args: &[String]) -> Result<(), AppError> {
     let mut format = None;
     let mut allocated = 0;
     let mut snapshots = 0;
+    let mut in_use = false;
+    let mut incomplete = false;
+    let mut warnings = Vec::new();
     let mut errors = Vec::new();
     let result = detect(path).and_then(|kind| {
         format = Some(format_name(kind));
@@ -134,18 +137,27 @@ fn check(args: &[String]) -> Result<(), AppError> {
                 let report = Qcow2Backend::check(path)?;
                 allocated = report.allocated_clusters;
                 snapshots = report.snapshot_count;
+                in_use = report.in_use;
+                incomplete = report.incomplete;
+                warnings = report.warnings;
                 errors = report.errors;
             }
-            DiskFormat::RawSparse => allocated = inspect_image(path)?.allocated_clusters,
+            DiskFormat::RawSparse => {
+                let info = inspect_image(path)?;
+                allocated = info.allocated_clusters;
+                in_use = info.in_use;
+            }
         }
         Ok(())
     });
     if let Err(e) = result {
         errors.push(e.to_string());
     }
+    let valid = errors.is_empty() && !incomplete;
     if json {
         let report = json!({
-            "format": format, "valid": errors.is_empty(), "errors": errors,
+            "format": format, "valid": valid, "in_use": in_use,
+            "incomplete": incomplete, "warnings": warnings, "errors": errors,
             "allocated_clusters": allocated, "snapshot_count": snapshots,
         });
         println!("{report}");
@@ -154,7 +166,14 @@ fn check(args: &[String]) -> Result<(), AppError> {
         return Err(at("check", path, errors.join(", ")));
     }
     if !json && !quiet {
-        println!("No errors found. Allocated clusters: {allocated}, snapshots: {snapshots}");
+        for w in &warnings {
+            eprintln!("WARN {}: {w}", path.display());
+        }
+        if incomplete {
+            println!("Check incomplete (image in use); snapshots: {snapshots}");
+        } else {
+            println!("No errors found. Allocated clusters: {allocated}, snapshots: {snapshots}");
+        }
     }
     Ok(())
 }
@@ -191,9 +210,14 @@ fn snapshot(args: &[String]) -> Result<(), AppError> {
         && action == "list"
     {
         let (path, json, _) = report_args(rest, false)?;
-        let rows = Qcow2Backend::open_for_maintenance(path, false)
-            .and_then(|disk| disk.list_snapshots())
-            .map_err(|e| at("snapshot list", path, e))?;
+        let (rows, in_use) =
+            Qcow2Backend::list_snapshots_inspect(path).map_err(|e| at("snapshot list", path, e))?;
+        if in_use {
+            eprintln!(
+                "WARN {}: image is currently in use; results may be incomplete",
+                path.display()
+            );
+        }
         if json {
             let data: Vec<_> = rows
                 .iter()
@@ -266,9 +290,33 @@ pub(super) fn compact(
 ) -> Result<(), AppError> {
     let meta = fs::symlink_metadata(src).map_err(|e| at("stat", src, e))?;
     deny(!meta.is_file(), "compact requires a regular file")?;
+    let same = canon_eq(&canonical_target(src)?, &canonical_target(dst)?);
     let staged = StagedOutput::prepare_in_parent(dst, overwrite)?;
-    compact_qcow2(src, &staged.tmp, bits).map_err(|e| at("compact", src, e))?;
-    if src == dst {
+    let src_lock = if same {
+        None
+    } else {
+        Some(ImageLock::acquire(src, false).map_err(|e| at("lock source", src, e))?)
+    };
+    let lock = if same {
+        staged
+            .dst_lock
+            .as_ref()
+            .ok_or_else(|| cli("missing destination lock for in-place compact"))?
+    } else {
+        src_lock.as_ref().expect("acquired source lock")
+    };
+    let len = lock
+        .file()
+        .metadata()
+        .map_err(|e| at("stat", src, e))?
+        .len();
+    compact_qcow2_locked(lock.file(), len, src, &staged.tmp, bits)
+        .map_err(|e| at("compact", src, e))?;
+    if let Some(lock) = &src_lock {
+        lock.verify_path_identity()
+            .map_err(|e| at("verify source", src, e))?;
+    }
+    if same {
         fs::set_permissions(&staged.tmp, meta.permissions())
             .map_err(|e| at("permissions", dst, e))?;
     }
@@ -284,6 +332,10 @@ struct InfoJson {
     version: Option<u32>,
     backing_file: Option<String>,
     allocated_clusters: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    in_use: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    incomplete: bool,
 }
 fn read_qcow2_version(path: &Path) -> Result<u32, AppError> {
     let mut file = File::open(path).map_err(|e| at("open", path, e))?;
@@ -304,6 +356,8 @@ fn inspect(path: &Path) -> Result<InfoJson, AppError> {
             version: None,
             backing_file: None,
             allocated_clusters: image.file_size().div_ceil(cluster_size.unwrap_or(512)),
+            in_use: false,
+            incomplete: false,
         }
     } else {
         let info = fyrun_storage::qcow2_img::inspect_for_maintenance(path)
@@ -323,6 +377,8 @@ fn inspect(path: &Path) -> Result<InfoJson, AppError> {
             version,
             backing_file: info.backing_file.map(|p| p.to_string_lossy().into_owned()),
             allocated_clusters: info.allocated_clusters,
+            in_use: info.in_use,
+            incomplete: info.incomplete,
         }
     };
     Ok(out)
@@ -347,6 +403,13 @@ pub(super) fn info(path: &Path, json: bool) -> Result<(), AppError> {
             println!("backing_file: {b}");
         }
         println!("allocated_clusters: {}", out.allocated_clusters);
+        if out.in_use {
+            println!("in_use: true");
+            eprintln!(
+                "WARN {}: image is currently in use; results may be incomplete",
+                path.display()
+            );
+        }
     }
     Ok(())
 }
