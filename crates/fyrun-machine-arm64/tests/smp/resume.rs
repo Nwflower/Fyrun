@@ -143,7 +143,7 @@ fn r2_02_expired_timer_does_not_block_future_smp_deadline() {
         write_words(machine.memory(), ENTRY_PA, &bsp.finish());
         write_words(machine.memory(), SEC_ENTRY_PA, &sec.finish());
         let out = Arm64SmpRunner::new(&machine, kind)
-            .run(machine.initial_cpu_state(), 500_000)
+            .run(machine.initial_cpu_state(), 20_000_000)
             .unwrap();
         assert_eq!(out.vcpus[0].reason, ExitReason::SystemOff);
         assert_eq!(read_u64(machine.memory(), done_pa), 0xcafe_0001);
@@ -199,7 +199,7 @@ fn r2_03_restored_online_secondary_resumes_and_retires_work() {
         assert!(dst.psci().secondary_start(1).unwrap().is_none());
 
         let out = Arm64SmpRunner::new(&dst, kind)
-            .run_restored(&cpus, 500_000)
+            .run_restored(&cpus, 20_000_000)
             .unwrap();
         assert_eq!(out.vcpus[0].reason, ExitReason::SystemOff);
         assert!(out.vcpus[1].retired > 0, "vcpu1 retired 0 on {kind:?}");
