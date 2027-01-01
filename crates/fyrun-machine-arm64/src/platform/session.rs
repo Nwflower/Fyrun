@@ -70,15 +70,21 @@ impl LaunchOptions {
     ) -> Result<PreparedSession> {
         let mut boot_window_title = None;
         let window = self.window.map(|opts| {
-            if backends.native_gpu.is_none() {
+            let native_title = if backends.native_gpu.is_none() {
                 boot_window_title = Some(
                     opts.title
                         .unwrap_or_else(|| BootWindow::DEFAULT_TITLE.into()),
                 );
-            } else if opts.title.is_some() {
-                eprintln!("[fyrun] --window-title: native Reims GPU controls its own title");
-            }
-            NativeWindow::new(opts.fullscreen, opts.hotkey, self.control.is_some())
+                None
+            } else {
+                opts.title
+            };
+            NativeWindow::with_title(
+                opts.fullscreen,
+                opts.hotkey,
+                self.control.is_some(),
+                native_title,
+            )
         });
         if let Some(gpu) = &mut backends.native_gpu {
             gpu.display = self.native_display;

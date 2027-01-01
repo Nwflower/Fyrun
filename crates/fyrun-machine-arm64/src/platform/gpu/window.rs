@@ -61,17 +61,47 @@ pub struct NativeWindow {
     fullscreen: bool,
     hotkey: Option<ExitHotkeySpec>,
     managed: bool,
+    title: Option<String>,
+    #[cfg(test)]
+    applied_titles: Mutex<Vec<(u64, String)>>,
 }
 
 impl NativeWindow {
     pub fn new(fullscreen: bool, hotkey: Option<ExitHotkeySpec>, managed: bool) -> Arc<Self> {
+        Self::with_title(fullscreen, hotkey, managed, None)
+    }
+
+    pub fn with_title(
+        fullscreen: bool,
+        hotkey: Option<ExitHotkeySpec>,
+        managed: bool,
+        title: Option<String>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             events: ControlEventHub::new(),
             state: Mutex::default(),
             fullscreen,
             hotkey,
             managed,
+            title,
+            #[cfg(test)]
+            applied_titles: Mutex::default(),
         })
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    fn apply_title(&self, hwnd: u64, title: &str) {
+        #[cfg(test)]
+        {
+            self.applied_titles
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((hwnd, title.to_owned()));
+        }
+        fyrun_host::window::set_window_title(hwnd, title);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -282,8 +312,13 @@ extern "C" fn created(ctx: Handle, display: u32, kind: u32, handle: Handle) {
             s.fullscreen = false;
         }
         s.created = true;
-        s.hwnd = (kind == 1 && !handle.is_null()).then_some(handle.addr() as u64);
+        let hwnd = (kind == 1 && !handle.is_null()).then_some(handle.addr() as u64);
+        s.hwnd = hwnd;
         w.publish(&s);
+        drop(s);
+        if let (Some(raw), Some(title)) = (hwnd, w.title.as_deref()) {
+            w.apply_title(raw, title);
+        }
     })
 }
 extern "C" fn fullscreen(ctx: Handle, display: u32, enabled: u8) {
@@ -429,5 +464,34 @@ impl ControlHandler for WindowControl {
     }
     fn input_pointer(&self, x: u32, y: u32, buttons: u8, scroll: i32) -> Rpc<()> {
         self.inner.input_pointer(x, y, buttons, scroll)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_window_applies_title_once_per_creation_without_fighting_later_events() {
+        let cookie = 0x55aa_0001usize;
+        let ctx = std::ptr::without_provenance_mut(cookie);
+        let window = NativeWindow::with_title(false, None, true, Some("Reims macOS 1".into()));
+        assert_eq!(window.title(), Some("Reims macOS 1"));
+        {
+            let mut s = window.lock();
+            s.cookie = Some(cookie);
+            s.next_generation();
+        }
+        WINDOWS.lock().unwrap().insert(cookie, window.clone());
+        let _reg = WindowRegistration(cookie, window.clone());
+
+        created(ctx, 0, 1, std::ptr::without_provenance_mut(0x1234));
+        fullscreen(ctx, 0, 1);
+        first_frame(ctx, 0, 1280, 720);
+        fullscreen(ctx, 0, 0);
+        assert_eq!(
+            *window.applied_titles.lock().unwrap(),
+            vec![(0x1234, "Reims macOS 1".to_owned())]
+        );
     }
 }

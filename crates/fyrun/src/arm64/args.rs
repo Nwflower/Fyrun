@@ -58,7 +58,7 @@ fn usage() -> String {
   --net-nat              Attach host IPv4 NAT
   --port-forward <[127.0.0.1:]h:g>  Repeatable TCP forward with --net-nat or --net-mode nat
   --window               Open Reims GPU or XNU boot video window
-  --window-title <title> Set XNU boot window title (native Reims owns its title)
+  --window-title <title> Set display window title
   --boot-fb-ppm <path>   Save XNU boot video at exit (new P6 file)
   --screenshot-out <path>  Save active VirtIO-GPU scanout 0 at exit (new PNG)
   --pool-mib <N>         GPU pool after RAM, even 2..=65536 MiB (alias --gpu-pool-mib)
