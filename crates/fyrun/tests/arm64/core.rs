@@ -339,7 +339,7 @@ fn arm64_exits_cleanly_when_parent_never_reads_stdout_pipe() {
     flood.psci(PSCI_SYSTEM_OFF);
     r.write_bin("flood.bin", &flood.bytes());
 
-    let mut run_cases: Vec<(&str, Vec<String>)> = vec![(
+    let base_case = (
         engines()[0],
         vec![
             "arm64".into(),
@@ -354,32 +354,35 @@ fn arm64_exits_cleanly_when_parent_never_reads_stdout_pipe() {
             "--serial-log".into(),
             "flood-smp.log".into(),
         ],
-    )];
+    );
     #[cfg(all(windows, target_arch = "x86_64", feature = "rootstock"))]
-    if let Ok(mon) = std::env::var("FYRUN_TEST_MONITOR_BIN")
-        && !mon.is_empty()
-    {
-        run_cases.push((
-            "monitor",
-            vec![
-                "arm64".into(),
-                "--image".into(),
-                "flood.bin".into(),
-                "--memory-mib".into(),
-                "64".into(),
-                "--engine".into(),
-                "monitor".into(),
-                "--monitor".into(),
-                mon,
-                "--virtio-blk".into(),
-                "blk.qcow2".into(),
-                "--serial-log".into(),
-                "flood-monitor.log".into(),
-            ],
-        ));
-    }
+    let extra_case = std::env::var("FYRUN_TEST_MONITOR_BIN")
+        .ok()
+        .filter(|mon| !mon.is_empty())
+        .map(|mon| {
+            (
+                "monitor",
+                vec![
+                    "arm64".into(),
+                    "--image".into(),
+                    "flood.bin".into(),
+                    "--memory-mib".into(),
+                    "64".into(),
+                    "--engine".into(),
+                    "monitor".into(),
+                    "--monitor".into(),
+                    mon,
+                    "--virtio-blk".into(),
+                    "blk.qcow2".into(),
+                    "--serial-log".into(),
+                    "flood-monitor.log".into(),
+                ],
+            )
+        });
+    #[cfg(not(all(windows, target_arch = "x86_64", feature = "rootstock")))]
+    let extra_case: Option<(&str, Vec<String>)> = None;
 
-    for (tag, args) in run_cases {
+    for (tag, args) in std::iter::once(base_case).chain(extra_case) {
         let (unread_stdout, stdout_write) = std::io::pipe().unwrap();
         let err_path = r.0.join(format!("flood-{tag}.err"));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fyrun"));
