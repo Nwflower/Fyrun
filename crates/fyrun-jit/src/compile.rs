@@ -1,9 +1,12 @@
 use super::abi::*;
 use super::emit::x64::{Alu, Cc, Encoder, Reg::*, Rel32};
-use super::ir::Ir;
+use super::ir::{Ir, IrNode};
 use super::lower::mem::StoreGuard;
+use super::lower::neon_fp_idx::IndexedFp;
 use super::tlb::Layout;
-use fyrun_arm64::{Branch, ExtOp, Instruction, IntExt, IntegerOp, IsaExt, MemExt, PauthPolicy};
+use fyrun_arm64::{
+    Branch, ExtOp, FloatOp, Instruction, IntExt, IntegerOp, IsaExt, MemExt, PauthPolicy,
+};
 use fyrun_types::VmmError;
 
 #[derive(Default)]
@@ -75,6 +78,51 @@ impl Block {
 }
 
 impl Encoder {
+    fn try_indexed_fp_batch(&mut self, nodes: &[IrNode], smp: bool) -> Result<usize, VmmError> {
+        const MAX_BATCH_DESTS: usize = 8;
+        const _: () = assert!(MAX_BATCH_DESTS <= super::xmm_cache::FP_BATCH_SLOTS);
+
+        let Some(first) = IndexedFp::batch_op(&nodes[0], self.simd.fma) else {
+            return Ok(0);
+        };
+        let mut ops = [(0, first); MAX_BATCH_DESTS];
+        let mut len = 1;
+        let mut dests = 1 << first.insn.rd;
+        for (offset, node) in nodes.iter().enumerate().skip(1) {
+            if len == MAX_BATCH_DESTS {
+                break;
+            }
+            if matches!(node.insn, Ok(Instruction::Nop)) {
+                if smp && matches!(node.word, 0xd503_205f | 0xd503_203f) {
+                    break; // WFE and YIELD emit PAUSE in SMP mode.
+                }
+                continue;
+            }
+            let Some(op) = IndexedFp::batch_op(node, self.simd.fma) else {
+                break;
+            };
+            let i = op.insn;
+            let dest = 1 << i.rd;
+            let mut sources = (1 << i.rn) | (1 << i.rm);
+            if let FloatOp::Fused { ra, .. } = i.op {
+                sources |= 1 << ra;
+            }
+            if (i.bits, i.lanes) != (first.insn.bits, first.insn.lanes)
+                || dests & (dest | sources) != 0
+            {
+                break;
+            }
+            ops[len] = (offset, op);
+            len += 1;
+            dests |= dest;
+        }
+        if len < 2 {
+            return Ok(0);
+        }
+        self.lower_indexed_fp_batch(&nodes[0], &ops[..len], dests)?;
+        Ok(ops[len - 1].0 + 1)
+    }
+
     pub(super) fn copy_staged_flags(&mut self) {
         self.load(Ax, CTX, STAGED_NZCV, 4, false);
         self.store(CTX, NZCV, Ax, 4);
@@ -291,6 +339,15 @@ pub(super) fn lower(
         pc = node.pc;
         if block.variable && index != 0 {
             code.prefix_guard(pc);
+        }
+        // Fixed blocks check the whole retirement count on entry. Reusable
+        // variable prefixes must still be able to stop at every boundary.
+        if !block.variable
+            && let n @ 1.. = code.try_indexed_fp_batch(&ir.nodes[index..], smp_mode)?
+        {
+            code.prefix += n as i8;
+            pc = pc.wrapping_add(4 * n as u64);
+            continue;
         }
         let (word, insn, access, extended) = (node.word, node.insn, node.access, node.extended);
         let native_ext =

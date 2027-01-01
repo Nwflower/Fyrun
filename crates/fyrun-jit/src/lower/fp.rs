@@ -3,6 +3,7 @@
 use crate::abi::*;
 use crate::emit::sse::Xmm::{self, *};
 use crate::emit::x64::{Alu, Cc, Encoder, Reg::*, Shift};
+use crate::xmm_cache::HOST;
 use fyrun_arm64::{FloatInsn, FloatOp::*};
 use fyrun_types::VmmError;
 
@@ -42,15 +43,28 @@ impl Encoder {
     }
 
     // Save even status bits. The host may have enabled traps, FTZ or DAZ.
-    pub(crate) fn begin_float(&mut self) {
+    fn save_float_env(&mut self) {
         self.mem(false, &[0x0f, 0xae], 3, CTX, SAVED, false);
         self.mem(false, &[0x0f, 0xae], 2, CTX, CLEAN, false);
+    }
+
+    pub(crate) fn begin_float(&mut self) {
+        self.save_float_env();
         self.imm(R9, 0);
     }
 
-    pub(crate) fn finish_float(&mut self, pc: u64, word: u32) -> Result<(), VmmError> {
+    fn restore_float_env(&mut self) {
         self.mem(false, &[0x0f, 0xae], 3, CTX, STATUS, false);
         self.mem(false, &[0x0f, 0xae], 2, CTX, SAVED, false);
+    }
+
+    pub(crate) fn finish_float(&mut self, pc: u64, word: u32) -> Result<(), VmmError> {
+        self.restore_float_env();
+        self.commit_float_status(pc, word);
+        Ok(())
+    }
+
+    fn commit_float_status(&mut self, pc: u64, word: u32) {
         self.load(Dx, CTX, STATUS, 4, false);
         self.mov(Ax, Dx, false);
         // IE, ZE, OE, UE require reference handling. DE is benign with FZ=0.
@@ -61,7 +75,47 @@ impl Encoder {
         self.shift(Shift::Shr, Dx, 1, false);
         self.immediate(Alu::And, Dx, 16);
         self.mem(false, &[0x09], Dx as u8, CTX, FPSR, false);
-        Ok(())
+    }
+
+    pub(super) fn begin_float_batch(&mut self, bits: u8) {
+        self.borrow_scratch(X14);
+        self.borrow_scratch(X15);
+        self.save_float_env();
+        self.splat_min_normal(bits, X15);
+        self.pxor(X14, X14);
+    }
+
+    pub(super) fn validate_float_batch_result(&mut self, bits: u8) {
+        let prefix = if bits == 64 { 0x66 } else { 0 };
+        let avx = self.simd.fma || self.simd.avx2;
+        if avx {
+            // VPSLLD/Q X2, X0, 1: VEX.vvvv is the destination of this form.
+            let op = if bits == 64 { 0x73 } else { 0x72 };
+            self.bytes.extend([0xc5, 0xe9, op, 0xf0, 1]);
+        } else {
+            self.movdqa(X2, X0);
+            self.psll_imm(bits, X2, 1);
+        }
+        self.psrl_imm(bits, X2, 1);
+        self.simd_rr(prefix, false, &[0x0f, 0xc2], X2 as u8, X15 as u8);
+        self.bytes.push(0); // |result| == MIN_NORMAL
+        if avx {
+            // VCMPUNORDPS/PD X1, X0, X0: keep the original result in X0.
+            self.bytes
+                .extend([0xc5, 0xf8 | u8::from(bits == 64), 0xc2, 0xc8, 3]);
+        } else {
+            self.movdqa(X1, X0);
+            self.simd_rr(prefix, false, &[0x0f, 0xc2], X1 as u8, X0 as u8);
+            self.bytes.push(3);
+        }
+        self.por(X14, X2);
+        self.por(X14, X1);
+    }
+
+    pub(super) fn finish_float_batch(&mut self, pc: u64, word: u32) {
+        self.restore_float_env();
+        self.pmovmskb(R9, X14);
+        self.commit_float_status(pc, word);
     }
 
     pub(crate) fn fp_rr(&mut self, i: FloatInsn, op: u8, dst: Xmm, src: Xmm) {
@@ -91,7 +145,11 @@ impl Encoder {
     }
 
     pub(crate) fn fp_source(&mut self, dst: Xmm, i: FloatInsn, guest: u8) {
-        self.read_vector(dst, guest);
+        self.fp_source_in::<{ HOST.len() }>(dst, i, guest);
+    }
+
+    pub(super) fn fp_source_in<const N: usize>(&mut self, dst: Xmm, i: FloatInsn, guest: u8) {
+        self.read_vector_in::<N>(dst, guest);
         if i.bits == 32 && i.lanes == 2 {
             // D forms execute two copies of the active pair. Padding with
             // zero would synthesize invalid 0/0 on a valid two-lane divide.
@@ -126,8 +184,7 @@ impl Encoder {
             self.movdqa(X2, X0);
             self.psll_imm(i.bits, X2, 1);
             self.psrl_imm(i.bits, X2, 1);
-            self.imm(Ax, if i.bits == 64 { 1 << 52 } else { 1 << 23 });
-            self.splat_gpr(X1, Ax, i.bits);
+            self.splat_min_normal(i.bits, X1);
             self.fp_rr(i, 0xc2, X2, X1);
             self.bytes.push(0); // |result| == MIN_NORMAL
             // MUL and FMA propagate every input NaN to the result. Compare
@@ -142,6 +199,11 @@ impl Encoder {
             self.fp_rr(i, 0xc2, X2, X0);
             self.bytes.push(1);
         }
+    }
+
+    fn splat_min_normal(&mut self, bits: u8, dst: Xmm) {
+        self.imm(Ax, if bits == 64 { 1 << 52 } else { 1 << 23 });
+        self.splat_gpr(dst, Ax, bits);
     }
 
     fn reject_mask(&mut self, i: FloatInsn, mask: Xmm) {
@@ -288,6 +350,11 @@ impl Encoder {
     }
 
     pub(crate) fn write_float(&mut self, rd: u8, width: u8) {
+        self.clear_inactive_float_lanes(width);
+        self.write_vector(rd);
+    }
+
+    pub(super) fn clear_inactive_float_lanes(&mut self, width: u8) {
         match width {
             32 => {
                 self.movd_from_xmm(Ax, X0);
@@ -296,7 +363,6 @@ impl Encoder {
             64 => self.zero_upper_xmm(X0),
             _ => {}
         }
-        self.write_vector(rd);
     }
 
     fn fp_to_gpr(&mut self, rd: u8, bits: u8) {
