@@ -128,6 +128,13 @@ impl<P: JitPlatform> Tier1JitEngine<P> {
                 }
             }
             Vector { .. } | Crypto { .. } => FpFpenOrFpcrBail,
+            System { read, register, .. }
+                if P::INLINE_CORE_REGS
+                    && super::lower::sys::fp_sysreg_offset(read, register).is_some()
+                    && !abi::fp_enabled(self.vm.state()) =>
+            {
+                FpFpenOrFpcrBail
+            }
             System { .. }
             | Tlbi { .. }
             | Ic { .. }

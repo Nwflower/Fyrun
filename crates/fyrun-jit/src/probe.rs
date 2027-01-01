@@ -4,7 +4,7 @@ use super::cache::{CacheMut, CacheRef, CodeCache, EntryPoint, Key};
 use super::compile::{BlockInput, CompileConfig, CompileScratch, compile_until};
 use super::engine::Tier1JitEngine;
 use super::inline_block::Fetch;
-use super::lower::sys::make_exec_ctx;
+use super::lower::sys::{fp_sysreg_offset, make_exec_ctx};
 use super::ram::{CodeWindows, JitPlatform, RamExt};
 use super::tlb::banks::FastTlbBanks;
 use super::trampoline::{self, TrampolineArgs};
@@ -21,15 +21,16 @@ fn head_exclusive(word: u32) -> bool {
         )
 }
 
-// Loads, translation-only cache probes and computations with no patched successors.
+// Loads, translation-only cache probes, local FP sysregs and computations with no patched successors.
 // Indirect branches use the caller's store-mode-specific IBTC.
 pub(super) fn store_mode_independent(ir: &super::ir::Ir) -> bool {
-    use fyrun_arm64::Instruction::{Branch, Dc, Hvc, Ic, IntExt, Integer, Nop};
-    ir.nodes.iter().all(|node| {
-        matches!(
-            node.insn,
-            Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. } | Dc { .. } | Hvc(0) | Ic { .. })
-        ) || node.access.is_some_and(|a| a.transfer.load)
+    use fyrun_arm64::Instruction::{Branch, Dc, Hvc, Ic, IntExt, Integer, Nop, System};
+    ir.nodes.iter().all(|node| match node.insn {
+        Ok(Integer { .. } | IntExt(_) | Nop | Branch { .. } | Dc { .. } | Hvc(0) | Ic { .. }) => {
+            true
+        }
+        Ok(System { read, register, .. }) => fp_sysreg_offset(read, register).is_some(),
+        _ => node.access.is_some_and(|a| a.transfer.load),
     })
 }
 

@@ -15,6 +15,15 @@ const CNTVCT: u16 = 0xdf02;
 const DCZ_BYTES: usize = 4 << fyrun_arm64::native::DCZ_BS;
 const _: () = assert!(DCZ_BYTES == 64);
 
+pub(crate) fn fp_sysreg_offset(read: bool, id: u16) -> Option<i32> {
+    match id {
+        // MSR FPCR must leave the block to invalidate checked_fpcr.
+        0xda20 if read => Some(FPCR),
+        0xda21 => Some(FPSR),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Source {
     #[default]
@@ -376,6 +385,23 @@ impl Encoder {
     ) -> Result<bool, VmmError> {
         let el1_core = !mode.user && mode.core_regs;
         let daif = mode.core_regs && (!mode.user || mode.uma);
+        if mode.core_regs
+            && let Some(offset) = fp_sysreg_offset(read, id)
+        {
+            self.stage_flags();
+            self.guard_fp(pc, word)?;
+            if !read {
+                self.get(Ax, rt, false);
+                if rt != 31 {
+                    self.alu_immediate(Alu::And, Ax, 0xf800_009f_u32 as i32, false);
+                }
+                self.store(CTX, FPSR, Ax, 4);
+            } else if rt != 31 {
+                let reg = self.allocate(rt, true);
+                self.load(reg, CTX, offset, 4, false);
+            }
+            return Ok(true);
+        }
         if id == timer::ISR_EL1 && read && !mode.user && mode.check_isr {
             self.stage_flags();
             self.load(R11, CTX, ISR_PENDING, 8, false);
@@ -542,6 +568,7 @@ impl Encoder {
 
 #[cfg(test)]
 mod tests {
+    mod fp;
     mod pac_hvc;
     mod spsel;
 
@@ -551,6 +578,14 @@ mod tests {
     use fyrun_types::{Gpa, GuestMemory, VmmError};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
+
+    fn machine(code: &[u32], vcpus: u16) -> Result<Arm64Machine, VmmError> {
+        let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(vcpus))?;
+        let bytes: Vec<_> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+        m.memory()
+            .write_gpa(Gpa(m.initial_cpu_state().pc), &bytes)?;
+        Ok(m)
+    }
 
     type Rendezvous = (Sender<()>, Receiver<()>);
     thread_local! {

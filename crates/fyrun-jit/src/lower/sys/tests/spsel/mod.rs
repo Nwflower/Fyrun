@@ -1,7 +1,8 @@
+use super::machine;
 use crate::Tier1JitEngine;
 use crate::fast_traps::tests::{check, pair};
 use fyrun_arm64::{Interpreter, PauthPolicy::FullQarma5, TranslationMode};
-use fyrun_machine_arm64::{Arm64Machine, Arm64MachineConfig, platform::RAM_BASE};
+use fyrun_machine_arm64::platform::RAM_BASE;
 use fyrun_types::{Gpa, GuestMemory, VmmError};
 
 const EL1T: u32 = 0xd500_40bf;
@@ -13,14 +14,6 @@ const WRITE_SP0: u32 = 0xd518_4100;
 const ADD_SP: u32 = 0x9100_43ff; // ADD SP, SP, #16
 const LDR: u32 = 0xf940_03e0; // LDR X0, [SP]
 const STR: u32 = 0xf900_03e0;
-
-fn machine(code: &[u32], vcpus: u16) -> Result<Arm64Machine, VmmError> {
-    let m = Arm64Machine::new(Arm64MachineConfig::new(RAM_BASE, 4 << 20).with_vcpus(vcpus))?;
-    let bytes: Vec<_> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
-    m.memory()
-        .write_gpa(Gpa(m.initial_cpu_state().pc), &bytes)?;
-    Ok(m)
-}
 
 #[test]
 fn both_smp_modes_switch_stacks_inside_one_block() -> Result<(), VmmError> {
