@@ -6,6 +6,7 @@ pub mod bluetooth_nvram;
 mod config;
 mod debugcon;
 pub mod fw_cfg;
+pub mod hda;
 pub mod layout;
 mod pm;
 pub mod routing;

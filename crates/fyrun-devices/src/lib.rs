@@ -35,6 +35,7 @@ pub enum PciSlot {
     NvmeExtra2 = 0x16,
     NvmeExtra3 = 0x17,
     NvmeExtra4 = 0x18,
+    Ich9Hda = 0x1b,
     ReimsWlan = 0x1c,
     Ich9Lpc = 0x1f,
 }
