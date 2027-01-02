@@ -113,10 +113,11 @@ fn close(backend: &dyn AudioBackend) {
     }
 }
 
+pub(super) const LEAD: Duration = Duration::from_millis(40);
+
 fn run(shared: &Shared, backend: &dyn AudioBackend) {
     // Fill most of the 50 ms shared WASAPI buffer before pacing writes.
     // A single 10 ms period can run dry during a Windows scheduler quantum.
-    const LEAD: Duration = Duration::from_millis(40);
     let mut opened = false;
     let mut unavailable = false;
     let mut next = Instant::now();
