@@ -84,7 +84,7 @@ mod tests {
         for state in [0, -1] {
             assert!(disconnected(3, state));
         }
-        let mut endpoint = Endpoint::new(7);
+        let mut endpoint = Endpoint::new(crate::audio::HostAudioDirection::Output, 7);
         let mut now = Instant::now();
         let lost = || Fault::Lost(VmmError::Device("daemon gone".into()));
         assert_eq!(

@@ -1,4 +1,5 @@
 //! Worker-owned endpoint. No sleeps on an audio call and at most one open per deadline.
+use super::HostAudioDirection as Direction;
 use fyrun_types::VmmError;
 use std::time::{Duration, Instant};
 
@@ -26,23 +27,30 @@ const FIRST: Duration = Duration::from_millis(50);
 
 pub(crate) struct Endpoint<T> {
     pub current: Option<T>,
+    direction: Direction,
     retry: Instant,
     delay: Duration,
 }
 
 impl<T> Endpoint<T> {
-    pub fn new(device: T) -> Self {
+    pub fn new(direction: Direction, device: T) -> Self {
         Self {
             current: Some(device),
+            direction,
             retry: Instant::now(),
             delay: FIRST,
         }
     }
 
     #[cfg(windows)]
-    pub fn lost() -> Self {
+    pub fn unavailable(direction: Direction, error: VmmError) -> Self {
+        eprintln!(
+            "audio {} endpoint unavailable on open: {error}",
+            label(direction)
+        );
         Self {
             current: None,
+            direction,
             retry: Instant::now() + FIRST,
             delay: FIRST,
         }
@@ -67,15 +75,21 @@ impl<T> Endpoint<T> {
                 Ok(Some(value))
             }
             Err(Fault::Lost(e)) => {
-                if self.delay == FIRST {
-                    eprintln!("audio endpoint lost: {e}");
+                if self.current.take().is_some() && self.delay == FIRST {
+                    eprintln!("audio {} endpoint lost: {e}", label(self.direction));
                 }
-                self.current = None;
                 self.retry = now + self.delay;
                 self.delay = (self.delay * 2).min(Duration::from_secs(2));
                 Ok(None)
             }
             Err(Fault::Fatal(e)) => Err(e),
         }
+    }
+}
+
+fn label(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Output => "playback",
+        Direction::Input => "capture",
     }
 }

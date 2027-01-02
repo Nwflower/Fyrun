@@ -324,7 +324,7 @@ fn wasapi_invalidated_service_restart_and_missing_endpoint_retry() {
         AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING,
     };
     for hr in [AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING] {
-        let mut endpoint = Endpoint::new(42);
+        let mut endpoint = Endpoint::new(Direction::Output, 42);
         let now = Instant::now();
         assert_eq!(
             endpoint
@@ -366,7 +366,10 @@ fn wasapi_invalidated_service_restart_and_missing_endpoint_retry() {
         );
     }
 
-    let mut missing = Endpoint::<u32>::lost();
+    let mut missing = Endpoint::<u32>::unavailable(
+        Direction::Input,
+        fyrun_types::VmmError::Device("missing microphone".into()),
+    );
     let t0 = Instant::now();
     assert_eq!(missing.run(t0, || Ok(9), |d| Ok(*d)).unwrap(), None);
     assert_eq!(
@@ -375,4 +378,39 @@ fn wasapi_invalidated_service_restart_and_missing_endpoint_retry() {
             .unwrap(),
         Some(9)
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_capture_retries_do_not_interrupt_playback() {
+    use super::recovery::Endpoint;
+    use super::windows::com::check;
+    use std::time::{Duration, Instant};
+
+    let missing = || check("GetDefaultAudioEndpoint", 0x80070490u32 as i32);
+    let mut capture = Endpoint::unavailable(Direction::Input, missing().unwrap_err().into());
+    let mut playback = Endpoint::new(Direction::Output, 0);
+    let start = Instant::now();
+    for (n, ms) in [60, 160, 360].into_iter().enumerate() {
+        let now = start + Duration::from_millis(ms);
+        assert_eq!(
+            capture
+                .run(now, missing, |_| panic!("no microphone"))
+                .unwrap(),
+            None::<()>
+        );
+        assert_eq!(
+            playback
+                .run(
+                    now,
+                    || panic!("playback reopened"),
+                    |frames| {
+                        *frames += 480;
+                        Ok(*frames)
+                    }
+                )
+                .unwrap(),
+            Some(480 * (n + 1))
+        );
+    }
 }

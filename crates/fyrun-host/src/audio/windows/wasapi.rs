@@ -130,11 +130,8 @@ impl WasapiDevice {
     pub(in crate::audio) fn open(direction: Direction, format: Format) -> Result<Self, VmmError> {
         let apartment = ComApartment::init()?;
         let endpoint = match Session::open(&apartment, direction, format) {
-            Ok(session) => Endpoint::new(session),
-            Err(Fault::Lost(e)) => {
-                eprintln!("audio endpoint unavailable on open: {e}");
-                Endpoint::lost()
-            }
+            Ok(session) => Endpoint::new(direction, session),
+            Err(Fault::Lost(e)) => Endpoint::unavailable(direction, e),
             Err(Fault::Fatal(e)) => return Err(e),
         };
         Ok(Self {

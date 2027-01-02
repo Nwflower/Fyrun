@@ -361,7 +361,7 @@ impl Stream {
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(Self {
-            endpoint: Endpoint::new(device),
+            endpoint: Endpoint::new(direction, device),
             direction,
             format,
         })

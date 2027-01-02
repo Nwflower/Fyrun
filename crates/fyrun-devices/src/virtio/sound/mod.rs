@@ -50,14 +50,9 @@ impl Pcm {
         let data = match i {
             0 if c.capacity >= 4 => self.control(b, dir, &c.input, c.capacity, d)?,
             // No jacks or optional event features. Leave eventq buffers posted without faulting.
-            1 => {
-                trace(format_args!(
-                    "dir={dir:?} q=1 eventq posted in={} cap={}",
-                    c.input.len(),
-                    c.capacity
-                ));
-                return Ok(vec![]);
-            }
+            // macOS posts 512 buffers at boot. Logging each would exhaust the
+            // entire sound trace before SET_PARAMS and the first transfer.
+            1 => return Ok(vec![]),
             2 | 3 if c.capacity >= 8 => {
                 let Some(data) = self.transfer(b, dir, i, &c)? else {
                     return Ok(vec![]);
