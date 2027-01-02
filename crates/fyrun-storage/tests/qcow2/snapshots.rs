@@ -252,3 +252,84 @@ fn overflowing_snapshot_refcount_is_rejected_before_dirty() {
     drop(disk);
     assert_eq!(fs::read(path).unwrap(), b);
 }
+
+#[test]
+fn legacy_snapshot_labels_round_trip_and_exact_eof_is_checked() {
+    let dir = TempDir::new();
+    let path = dir.0.join("legacy");
+    create_qcow2(&path, 8192, 12, None).unwrap();
+    let d = Qcow2Backend::open_read_write(&path).unwrap();
+    d.write_at(0, &[7; C]).unwrap();
+    d.create_snapshot("12345678").unwrap();
+    drop(d);
+    let orig = fs::read(&path).unwrap();
+    let table = long(&orig, 64) as usize;
+    let gbk = b"\xd6\xd0\xce\xc4\xbf\xec\xd5\xd5";
+    for name in [&gbk[..], b"\x81", b"", b"\x00a\n", b"\\x{81}"] {
+        let mut bytes = orig.clone();
+        bytes[table + 14..table + 16].copy_from_slice(&(name.len() as u16).to_be_bytes());
+        bytes[table + 56..table + 64].fill(0);
+        bytes[table + 64] = 0xff;
+        bytes[table + 65..table + 65 + name.len()].copy_from_slice(name);
+        bytes.truncate(table + 65 + name.len());
+        rejected(&path, &bytes[..bytes.len() - 1]);
+        fs::write(&path, &bytes).unwrap();
+        let disk = Qcow2Backend::open_read_write(&path).unwrap();
+        let row = disk.list_snapshots().unwrap().remove(0);
+        assert!(!row.name.is_empty() && !row.name.chars().any(char::is_control));
+        if name.is_empty() || name.contains(&0) || name.starts_with(b"\\x{") {
+            assert!(row.name.starts_with("\\x{"));
+        }
+        disk.create_snapshot("another").unwrap();
+        disk.write_at(0, &[8; C]).unwrap();
+        disk.apply_snapshot(&row.name).unwrap();
+        check(&disk, &[7; C]);
+        disk.delete_snapshot("another").unwrap();
+        drop(disk);
+        let saved = fs::read(&path).unwrap();
+        let pos = long(&saved, 64) as usize + 64;
+        assert_eq!(&saved[pos..pos + 1 + name.len()], &bytes[table + 64..]);
+        let d = Qcow2Backend::open_read_write(&path).unwrap();
+        d.apply_snapshot_by_id(&row.id).unwrap();
+        d.delete_snapshot_by_id(&row.id).unwrap();
+        assert!(d.list_snapshots().unwrap().is_empty());
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn ambiguous_code_page_name_requires_id_before_mutation() {
+    let gbk = b"\xd6\xd0\xce\xc4\xbf\xec\xd5\xd5";
+    let Some(name) = fyrun_host::decode_ansi(gbk) else {
+        return;
+    };
+    if name.chars().any(char::is_control) {
+        return;
+    }
+    let dir = TempDir::new();
+    let path = dir.0.join("ambiguous");
+    create_qcow2(&path, 8192, 12, None).unwrap();
+    let d = Qcow2Backend::open_read_write(&path).unwrap();
+    d.write_at(0, &[1; C]).unwrap();
+    let first = d.create_snapshot("12345678").unwrap();
+    drop(d);
+    let mut bytes = fs::read(&path).unwrap();
+    let at = long(&bytes, 64) as usize + 65;
+    bytes[at..at + 8].copy_from_slice(gbk);
+    fs::write(&path, bytes).unwrap();
+    let d = Qcow2Backend::open_read_write(&path).unwrap();
+    d.write_at(0, &[2; C]).unwrap();
+    let second = d.create_snapshot(&name).unwrap();
+    drop(d);
+    let d = Qcow2Backend::open_read_write(&path).unwrap();
+    assert_eq!(d.list_snapshots().unwrap().len(), 2);
+    let before = fs::read(&path).unwrap();
+    for result in [d.apply_snapshot(&name), d.delete_snapshot(&name)] {
+        assert!(result.unwrap_err().to_string().contains("--id"));
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
+    d.apply_snapshot_by_id(&first.id).unwrap();
+    check(&d, &[1; C]);
+    d.delete_snapshot_by_id(&second.id).unwrap();
+    d.delete_snapshot(&name).unwrap();
+}

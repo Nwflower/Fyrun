@@ -50,12 +50,21 @@ impl State {
         Ok(())
     }
 
-    fn find(&self, name: &str) -> Result<usize, VmmError> {
-        self.snapshots
-            .entries
-            .iter()
-            .position(|r| r.info.name == name)
-            .ok_or_else(|| invalid("snapshot not found"))
+    fn find(&self, label: &str, by_id: bool) -> Result<usize, VmmError> {
+        let mut matches = self.snapshots.entries.iter().enumerate().filter(|(_, r)| {
+            if by_id {
+                r.info.id == label
+            } else {
+                r.info.name == label
+            }
+        });
+        let (index, _) = matches
+            .next()
+            .ok_or_else(|| invalid("snapshot not found"))?;
+        if matches.next().is_some() {
+            return Err(invalid("ambiguous snapshot name; specify --id <id>"));
+        }
+        Ok(index)
     }
 }
 
@@ -188,8 +197,16 @@ impl Qcow2Backend {
     }
 
     pub fn apply_snapshot(&self, name: &str) -> Result<(), VmmError> {
+        self.apply_selected(name, false)
+    }
+
+    pub fn apply_snapshot_by_id(&self, id: &str) -> Result<(), VmmError> {
+        self.apply_selected(id, true)
+    }
+
+    fn apply_selected(&self, name: &str, by_id: bool) -> Result<(), VmmError> {
         let mut state = self.writable_state()?;
-        let index = state.find(name)?;
+        let index = state.find(name, by_id)?;
         let record = &state.snapshots.entries[index];
         let size = record.disk_size(self.header.size);
         if size > self.header.size || (size < self.header.size && record.info.vm_state_size != 0) {
@@ -220,8 +237,16 @@ impl Qcow2Backend {
     }
 
     pub fn delete_snapshot(&self, name: &str) -> Result<(), VmmError> {
+        self.delete_selected(name, false)
+    }
+
+    pub fn delete_snapshot_by_id(&self, id: &str) -> Result<(), VmmError> {
+        self.delete_selected(id, true)
+    }
+
+    fn delete_selected(&self, name: &str, by_id: bool) -> Result<(), VmmError> {
         let mut state = self.writable_state()?;
-        let index = state.find(name)?;
+        let index = state.find(name, by_id)?;
         self.quiesce(&mut state)?;
         self.metadata_tx(&mut state, |s, file| {
             let record = s.snapshots.entries.remove(index);

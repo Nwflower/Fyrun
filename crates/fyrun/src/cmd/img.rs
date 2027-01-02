@@ -24,6 +24,7 @@ fn print_img_usage() {
   fyrun img resize <path> <size|+delta>
   fyrun img snapshot list [--json] <path>
   fyrun img snapshot <create|-c|apply|-a|delete|-d> <name> <path>
+  fyrun img snapshot <apply|-a|delete|-d> --id <id> <path>
   fyrun img rebase -u -b <backing> [-F <raw|qcow2>] <path>
   fyrun img compact <path>
 

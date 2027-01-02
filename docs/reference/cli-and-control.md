@@ -92,6 +92,7 @@ cargo test --locked -p fyrun-machine-arm64 --test arm64_smp whp -- --ignored
 - `compact <路径>`
 - `rebase -u -b <基础镜像> [-F <raw|qcow2>] <路径>`
 - `snapshot list [--json] <路径>` / `snapshot <create|-c|apply|-a|delete|-d> <名称> <路径>`
+  - Windows 上旧快照名可按系统代码页读取。显示名相同时，用 `snapshot apply --id <ID> <路径>` 或 `snapshot delete --id <ID> <路径>`。无法解码的名称和控制字符显示为 `\x{十六进制字节}`，原始字节随快照目录保留。
 
 容量后缀不区分大小写：`K`/`KiB`、`M`/`MiB`、`G`/`GiB`、`T`/`TiB`（无后缀表示字节），且必须为非零的 512 字节整数倍。
 

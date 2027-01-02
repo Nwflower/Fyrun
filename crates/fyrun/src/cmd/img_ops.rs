@@ -243,14 +243,22 @@ fn snapshot(args: &[String]) -> Result<(), AppError> {
         }
         return Ok(());
     }
-    let [action, name, path] = args else {
-        return Err(cli("snapshot <create|apply|delete> <name> <path>"));
+    let (action, name, path, by_id) = match args {
+        [action, name, path] => (action, name, path, false),
+        [action, flag, id, path] if flag == "--id" => (action, id, path, true),
+        _ => {
+            return Err(cli(
+                "snapshot create <name> <path> or snapshot <apply|delete> [--id] <label> <path>",
+            ));
+        }
     };
     let path = Path::new(path);
     let open =
         || Qcow2Backend::open_for_maintenance(path, true).map_err(|e| at("snapshot", path, e));
     match action.as_str() {
-        "create" | "-c" => open()?.create_snapshot(name).map(|_| ()),
+        "create" | "-c" if !by_id => open()?.create_snapshot(name).map(|_| ()),
+        "apply" | "-a" if by_id => open()?.apply_snapshot_by_id(name),
+        "delete" | "-d" if by_id => open()?.delete_snapshot_by_id(name),
         "apply" | "-a" => open()?.apply_snapshot(name),
         "delete" | "-d" => open()?.delete_snapshot(name),
         _ => return Err(cli("unknown snapshot action")),

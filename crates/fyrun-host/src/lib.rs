@@ -12,6 +12,30 @@ pub mod dylib;
 pub mod entropy;
 pub mod event;
 pub mod fs_ops;
+
+/// Decode legacy labels written by Windows tools using the system ANSI code page.
+/// Never substitute a replacement character for illegal input.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn decode_ansi(bytes: &[u8]) -> Option<String> {
+    use windows_sys::Win32::Globalization::{CP_ACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
+    let len = i32::try_from(bytes.len()).ok()?;
+    let mut wide = vec![0u16; bytes.len()];
+    // SAFETY: Both slices are live for this call, with their exact lengths in bytes and words.
+    let n = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            len,
+        )
+    };
+    if n == 0 {
+        return None;
+    }
+    String::from_utf16(&wide[..n as usize]).ok()
+}
 pub mod hints;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod ipc;
