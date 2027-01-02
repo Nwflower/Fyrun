@@ -57,13 +57,9 @@ fn wave(format: Format) -> WAVEFORMATEXTENSIBLE {
             wValidBitsPerSample: bits,
         },
         dwChannelMask: if format.channels == 1 { 4 } else { 3 }, // center or front L/R
-        SubFormat: if format.bits_per_sample == 32 {
-            // VirtIO-Sound 32-bit PCM is IEEE binary32 float (KSDATAFORMAT_SUBTYPE_IEEE_FLOAT).
-            GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71)
-        } else {
-            // 16-bit PCM is signed integer little-endian (KSDATAFORMAT_SUBTYPE_PCM).
-            GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71)
-        },
+        // Host audio is signed integer at both depths. The VirtIO adapter (host_pcm) already
+        // converts guest binary32, so an IEEE_FLOAT tag here would misread every sample.
+        SubFormat: GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71), // PCM
     }
 }
 
@@ -429,22 +425,15 @@ mod tests {
     }
 
     #[test]
-    fn wave_subformat_selects_pcm_for_s16_and_ieee_float_for_f32() {
-        let s16 = wave(Format {
-            sample_rate_hz: 48000,
-            channels: 2,
-            bits_per_sample: 16,
-        });
-        let f32_fmt = wave(Format {
-            sample_rate_hz: 48000,
-            channels: 2,
-            bits_per_sample: 32,
-        });
-        let s16_sub = s16.SubFormat;
-        let f32_sub = f32_fmt.SubFormat;
-        let pcm_guid = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
-        let float_guid = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
-        assert_eq!(s16_sub.data1, pcm_guid.data1);
-        assert_eq!(f32_sub.data1, float_guid.data1);
+    fn both_depths_are_tagged_integer_to_match_the_adapter() {
+        for bits_per_sample in [16, 32] {
+            let format = wave(Format {
+                sample_rate_hz: 48000,
+                channels: 2,
+                bits_per_sample,
+            });
+            let sub = format.SubFormat;
+            assert_eq!(sub.data1, 1, "{bits_per_sample}-bit"); // KSDATAFORMAT_SUBTYPE_PCM
+        }
     }
 }
