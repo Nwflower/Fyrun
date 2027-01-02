@@ -4,9 +4,9 @@ use crate::shared::device_options::Options;
 use crate::shared::device_resources::{Console, Devices};
 use fyrun_control::protocol::PortForwardInfo;
 use fyrun_devices::virtio::LocalDirFsBackend;
-use fyrun_host::adapters::HostNetBackend;
+use fyrun_host::adapters::{HostAudioBackend, HostNetBackend};
 use fyrun_machine_arm64::platform::{self, Arm64MachineBackends, FsExport};
-use fyrun_types::{BlockBackend, VmmError};
+use fyrun_types::{AudioDirection, BlockBackend, VmmError};
 use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, VmmError>;
@@ -41,6 +41,7 @@ pub(super) fn prepare_backends(
         virtio_gpu_display: a.display,
         ..Default::default()
     };
+    attach_audio(a, &mut backends)?;
     attach(devices, &mut backends, &a.devices)?;
     if let Some(lib) = library {
         let opts = platform::NativeArm64GpuOptions {
@@ -57,13 +58,43 @@ pub(super) fn prepare_backends(
     Ok((backends, forwards))
 }
 
+fn attach_audio(a: &Arm64Args<'_>, backends: &mut Arm64MachineBackends) -> Result<()> {
+    use crate::shared::device_resources::usb_audio;
+    if a.config.profile != platform::Arm64MachineProfile::Vmapple {
+        backends.usb_audio = a.devices.uac.then(|| usb_audio(true)).transpose()?;
+        return Ok(());
+    }
+
+    // Reims-Go uses --usb-uac for vmapple. Connect the default guest speaker
+    // and only recreate the extra USB device when a v1 snapshot requires it.
+    let speaker = a.sound || a.devices.uac;
+    backends.legacy_sound = a
+        .load_state
+        .map(platform::snapshot::requires_legacy_sound)
+        .transpose()?
+        .unwrap_or(false);
+    if speaker {
+        backends.audio_out = Some(Arc::new(HostAudioBackend::new(AudioDirection::Output)?));
+    }
+    if backends.legacy_sound {
+        if a.microphone && !speaker {
+            return Err(VmmError::InvalidConfig(
+                "legacy microphone requires the original --usb-uac device".into(),
+            ));
+        }
+        backends.usb_audio = speaker.then(|| usb_audio(a.microphone)).transpose()?;
+    } else if a.microphone {
+        backends.audio_in = Some(Arc::new(HostAudioBackend::new(AudioDirection::Input)?));
+    }
+    Ok(())
+}
+
 fn attach(devices: Devices, backends: &mut Arm64MachineBackends, opts: &Options<'_>) -> Result<()> {
     if let Some((net, _)) = devices.net {
         backends.net = Some(Arc::new(HostNetBackend::new(net)));
     }
     backends.net_mac = opts.net_mac;
     backends.wireless = devices.radio;
-    backends.usb_audio = devices.audio;
     backends.usb_trackpad = opts.trackpad;
     if let Some(cable) = devices.cable {
         backends.host_usb = Some(Box::new(cable));

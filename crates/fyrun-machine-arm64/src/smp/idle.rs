@@ -210,9 +210,6 @@ impl Arm64SmpRunner<'_> {
             if devices.poll_net {
                 devices.virtio_net.poll()?;
             }
-            if devices.poll_audio {
-                devices.virtio_sound.poll()?;
-            }
         }
         Ok(())
     }

@@ -68,4 +68,5 @@ Windows x64 上可用 `fyrun arm64 --engine whp --cpus 1` 试用硬件辅助翻�
 
 - 读取旧版 Windows QEMU 使用本地代码页写入的 QCOW2 快照，重写目录时保留原始名称和 ID。显示名相同时，恢复或删除可用 `--id` 指定快照。
 - 随运行时提供与图形库匹配的 x86 macOS 驱动，供 Reims-Go 迁移标准 OpenCore 时更新。
+- ARM64 macOS 的音频开关会将默认 VirtIO 扬声器接到宿主播放设备。录音需要显式指定 `--microphone`。
 - 修复 WASAPI 32 位音频格式，诊断日志区分播放和录音端点。

@@ -43,7 +43,8 @@ pub struct AttachedDevices {
     pub virtio_blk: Arc<VirtioPci>,
     pub virtio_net: Arc<VirtioPci>,
     pub virtio_gpu: Arc<VirtioPci>,
-    pub virtio_sound: Arc<VirtioPci>,
+    pub virtio_sound: Vec<Arc<VirtioPci>>,
+    pub(super) legacy_sound: bool,
     pub virtio_input_keyboard: Arc<VirtioPci>,
     pub virtio_input_tablet: Arc<VirtioPci>,
     pub virtio_rng: Arc<VirtioPci>,
@@ -220,6 +221,9 @@ pub struct Arm64MachineBackends {
     /// Initial address for the VirtIO NIC, applied before the backend goes live.
     pub net_mac: Option<[u8; 6]>,
     pub audio_out: Option<Arc<dyn fyrun_types::AudioBackend>>,
+    pub audio_in: Option<Arc<dyn fyrun_types::AudioBackend>>,
+    /// Preserve the mandatory output slot for pre-optional-audio snapshots.
+    pub legacy_sound: bool,
     pub gpu_backend_factory: Option<fyrun_gpu_reims::BackendFactory>,
     pub native_gpu: Option<super::NativeArm64GpuLibrary>,
     pub virtio_gpu_display: Option<GpuDisplayConfig>,
@@ -236,7 +240,14 @@ pub fn attach_all_with_backends(
     let mem_dyn: Arc<dyn GuestMemory> = mem.clone();
 
     let poll_net = backends.net.is_some();
-    let poll_audio = backends.audio_out.is_some();
+    let poll_audio = backends.audio_out.is_some() || backends.audio_in.is_some();
+    if let Some(audio) = &backends.audio_in
+        && audio.direction() != AudioDirection::Input
+    {
+        return Err(VmmError::InvalidConfig(
+            "expected input audio backend".into(),
+        ));
+    }
     if let Some(audio) = &backends.audio_out
         && audio.direction() != AudioDirection::Output
     {
@@ -331,16 +342,27 @@ pub fn attach_all_with_backends(
     )?);
     attach_virtio(pci, gpu_virtio_slot, &virtio_gpu)?;
 
-    let sound_slot = PciSlot::VirtioSoundOut as u8;
-    let virtio_sound = Arc::new(VirtioPci::sound(
-        mem_dyn.clone(),
-        pci.intx_sink(sound_slot),
-        pci.intx_gsi(sound_slot, 0),
-        backends
-            .audio_out
-            .unwrap_or_else(|| Arc::new(NullAudio::new(AudioDirection::Output))),
-    ));
-    attach_virtio(pci, sound_slot, &virtio_sound)?;
+    let output = backends.audio_out.or_else(|| {
+        backends.legacy_sound.then(|| {
+            Arc::new(NullAudio::new(AudioDirection::Output)) as Arc<dyn fyrun_types::AudioBackend>
+        })
+    });
+    let mut virtio_sound = Vec::new();
+    for (slot, backend) in [
+        (PciSlot::VirtioSoundOut, output),
+        (PciSlot::VirtioSoundIn, backends.audio_in),
+    ] {
+        let Some(backend) = backend else { continue };
+        let slot = slot as u8;
+        let dev = Arc::new(VirtioPci::sound(
+            mem_dyn.clone(),
+            pci.intx_sink(slot),
+            pci.intx_gsi(slot, 0),
+            backend,
+        ));
+        attach_virtio(pci, slot, &dev)?;
+        virtio_sound.push(dev);
+    }
 
     let kbd_slot = PciSlot::VirtioInputKeyboard as u8;
     let virtio_input_keyboard = Arc::new(VirtioPci::input(
@@ -436,6 +458,7 @@ pub fn attach_all_with_backends(
         virtio_net,
         virtio_gpu,
         virtio_sound,
+        legacy_sound: backends.legacy_sound,
         virtio_input_keyboard,
         virtio_input_tablet,
         virtio_rng,

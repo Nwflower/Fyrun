@@ -61,7 +61,10 @@ pub(super) fn prepare_session(
     };
     let mut zeros = Vec::new();
     let session = launch.prepare(plan.cfg, backends, |machine| {
-        zeros.push((machine.fdt_pa(), machine.fdt().len()));
+        // VMApple has no FDT. Its placeholder address is outside guest RAM.
+        if !machine.fdt().is_empty() {
+            zeros.push((machine.fdt_pa(), machine.fdt().len()));
+        }
         let mut kernel = plan.kernel;
         if a.xnu && !for_monitor {
             kernel = install_xnu(machine, a, &plan.image, plan.load_addr)?;

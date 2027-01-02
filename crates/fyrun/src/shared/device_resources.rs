@@ -30,11 +30,15 @@ impl ConsoleBackend for Console {
     }
 }
 
-fn audio() -> Result<UsbAudioDevice> {
+pub(crate) fn usb_audio(capture: bool) -> Result<UsbAudioDevice> {
     UsbAudioDevice::new(
         AudioClass::Uac2,
         Some(Box::new(HostAudioBackend::new(AudioDirection::Output)?)),
-        Some(Box::new(HostAudioBackend::new(AudioDirection::Input)?)),
+        if capture {
+            Some(Box::new(HostAudioBackend::new(AudioDirection::Input)?))
+        } else {
+            None
+        },
     )
     .map_err(|e| VmmError::Device(format!("--usb-uac: {e:?}")))
 }
@@ -51,7 +55,6 @@ pub struct Devices {
     pub(crate) cable: Option<VirtualUsbCableHost>,
     #[cfg(windows)]
     pub(crate) usb_host: Option<fyrun_host::usb::winusb::WinUsb>,
-    pub(crate) audio: Option<UsbAudioDevice>,
 }
 
 /// Convert the actual listener addresses, including OS-assigned ephemeral ports.
@@ -116,7 +119,6 @@ impl Devices {
                         .map_err(|e| VmmError::Device(format!("--usb-host {path}: {e:?}")))
                 })
                 .transpose()?,
-            audio: opts.uac.then(audio).transpose()?,
         })
     }
 }

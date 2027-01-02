@@ -414,18 +414,21 @@ fn register_codecs(
         devices.virtio_blk.clone(),
         devices.virtio_net.clone(),
         devices.virtio_gpu.clone(),
-        devices.virtio_sound.clone(),
-        devices.virtio_input_keyboard.clone(),
-        devices.virtio_input_tablet.clone(),
-        devices.virtio_rng.clone(),
-        match &devices.radio {
-            Some(radio) => radio.codec.clone(),
-            None => devices.wlan.clone(),
-        },
-        Arc::new(PciStateCodec {
-            host: machine.pci().clone(),
-        }),
     ];
+    // Preserve codec order for existing snapshots.
+    for sound in &devices.virtio_sound {
+        codecs.push(sound.clone());
+    }
+    codecs.push(devices.virtio_input_keyboard.clone());
+    codecs.push(devices.virtio_input_tablet.clone());
+    codecs.push(devices.virtio_rng.clone());
+    codecs.push(match &devices.radio {
+        Some(radio) => radio.codec.clone(),
+        None => devices.wlan.clone(),
+    });
+    codecs.push(Arc::new(PciStateCodec {
+        host: machine.pci().clone(),
+    }));
     if let Some(profile) = &machine.profile {
         codecs.push(Arc::new(profile.clone()));
     }

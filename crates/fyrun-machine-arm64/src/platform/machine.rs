@@ -92,6 +92,7 @@ impl Arm64Machine {
         let pci = PciHost::new(&bus, memory.clone(), gic.clone(), layout)?;
         let vmapple = match config.profile {
             Arm64MachineProfile::LinuxVirt => {
+                backends.legacy_sound = true;
                 bus.register_mmio(Gpa(AUX_BASE), AUX_SIZE, aux.clone())?;
                 None
             }
@@ -254,6 +255,11 @@ impl Arm64Machine {
     /// Retry deferred host transfers and shared xHCI pacing from BSP or an external event loop.
     pub fn service_peripherals(&self) -> Result<(), VmmError> {
         self.service_usb_clock()?;
+        if self.devices.poll_audio {
+            for sound in &self.devices.virtio_sound {
+                sound.poll()?;
+            }
+        }
         if let Some(port) = &self.devices.host_port {
             port.poll(&self.devices.xhci)?;
         }

@@ -56,8 +56,8 @@ pub(super) fn attach(
     if let Some(peer) = devices.radio {
         machine.attach_wireless(peer, None)?;
     }
-    if let Some(audio) = devices.audio {
-        machine.attach_usb_audio(audio)?;
+    if opts.uac {
+        machine.attach_usb_audio(crate::shared::device_resources::usb_audio(true)?)?;
     }
     if opts.trackpad {
         let pad = if apple {

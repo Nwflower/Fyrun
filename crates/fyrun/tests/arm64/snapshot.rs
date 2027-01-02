@@ -8,6 +8,59 @@ use std::time::{Duration, Instant};
 use super::fixture::*;
 
 #[test]
+fn vmapple_snapshots_preserve_legacy_and_optional_audio() {
+    use fyrun_machine_arm64::platform::{
+        Arm64Machine, Arm64MachineBackends, Arm64MachineConfig, snapshot,
+    };
+    let rig = Rig::new();
+    rig.write_bin("loop", &0x14000000u32.to_le_bytes());
+    let base =
+        "arm64 --machine-profile vmapple --engine interp --image loop --memory-mib 32 --budget 2";
+    for (n, flags) in ["", "--usb-uac", "--virtio-sound --microphone"]
+        .iter()
+        .enumerate()
+    {
+        let save = format!("new{n}.snap");
+        rig.run_line(&format!("{base} {flags} --save-state-on-exit {save}"), 0);
+        assert!(!snapshot::requires_legacy_sound(&rig.0.join(&save)).unwrap());
+        rig.run_line(&format!("{base} {flags} --load-state {save}"), 0);
+    }
+    for (n, flags) in ["", "--usb-uac"].iter().enumerate() {
+        let machine = Arm64Machine::new_with_backends(
+            Arm64MachineConfig::vmapple(32 << 20),
+            Arm64MachineBackends {
+                legacy_sound: true,
+                usb_audio: (n == 1).then(|| {
+                    fyrun_devices::usb::UsbAudioDevice::new(
+                        fyrun_devices::usb::AudioClass::Uac2,
+                        None,
+                        None,
+                    )
+                    .unwrap()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut cpu = machine.initial_cpu_state();
+        cpu.pc = machine.config().platform.ram_base.0 + 0x1000;
+        use fyrun_types::{Gpa, GuestMemory};
+        machine
+            .memory()
+            .write_gpa(Gpa(cpu.pc), &0x14000000u32.to_le_bytes())
+            .unwrap();
+        snapshot::save_snapshot(&machine, &[cpu], &rig.0.join(format!("old{n}.snap"))).unwrap();
+        rig.run_line(
+            &format!(
+                "{base} {flags} --pauth null --load-state old{n}.snap --save-state-on-exit resaved{n}.snap"
+            ),
+            0,
+        );
+        assert!(snapshot::requires_legacy_sound(&rig.0.join(format!("resaved{n}.snap"))).unwrap());
+    }
+}
+
+#[test]
 fn screenshot_requires_a_new_distinct_target_and_active_scanout() {
     let rig = Rig::new();
     rig.write_bin("nop", &0xd503201fu32.to_le_bytes());

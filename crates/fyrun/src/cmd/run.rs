@@ -38,6 +38,7 @@ fn split_arch(args: &[String]) -> Result<(Option<&str>, Vec<String>), String> {
             "--xhci"
                 | "--virtio-net"
                 | "--virtio-sound"
+                | "--microphone"
                 | "--quiet-serial"
                 | "--help"
                 | "-h"

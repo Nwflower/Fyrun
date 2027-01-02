@@ -70,4 +70,5 @@ We tested 12 workloads on an i7-12700K with one vCPU. The three ARM64 engines us
 
 - Preserve original QCOW2 snapshot IDs and names during directory rewrites. Older Windows QEMU snapshots with local code-page names can be opened, listed, restored and deleted. Use `--id` to select a snapshot when displayed names collide.
 - Ship matching x86 macOS graphics drivers with the runtime. Reims-Go can update standard OpenCore images when migrating from QEMU.
+- On ARM64 macOS, the existing audio switch connects the default VirtIO speaker to host playback. Microphone capture requires `--microphone`.
 - Correct 32-bit WASAPI sample handling and identify playback and capture separately in endpoint diagnostics.

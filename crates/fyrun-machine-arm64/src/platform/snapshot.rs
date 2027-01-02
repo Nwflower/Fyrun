@@ -10,7 +10,8 @@ use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
 
 const SNAP_MAGIC: &[u8; 8] = b"RVMMAR64";
-const SNAP_VERSION: u32 = 1;
+const FIXED_SOUND: u32 = 1;
+const OPTIONAL_SOUND: u32 = 2;
 pub const PAGE: usize = 4096;
 /// Shared VMState payload cap across both save and restore (covers 4K GPU resource + device state).
 pub const MAX_ARM64_VMSTATE_BYTES: u64 = 128 << 20;
@@ -87,7 +88,12 @@ fn write_snapshot(machine: &Arm64Machine, target: &Path, cap: u64, vmstate: &[u8
     publish_with(target, "exit", |out| {
         let w = io_err("write snapshot");
         out.write_all(SNAP_MAGIC).map_err(&w)?;
-        out.write_all(&SNAP_VERSION.to_le_bytes()).map_err(&w)?;
+        let version = if machine.devices().legacy_sound {
+            FIXED_SOUND
+        } else {
+            OPTIONAL_SOUND
+        };
+        out.write_all(&version.to_le_bytes()).map_err(&w)?;
         for val in [ram_base, ram_size, vmstate.len() as u64] {
             out.write_all(&val.to_le_bytes()).map_err(&w)?;
         }
@@ -125,6 +131,23 @@ fn read_buffer(r: &mut impl Read, len: usize, label: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Select PCI and USB topology before constructing a machine for --load-state.
+/// The full loader checks the header again before touching machine state.
+pub fn requires_legacy_sound(path: &Path) -> Result<bool> {
+    read_sound_layout(&mut File::open(path).map_err(io_err("open snapshot"))?)
+}
+
+fn read_sound_layout(r: &mut impl Read) -> Result<bool> {
+    if &read_exact_arr::<8>(r, "snapshot magic")? != SNAP_MAGIC {
+        return Err(err("invalid ARM64 snapshot magic"));
+    }
+    match u32::from_le_bytes(read_exact_arr::<4>(r, "snapshot version")?) {
+        FIXED_SOUND => Ok(true),
+        OPTIONAL_SOUND => Ok(false),
+        _ => Err(err("unsupported ARM64 snapshot version")),
+    }
+}
+
 pub fn load_snapshot_with_cap(
     machine: &Arm64Machine,
     path: &Path,
@@ -132,11 +155,8 @@ pub fn load_snapshot_with_cap(
     cap: u64,
 ) -> Result<Vec<CpuState>> {
     let mut r = BufReader::new(File::open(path).map_err(io_err("open snapshot"))?);
-    if &read_exact_arr::<8>(&mut r, "snapshot magic")? != SNAP_MAGIC {
-        return Err(err("invalid ARM64 snapshot magic"));
-    }
-    if u32::from_le_bytes(read_exact_arr::<4>(&mut r, "snapshot version")?) != SNAP_VERSION {
-        return Err(err("unsupported ARM64 snapshot version"));
+    if read_sound_layout(&mut r)? != machine.devices().legacy_sound {
+        return Err(err("snapshot sound layout mismatch"));
     }
     let (ram_base, ram_size) = (read_u64(&mut r, "ram_base")?, read_u64(&mut r, "ram_size")?);
     let cfg = machine.config();

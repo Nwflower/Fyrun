@@ -26,6 +26,8 @@ pub(super) struct Pending<'a> {
     pub(super) plugin_path: Option<&'a str>,
     pub(super) devices: crate::shared::device_options::Options<'a>,
     pub(super) boot: BootOptions<'a>,
+    pub(super) sound: bool,
+    pub(super) microphone: bool,
     pub(super) board: Arm64MachineProfile,
     pub(super) firmware: Option<&'a Path>,
     pub(super) xnu: bool,
@@ -72,6 +74,8 @@ impl Default for Pending<'_> {
             plugin_path: None,
             devices: crate::shared::device_options::Options::default(),
             boot: BootOptions::default(),
+            sound: false,
+            microphone: false,
             board: Arm64MachineProfile::LinuxVirt,
             firmware: None,
             xnu: false,
@@ -124,6 +128,9 @@ impl<'a> Pending<'a> {
         )?;
         if self.reims_gpu_ram_import.is_some() && self.devices.gpu.is_none() {
             return Err("--reims-gpu-ram-import requires --reims-gpu-lib".into());
+        }
+        if self.board != Arm64MachineProfile::Vmapple && (self.sound || self.microphone) {
+            return Err("--virtio-sound and --microphone require --machine-profile vmapple".into());
         }
         if self.board == Arm64MachineProfile::Vmapple {
             if self.cpus > 32 || self.memory_mib > ((1 << 40) - RAM_BASE) >> 20 {
@@ -295,6 +302,8 @@ impl<'a> Pending<'a> {
         Ok(Arm64Args {
             realtime: self.realtime || self.control.is_some() || self.vsock_socket.is_some(),
             boot: self.boot,
+            sound: self.sound,
+            microphone: self.microphone,
             devices: self.devices,
             config,
             firmware,

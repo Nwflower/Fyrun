@@ -13,6 +13,37 @@ use fyrun_types::{AudioDirection, HostSimdCap, PauthPolicy};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[test]
+fn vmapple_sound_slots_follow_the_requested_directions() {
+    use fyrun_devices::PciSlot::{VirtioSoundIn, VirtioSoundOut};
+    for (speaker, mic, legacy) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let cfg = Arm64MachineConfig::vmapple(16 << 20);
+        let ecam = cfg.address_map().ecam;
+        let mut m = Arm64Machine::new_with_backends(
+            cfg,
+            Arm64MachineBackends {
+                audio_out: speaker.then(|| Arc::new(NullAudio::new(AudioDirection::Output)) as _),
+                audio_in: mic.then(|| Arc::new(NullAudio::new(AudioDirection::Input)) as _),
+                legacy_sound: legacy,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for (slot, present) in [(VirtioSoundOut, speaker || legacy), (VirtioSoundIn, mic)] {
+            let id = m.read_u32(ecam + ((slot as u64) << 15)).unwrap();
+            assert_eq!(id, if present { 0x1059_1af4 } else { u32::MAX });
+        }
+        let saved = m.save_vmstate(&m.initial_cpu_state()).unwrap();
+        m.restore_vmstate(&saved).unwrap();
+    }
+}
+
 fn enable(m: &mut Arm64Machine) {
     for (reg, value) in [
         (GICD_CTLR, 0x32),

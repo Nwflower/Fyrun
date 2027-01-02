@@ -473,7 +473,6 @@ impl Host {
             vsock.poll()?;
         }
         devices.virtio_net.poll()?;
-        devices.virtio_sound.poll()?;
         Ok(())
     }
 }

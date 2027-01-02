@@ -78,7 +78,9 @@ cargo test --locked -p fyrun-machine-arm64 --test arm64_smp whp -- --ignored
 
 - `--net-mode nat|switch:<地址>[:nat]|bridge:<接口>`：选择网络模式（与 `--virtio-net` 或 `--net-nat` 互斥）。
 - `--backing-root <目录>`：将 QCOW2 基础镜像链限制在指定规范目录下。
-- `--usb-uac` / `--usb-trackpad`：挂载 USB 音频或 USB 多点触控板。
+- 在 ARM64 的 `vmapple` 上，`--virtio-sound` 开启 VirtIO 扬声器。Reims-Go 已使用的 `--usb-uac` 具有相同效果。两者都不启用麦克风，录音需单独指定 `--microphone`。两项都关闭时，冷启动不会提供声卡。该机型未启用固件启动声。
+- 请使用保存时的声音选项恢复快照。新版可以恢复旧版 `RVMMAR64` v1 快照，并保留原有 PCI 和 USB 布局直至冷启动。旧 USB 输入在未指定 `--microphone` 时只返回静音。新冷启动的 `vmapple` 保存 v2 快照，旧版 FyRun 无法读取。
+- 在其他机型上，`--usb-uac` 仍挂载 USB 音频输入和输出。`--usb-trackpad` 挂载 USB 多点触控板。
 - `--usb-cable <地址>` / `--wireless-bus <地址>`：连接本地 `fyrun hub` 提供的虚拟 USB-C 线缆或无线电总线。
 - `--virtio-fs <标签>=<宿主目录>[:ro]`：向客体导出共享目录（默认可写）。
 - `--virtio-console <端口名>`：挂载命名串口通道。

@@ -29,6 +29,8 @@ fn usage() -> String {
         r"Usage: fyrun arm64 [options]  (also: fyrun run --arch arm64 [options])
   --image <path>         ARM64 Linux Image or flat binary (alias: --kernel, mutually exclusive)
   --machine-profile <linux-virt|vmapple>  Default linux-virt, vmapple for XNU boot video
+  --virtio-sound         vmapple: connect the guest speaker to host playback
+  --microphone           vmapple: explicitly enable host microphone capture
   --firmware <path>      vmapple firmware boot instead of --image (1 byte to 1 MiB)
   --vmapple-aux <path>[,ro]  vmapple AUX RAW/QCOW2 disk (default writable)
   --ecid <hex>           vmapple 64-bit ECID (optional 0x prefix)
@@ -93,6 +95,8 @@ pub use crate::shared::device_options::Disk as DiskArg;
 pub struct Arm64Args<'a> {
     pub boot: BootOptions<'a>,
     pub devices: crate::shared::device_options::Options<'a>,
+    pub sound: bool,
+    pub microphone: bool,
     pub config: Arm64MachineConfig,
     pub firmware: Option<Vec<u8>>,
     pub xnu: bool,
@@ -314,6 +318,8 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
                     Some(channels::address(value()?).map_err(|e| format!("{flag}: {e}"))?)
             }
             "--plugin-spec" => options.plugin_path = Some(value()?),
+            "--virtio-sound" => options.sound = true,
+            "--microphone" => options.microphone = true,
             "--machine-profile" => {
                 options.board = match value()? {
                     "linux-virt" => Arm64MachineProfile::LinuxVirt,
@@ -395,6 +401,42 @@ mod tests {
             .split_whitespace()
             .map(str::to_owned)
             .collect()
+    }
+
+    fn audio(raw: &str) -> fyrun_machine_arm64::platform::Arm64MachineBackends {
+        let args = flags(raw);
+        let mut parsed = parse(&args).unwrap().unwrap();
+        crate::arm64::devices::prepare_backends(&mut parsed, Default::default(), None, &mut vec![])
+            .unwrap()
+            .0
+    }
+
+    #[test]
+    fn vmapple_reims_audio_connects_the_default_speaker_once() {
+        let b = audio("--machine-profile vmapple --usb-uac");
+        assert_eq!(
+            b.audio_out.as_ref().map(|a| a.direction()),
+            Some(fyrun_types::AudioDirection::Output)
+        );
+        assert!(b.usb_audio.is_none() && b.audio_in.is_none());
+    }
+
+    #[test]
+    fn vmapple_audio_directions_are_independent() {
+        for (flags_in, out, mic) in [
+            ("", false, false),
+            ("--microphone", false, true),
+            ("--virtio-sound", true, false),
+            ("--usb-uac --microphone", true, true),
+        ] {
+            let b = audio(&format!("--machine-profile vmapple {flags_in}"));
+            assert_eq!(b.audio_out.is_some(), out);
+            assert_eq!(b.audio_in.is_some(), mic);
+            assert!(b.usb_audio.is_none() && !b.legacy_sound);
+        }
+        assert!(parse(&flags("--microphone")).is_err());
+        let b = audio("--usb-uac");
+        assert!(b.usb_audio.is_some() && b.audio_out.is_none() && b.audio_in.is_none());
     }
 
     #[test]

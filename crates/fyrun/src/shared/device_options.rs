@@ -7,7 +7,7 @@ use std::path::Path;
 
 pub const HELP: &str = r"  --net-mode nat|switch:<addr>[:nat]|bridge:<iface>  VirtIO Ethernet
   --backing-root <dir>   Restrict QCOW2 disks and backing files to this directory (repeatable)
-  --usb-uac              USB Audio Class 2 playback and capture
+  --usb-uac              USB playback/capture (vmapple: alias for --virtio-sound)
   --usb-trackpad         USB multi-touch trackpad
   --usb-cable <addr>     Pair xHCI with a gadget via hub usb-cable
   --usb-host <path>      Pass through a WinUSB-bound host USB device interface
