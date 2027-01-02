@@ -159,12 +159,9 @@ impl Directory {
             }
             let raw_name = data.split_off(extra + id_len);
             let raw_id = data.split_off(extra);
-            if out
-                .entries
-                .iter()
-                .any(|r| r.raw_id == raw_id || r.raw_name == raw_name)
-            {
-                return Err(invalid("duplicate snapshot ID or name"));
+            // qemu-img accepts repeated names. They only make a lookup by name ambiguous.
+            if out.entries.iter().any(|r| r.raw_id == raw_id) {
+                return Err(invalid("duplicate snapshot ID"));
             }
             let id = display(&raw_id);
             let name = display(&raw_name);

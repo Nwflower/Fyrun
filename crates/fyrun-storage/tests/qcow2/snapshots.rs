@@ -170,7 +170,7 @@ fn hostile_directory_and_graph_rejected_without_writes() {
         rejected(&path, &b);
     }
     let mut b = before.clone();
-    b[table + 72 + 66] = b'1';
+    b[table + 72 + 64] = b'1'; // duplicate ID
     rejected(&path, &b);
     rejected(&path, &before[..table + 39]);
     rejected(&path, &before[..table + 72 + 39]);
@@ -332,4 +332,38 @@ fn ambiguous_code_page_name_requires_id_before_mutation() {
     check(&d, &[1; C]);
     d.delete_snapshot_by_id(&second.id).unwrap();
     d.delete_snapshot(&name).unwrap();
+}
+
+#[test]
+fn repeated_snapshot_names_open_and_are_selected_by_id() {
+    let dir = TempDir::new();
+    let path = dir.0.join("repeated");
+    create_qcow2(&path, 8192, 12, None).unwrap();
+    let d = Qcow2Backend::open_read_write(&path).unwrap();
+    d.write_at(0, &[1; C]).unwrap();
+    let first = d.create_snapshot("same").unwrap();
+    d.write_at(0, &[2; C]).unwrap();
+    let second = d.create_snapshot("sama").unwrap();
+    drop(d);
+    // qemu-img snapshot -c allows two snapshots with one name.
+    let mut bytes = fs::read(&path).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"sama").unwrap();
+    bytes[at..at + 4].copy_from_slice(b"same");
+    fs::write(&path, bytes).unwrap();
+    let d = Qcow2Backend::open_read_write(&path).unwrap();
+    assert_eq!(d.list_snapshots().unwrap().len(), 2);
+    assert!(d.create_snapshot("same").is_err());
+    assert!(
+        d.apply_snapshot("same")
+            .unwrap_err()
+            .to_string()
+            .contains("--id")
+    );
+    d.apply_snapshot_by_id(&first.id).unwrap();
+    check(&d, &[1; C]);
+    d.apply_snapshot_by_id(&second.id).unwrap();
+    check(&d, &[2; C]);
+    d.delete_snapshot_by_id(&first.id).unwrap();
+    d.apply_snapshot("same").unwrap();
+    check(&d, &[2; C]);
 }
