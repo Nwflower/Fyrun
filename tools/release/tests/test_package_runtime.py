@@ -13,6 +13,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import package_runtime
+from graphics_fixture import graphics_repo
 
 
 class PackageRuntimeTests(unittest.TestCase):
@@ -93,10 +94,11 @@ class PackageRuntimeTests(unittest.TestCase):
             root = Path(tmp)
             binary, dll, rom = (root / name for name in ("engine", "library", "graphics"))
             binary.write_bytes(b"engine")
-            dll.write_bytes(b"driver")
+            repo, commit = graphics_repo(root, dll)
             rom.write_bytes(b"rom")
             args = [
                 "--binary", str(binary), "--out-dir", tmp, "--no-source",
+                "--vgpu-repo", str(repo), "--vgpu-commit", commit,
                 "--platform", "windows-x86_64", "--gpu-dylib", str(dll), "--gpu-rom", str(rom),
             ]
             with patch.object(package_runtime, "git_commit", return_value=("abcd123", "a" * 40)):
@@ -108,10 +110,31 @@ class PackageRuntimeTests(unittest.TestCase):
                 self.assertIn("x86-macos-q35", manifest["capabilities"])
                 self.assertEqual(manifest["dll_count"], 1)
                 self.assertNotIn("bin/reims-vmm.exe", manifest["sha256"])
+                self.assertNotIn(b"Wlan", zf.read(f"{archive.stem}/share/x86/set.toml"))
+                self.assertIn(commit.encode(), zf.read(f"{archive.stem}/share/x86/SOURCE.txt"))
+                self.assertFalse(any("Wlan" in k for k in manifest["sha256"]))
+                for name in ("Graft", "ReimsGraphics", "RgfxGate"):
+                    self.assertIn(f"share/x86/{name}.kext/Contents/MacOS/{name}", manifest["sha256"])
                 for name, src in [("bin/reims_vgpu_c.dll", dll), ("share/ReimsGraphics.rom", rom)]:
                     data = zf.read(f"{archive.stem}/{name}")
                     self.assertEqual(data, src.read_bytes())
                     self.assertEqual(manifest["sha256"][name], hashlib.sha256(data).hexdigest())
+
+    def test_x86_requires_matching_dll_and_checked_drivers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dll = root / "lib"
+            repo, commit = graphics_repo(root, dll, corrupt=True)
+            opts = dict(plat="windows-x86_64", commit="abc1234", full_commit="a" * 40,
+                        include_source=False, gpu_dll=dll, gpu_rom=dll)
+            with self.assertRaisesRegex(ValueError, "vgpu-repo"):
+                package_runtime.package_runtime(dll, root, **opts)
+            opts.update(vgpu_repo=repo, vgpu_commit=commit)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                package_runtime.package_runtime(dll, root, **opts)
+            dll.write_bytes(commit.encode() + b"-dirty")
+            with self.assertRaisesRegex(ValueError, "stamp"):
+                package_runtime.package_runtime(dll, root, **opts)
 
     def test_partial_gpu_package_does_not_claim_macos(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,7 +156,7 @@ class PackageRuntimeTests(unittest.TestCase):
             fake_bin = root / "fyrun.exe"
             fake_bin.write_bytes(b"FAKE-FYRUN")
             gpu_dll = root / "reims_vgpu_c.dll"
-            gpu_dll.write_bytes(b"FAKE-VGPU-DLL")
+            repo, commit = graphics_repo(root, gpu_dll)
             gpu_rom = root / "ReimsGraphics.rom"
             gpu_rom.write_bytes(b"FAKE-ROM")
             restore_exe = root / "reims-restore.exe"
@@ -159,7 +182,7 @@ class PackageRuntimeTests(unittest.TestCase):
                 full_commit="1234abc" + "0" * 33,
                 include_source=False,
                 gpu_dll=gpu_dll,
-                gpu_rom=gpu_rom,
+                gpu_rom=gpu_rom, vgpu_repo=repo, vgpu_commit=commit,
                 arm64_restore_exe=restore_exe,
                 arm64_assets_dir=assets_dir,
                 arm64_graphics_elf=graphics_elf,

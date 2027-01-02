@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from x86_bundle import stage_x86
 from rootstock_bundle import (
     MIXED_LICENSE_EXPR,
     check_agpl_only_source_tree,
@@ -211,6 +212,8 @@ def package_runtime(
     include_source: bool = True,
     gpu_dll: Path | None = None,
     gpu_rom: Path | None = None,
+    vgpu_repo: Path | None = None,
+    vgpu_commit: str | None = None,
     gpu_compile: Path | None = None,
     arm64_restore_exe: Path | None = None,
     arm64_assets_dir: Path | None = None,
@@ -271,6 +274,10 @@ def package_runtime(
             rootstock_source=rootstock_source,
         )
         extra_caps.extend(rs_caps)
+        if gpu_rom is not None:
+            if require_agpl_only:
+                raise ValueError("x86 graphics drivers require a mixed-license package")
+            license_components.append(stage_x86(stage, vgpu_repo, vgpu_commit))
 
         sha_map = {}
         raw_bytes = 0
@@ -304,6 +311,9 @@ def package_runtime(
             "raw_bytes": raw_bytes,
             "sha256": sha_map,
         }
+        if gpu_rom is not None:
+            manifest["mixed_license"] = True
+            manifest["license"] += " AND (" + license_components[-1]["license"] + ")"
         if include_source:
             manifest["source_package"] = source_name
         if license_components:
@@ -351,6 +361,8 @@ def main(argv=None) -> int:
     parser.add_argument("--channel", default="alpha", choices=("alpha", "stable"))
     parser.add_argument("--platform", dest="plat", default=None)
     parser.add_argument("--gpu-dll", "--gpu-dylib", type=Path, default=None, help="Path to reims_vgpu_c.dll")
+    parser.add_argument("--vgpu-repo", type=Path, help="Local reims-go/reims-vgpu Git repository")
+    parser.add_argument("--vgpu-commit", help="Full clean commit stamped into --gpu-dll")
     parser.add_argument("--gpu-rom", type=Path, default=None, help="Path to ReimsGraphics.rom")
     parser.add_argument(
         "--arm64-restore-exe",
@@ -406,6 +418,8 @@ def main(argv=None) -> int:
         include_source=not args.no_source,
         gpu_dll=args.gpu_dll,
         gpu_rom=args.gpu_rom,
+        vgpu_repo=args.vgpu_repo,
+        vgpu_commit=args.vgpu_commit,
         arm64_restore_exe=args.arm64_restore_exe,
         arm64_assets_dir=args.arm64_assets_dir,
         arm64_graphics_elf=args.arm64_graphics_elf,

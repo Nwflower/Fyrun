@@ -65,6 +65,13 @@ the user at runtime:
   VirGL graphics backend is explicitly requested (or available in automatic
   selection mode).
 
+A Q35 runtime also distributes the x86 guest graphics bundles Graft,
+ReimsGraphics and RgfxGate from the same reims-go/reims-vgpu revision as the
+host DLL. These separate guest components are GPL-2.0-or-later OR
+LGPL-3.0-or-later. See share/x86/SOURCE.txt for the exact source revision,
+share/x86/LICENSE, share/x86/guest/graft/LICENSE and share/x86/LICENSES for
+the notices and terms. The FyRun source archive covers FyRun itself.
+
 ## Clean-Room & External Extension Policy
 
 - Except for the narrow, audited `crates/fyrun-rootstock` crate documented
