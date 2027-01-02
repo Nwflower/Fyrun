@@ -194,10 +194,9 @@ impl State {
             if running {
                 self.regs[STS] &= !0x20;
                 if self.cursor.frames > 0 {
-                    eprintln!(
-                        "HDA DMA: {} frames in {} ms",
+                    h.output.completed(
                         self.cursor.frames,
-                        h.clock.now_ns().saturating_sub(self.cursor.start) / 1_000_000
+                        h.clock.now_ns().saturating_sub(self.cursor.start) / 1_000_000,
                     );
                 }
             } else {

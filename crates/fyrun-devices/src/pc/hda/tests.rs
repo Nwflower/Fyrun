@@ -200,8 +200,18 @@ fn dma_position_completion_wrap_and_resume_without_host() {
     assert_eq!(u32::from_le_bytes(b), 4096);
     assert_eq!(h.r(0x24, 4), GIE | 1);
     assert!(p.irq.load(SeqCst));
+    h.quiesce().unwrap();
+    let mut pending = vec![];
+    h.save_to(&mut pending).unwrap();
+    h.resume().unwrap();
     h.w(0x83, 1, 4);
     assert!(!p.irq.load(SeqCst));
+    h.quiesce().unwrap();
+    h.load_from(1, &mut pending.as_slice()).unwrap();
+    assert!(!p.irq.load(SeqCst));
+    h.resume().unwrap();
+    assert!(p.irq.load(SeqCst));
+    h.w(0x83, 1, 4);
     h.poll().unwrap();
     h.poll().unwrap();
     assert_eq!(h.r(0x84, 4), 0);
@@ -300,4 +310,46 @@ fn unavailable_output_does_not_stall_dma() {
     }
     assert_eq!(h.r(0x84, 4), 0);
     assert!(p.pcm.lock().unwrap().is_empty());
+}
+
+#[test]
+fn stalled_host_accepts_a_whole_chime_but_never_buffers_over_four_seconds() {
+    let (h, p) = rig(true);
+    p.block.store(true, SeqCst);
+    h.start(32768);
+    for _ in 0..180 {
+        h.poll().unwrap();
+    }
+    let chime = 111744 * 4;
+    assert!(h.output.queued_bytes() >= chime);
+    for _ in 0..500 {
+        h.poll().unwrap();
+    }
+    let capacity = 4 * 44100 * 4;
+    assert!((capacity - 3072..=capacity).contains(&h.output.queued_bytes()));
+    h.quiesce().unwrap();
+    assert_eq!(h.output.queued_bytes(), 0);
+    assert!(!p.opened.load(SeqCst));
+}
+
+#[test]
+fn ring_wrap_writes_the_last_response_at_index_zero() {
+    let (h, _) = rig(false);
+    h.w(0x40, 4, 0x1000);
+    h.w(0x50, 4, 0x2000);
+    h.w(0x5a, 2, 0);
+    h.w(0x5c, 1, 3);
+    h.w(0x4c, 1, 2);
+    h.mem
+        .write_gpa(Gpa(0x1000), &0xf0004u32.to_le_bytes())
+        .unwrap();
+    h.w(0x48, 2, 255);
+    assert_eq!(h.r(0x58, 2), 255);
+    assert_eq!(h.r(0x5d, 1), 0);
+    h.w(0x48, 2, 0);
+    assert_eq!(h.r(0x58, 2), 0);
+    assert_eq!(h.r(0x5d, 1), 1);
+    let mut reply = [0; 8];
+    h.mem.read_gpa(Gpa(0x2000), &mut reply).unwrap();
+    assert_eq!(u64::from_le_bytes(reply), 0x10001);
 }

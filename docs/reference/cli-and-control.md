@@ -45,6 +45,8 @@
 - **图形与控制**：`--display <宽x高>`、`--window`、`--native-fullscreen`、`--exit-hotkey`、`--screenshot-out`、`--gpu-dylib`、`--gpu-rom`、`--control`、`--profile`、`--plugin-spec`。
 - **状态与串口**：`--load-state`、`--save-state-on-exit`、`--serial-log`、`--quiet-serial`、`--expect`、`--timeout-secs`。
 
+在 x86-64 上同时指定 `--apple-profile` 和 `--virtio-sound` 时，FyRun 在 `00:1b.0` 提供 ICH9 HD Audio，供 OpenCore 的 AudioDxe 播放启动声。固件控制静音和音量，macOS 26 进入系统后仍通过 VirtIO Sound 播放和录音。挂起时会丢弃宿主尚未播放的启动声。旧版快照若缺少 `ich9-hda` 设备段，恢复时会报错。请用原版本恢复并正常关机，再用新版冷启动。
+
 ### 3.3 `fyrun arm64`
 
 - **引导与平台**：`--image`（别名 `--kernel`）、`--machine-profile <linux-virt|vmapple>`、`--firmware`、`--load-addr`、`--entry`、`--initrd`、`--cmdline`、`--dtb-out`、`--load-blob <路径>@<物理地址>`。

@@ -22,8 +22,11 @@ impl VmStateCodec for HdaController {
     }
     fn resume(&self) -> Result<()> {
         let mut s = lock(&self.state)?;
+        if s.paused {
+            self.irq.set_gsi_level(self.gsi, s.asserted)?;
+        }
         s.paused = false;
-        s.update_irq(self)
+        Ok(())
     }
     fn save_to(&self, w: &mut dyn Write) -> Result<()> {
         let s = lock(&self.state)?;
@@ -95,7 +98,7 @@ impl VmStateCodec for HdaController {
         if !s.paused {
             return Err(bad_state());
         }
-        // The machine restores the aggregate PCI INTx bitmap separately.
+        // Resume reasserts this source after the aggregate PCI INTx restore.
         let mut next = State {
             command,
             bar,

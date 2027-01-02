@@ -13,6 +13,7 @@ use std::{
 struct Queue {
     pcm: VecDeque<u8>,
     format: Option<AudioFormat>,
+    completed: Option<(u64, u64)>,
     reset: bool,
     quit: bool,
 }
@@ -32,6 +33,11 @@ pub(super) struct Playback {
     worker: Option<JoinHandle<()>>,
 }
 impl Playback {
+    #[cfg(test)]
+    pub fn queued_bytes(&self) -> usize {
+        self.shared.lock().pcm.len()
+    }
+
     pub fn new(backend: Option<Arc<dyn AudioBackend>>) -> Result<Self> {
         let shared = Arc::new(Shared::default());
         let worker = if let Some(backend) = backend {
@@ -63,6 +69,11 @@ impl Playback {
         if q.pcm.len() + data.len() <= capacity {
             q.pcm.extend(data);
         }
+        self.shared.changed.notify_one();
+    }
+    // Keep diagnostics off the vCPU too. Only the latest stop is relevant.
+    pub fn completed(&self, frames: u64, ms: u64) {
+        self.shared.lock().completed = Some((frames, ms));
         self.shared.changed.notify_one();
     }
     pub fn reset(&self, wait: bool) {
@@ -103,12 +114,20 @@ fn close(backend: &dyn AudioBackend) {
 }
 
 fn run(shared: &Shared, backend: &dyn AudioBackend) {
+    // Fill most of the 50 ms shared WASAPI buffer before pacing writes.
+    // A single 10 ms period can run dry during a Windows scheduler quantum.
+    const LEAD: Duration = Duration::from_millis(40);
     let mut opened = false;
     let mut unavailable = false;
     let mut next = Instant::now();
     let mut block = Vec::new();
     loop {
         let mut q = shared.lock();
+        if let Some((frames, ms)) = q.completed.take() {
+            drop(q);
+            eprintln!("HDA DMA: {frames} frames in {ms} ms");
+            continue;
+        }
         if q.quit || q.reset {
             let quit = q.quit;
             drop(q);
@@ -161,7 +180,7 @@ fn run(shared: &Shared, backend: &dyn AudioBackend) {
             match backend.open_stream(format) {
                 Ok(()) => {
                     opened = true;
-                    next = Instant::now();
+                    next = Instant::now() - LEAD;
                 }
                 Err(e) => {
                     eprintln!("HDA output unavailable: {e}");
@@ -188,7 +207,7 @@ fn run(shared: &Shared, backend: &dyn AudioBackend) {
                 next = if n == 0 {
                     now + Duration::from_millis(2)
                 } else {
-                    next.max(now - Duration::from_millis(10))
+                    next.max(now - LEAD)
                         + Duration::from_nanos((n as u64 * 1_000_000_000) / rate as u64)
                 };
             }
