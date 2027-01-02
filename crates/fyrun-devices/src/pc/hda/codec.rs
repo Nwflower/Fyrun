@@ -82,10 +82,10 @@ impl Codec {
                 10.0_f32.powf((f32::from(g.min(96)) - 96.0) / 20.0)
             }
         });
-        for (i, s) in bytes.chunks_exact_mut(2).enumerate() {
-            let x = i16::from_le_bytes([s[0], s[1]]);
+        for (i, s) in bytes.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let x = i16::from_le_bytes(*s);
             let channel = i & usize::from(format & 1);
-            s.copy_from_slice(&((f32::from(x) * scale[channel]).round() as i16).to_le_bytes());
+            *s = ((f32::from(x) * scale[channel]).round() as i16).to_le_bytes();
         }
     }
 }

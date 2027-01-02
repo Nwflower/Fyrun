@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::*;
 use fyrun_memory::GuestMemoryManager;
 use fyrun_types::{AudioDirection, AudioFormat, Gpa, MemoryLayout, MsiMessage, VmStateCodec};
@@ -208,7 +209,6 @@ fn dma_position_completion_wrap_and_resume_without_host() {
     assert_eq!(h.r(0x80, 4), 1);
     assert!(!p.irq.load(SeqCst));
     h.quiesce().unwrap();
-    *saved.last_mut().unwrap() = 0;
     let i = saved.len() - 0xa0;
     saved[i] = 0;
     assert!(h.load_from(1, &mut saved.as_slice()).is_err());
@@ -230,6 +230,47 @@ fn invalid_bdl_stops_with_descriptor_error() {
         assert!(p.irq.load(SeqCst));
         assert_eq!(h.r(0x84, 4), 0);
     }
+}
+
+#[test]
+fn bdl_count_and_position_faults_stop_dma() {
+    for (reg, value) in [
+        (0x8c, 0),
+        (0x8c, 255),
+        (0x98, 0xffff_ff80),
+        (0x70, 0xfff0_0001),
+    ] {
+        let (h, _) = rig(false);
+        h.start(1024);
+        h.w(0x80, 1, 0);
+        h.w(reg, 4, value);
+        h.w(0x80, 1, 0x1e);
+        h.poll().unwrap();
+        if value == 255 {
+            h.poll().unwrap();
+        }
+        assert_eq!(h.r(0x83, 1) & 16, 16);
+        assert_eq!(h.r(0x80, 1) & 2, 0);
+    }
+}
+
+#[test]
+fn codec_respects_routing_attenuation_and_mute() {
+    let mut codec = Codec::default();
+    for cmd in [
+        0x0022_4011,
+        0x0027_0610,
+        0x0037_0740,
+        0x0023_a04c,
+        0x0023_9080,
+    ] {
+        codec.verb(cmd);
+    }
+    let mut frame = [0x10, 0x27, 0x10, 0x27];
+    codec.amplify(1, 0x4011, &mut frame);
+    assert_eq!(frame, [0xe8, 3, 0, 0]);
+    codec.amplify(2, 0x4011, &mut frame);
+    assert_eq!(frame, [0; 4]);
 }
 #[test]
 fn short_writes_finish_after_stop_and_reset_discards_blocked_audio() {
