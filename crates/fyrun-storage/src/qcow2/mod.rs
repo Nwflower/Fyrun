@@ -45,12 +45,13 @@ struct State {
 pub enum BackingPolicy {
     #[default]
     OverlayDirectory,
-    WithinRoot(PathBuf),
+    /// Every image of the chain must lie inside one of these directories.
+    WithinRoots(Vec<PathBuf>),
 }
 
 #[derive(Default)]
 pub(crate) struct Chain {
-    pub root: Option<PathBuf>,
+    pub roots: Option<Vec<PathBuf>>,
     pub offline: bool,
     pub paths: Vec<PathBuf>,
     index_bytes: usize,
@@ -111,19 +112,21 @@ impl Qcow2Backend {
         Self::open(path.as_ref(), writable, 64, &mut chain)
     }
 
-    /// Opt in to parent components only within a caller-selected canonical root.
+    /// Opt in to parent components only within caller-selected canonical roots.
     pub fn open_with_backing_policy(
         path: impl AsRef<Path>,
         writable: bool,
         policy: BackingPolicy,
     ) -> Result<Self, VmmError> {
         let mut chain = Chain::default();
-        if let BackingPolicy::WithinRoot(root) = policy {
-            let root = root.canonicalize().map_err(io_error)?;
-            if !root.is_dir() {
-                return Err(invalid("backing root must be a directory"));
+        if let BackingPolicy::WithinRoots(mut roots) = policy {
+            for root in &mut roots {
+                *root = root.canonicalize().map_err(io_error)?;
+                if !root.is_dir() {
+                    return Err(invalid("backing root must be a directory"));
+                }
             }
-            chain.root = Some(root);
+            chain.roots = Some(roots);
         }
         Self::open(path.as_ref(), writable, 64, &mut chain)
     }
@@ -136,9 +139,9 @@ impl Qcow2Backend {
     ) -> Result<Self, VmmError> {
         let absolute = path.canonicalize().map_err(io_error)?;
         if chain
-            .root
+            .roots
             .as_ref()
-            .is_some_and(|root| !absolute.starts_with(root))
+            .is_some_and(|roots| !roots.iter().any(|root| absolute.starts_with(root)))
         {
             return Err(invalid("image outside permitted backing root"));
         }

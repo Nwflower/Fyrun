@@ -131,11 +131,11 @@ impl super::device_options::Disk<'_> {
             (DiskFormat::RawSparse, true) => Arc::new(RawImageBackend::open_read_only(p, 512)?),
             (DiskFormat::RawSparse, false) => Arc::new(RawImageBackend::open_read_write(p, 512)?),
             (DiskFormat::Qcow2V3, ro) => {
-                let policy = opts
-                    .backing_root
-                    .clone()
-                    .map(BackingPolicy::WithinRoot)
-                    .unwrap_or_default();
+                let policy = if opts.backing_roots.is_empty() {
+                    BackingPolicy::default()
+                } else {
+                    BackingPolicy::WithinRoots(opts.backing_roots.clone())
+                };
                 Arc::new(Qcow2Backend::open_with_backing_policy(p, !ro, policy)?)
             }
         })

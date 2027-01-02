@@ -61,17 +61,17 @@ pub(crate) fn open_backing(
     format: Option<DiskFormat>,
     chain: &mut Chain,
 ) -> Result<Box<dyn super::Mapped>, VmmError> {
-    backing_name(name, chain.root.is_some())?;
+    backing_name(name, chain.roots.is_some())?;
     let parent = overlay
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let root = match &chain.root {
-        Some(root) => root.clone(),
-        None => parent.canonicalize().map_err(io_error)?,
-    };
     let path = parent.join(name).canonicalize().map_err(io_error)?;
-    if !path.starts_with(root) || !path.metadata().map_err(io_error)?.is_file() {
+    let permitted = match &chain.roots {
+        Some(roots) => roots.iter().any(|root| path.starts_with(root)),
+        None => path.starts_with(parent.canonicalize().map_err(io_error)?),
+    };
+    if !permitted || !path.metadata().map_err(io_error)?.is_file() {
         return Err(invalid(
             "backing must be a regular file inside the permitted directory",
         ));

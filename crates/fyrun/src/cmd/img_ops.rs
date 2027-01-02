@@ -15,8 +15,8 @@ use std::{fs, path::Path};
 use std::{fs::File, io::Read};
 
 /// The storage create API always enforces OverlayDirectory. Validate the base
-/// with WithinRoot, then set the backing metadata on an unpublished empty image.
-/// Opening the staged overlay itself with WithinRoot would also constrain its path.
+/// with WithinRoots, then set the backing metadata on an unpublished empty image.
+/// Opening the staged overlay itself with WithinRoots would also constrain its path.
 pub(super) fn create_rooted(
     dst: &Path,
     size: u64,
@@ -51,7 +51,7 @@ pub(super) fn create_rooted(
                     Qcow2Backend::open_with_backing_policy(
                         &path,
                         false,
-                        BackingPolicy::WithinRoot(root.clone()),
+                        BackingPolicy::WithinRoots(vec![root.clone()]),
                     )
                     .map_err(|e| at("backing", &path, e))?;
                 }

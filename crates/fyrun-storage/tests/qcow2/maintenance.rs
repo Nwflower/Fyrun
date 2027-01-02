@@ -134,11 +134,23 @@ fn explicit_root_controls_every_hop() {
     assert!(Disk::open_read_only(&path).is_err());
     assert!(Disk::open_read_write(&path).is_err());
     assert!(inspect_image(&path).is_err());
-    let open =
-        || Disk::open_with_backing_policy(&path, true, BackingPolicy::WithinRoot(root.clone()));
+    let open = || {
+        Disk::open_with_backing_policy(&path, true, BackingPolicy::WithinRoots(vec![root.clone()]))
+    };
     sector(&open().unwrap(), 0, 5);
     Disk::rebase_backing(&middle, Some("../outside"), Some("raw")).unwrap();
     assert!(open().is_err());
+    let other = tmp.0.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("base"), [7; 512]).unwrap();
+    Disk::rebase_backing(&middle, Some("../other/base"), Some("raw")).unwrap();
+    assert!(open().is_err());
+    let roots = |roots: &[&std::path::Path]| {
+        let roots = roots.iter().map(|root| root.to_path_buf()).collect();
+        Disk::open_with_backing_policy(&path, true, BackingPolicy::WithinRoots(roots))
+    };
+    sector(&roots(&[&root, &other]).unwrap(), 0, 7);
+    assert!(roots(&[&other]).is_err());
     Disk::rebase_backing(&middle, Some("vm/overlay"), Some("qcow2")).unwrap();
     assert!(open().is_err());
 }

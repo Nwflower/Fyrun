@@ -6,7 +6,7 @@ use fyrun_host::{
 use std::path::Path;
 
 pub const HELP: &str = r"  --net-mode nat|switch:<addr>[:nat]|bridge:<iface>  VirtIO Ethernet
-  --backing-root <dir>   Restrict QCOW2 backing files to this canonical directory
+  --backing-root <dir>   Restrict QCOW2 disks and backing files to this directory (repeatable)
   --usb-uac              USB Audio Class 2 playback and capture
   --usb-trackpad         USB multi-touch trackpad
   --usb-cable <addr>     Pair xHCI with a gadget via hub usb-cable
@@ -19,7 +19,7 @@ pub const HELP: &str = r"  --net-mode nat|switch:<addr>[:nat]|bridge:<iface>  Vi
 
 #[derive(Default)]
 pub struct Options<'a> {
-    pub backing_root: Option<std::path::PathBuf>,
+    pub backing_roots: Vec<std::path::PathBuf>,
     pub network: Option<HostNetConfig>,
     pub net_mac: Option<[u8; 6]>,
     pub uac: bool,
@@ -127,7 +127,7 @@ impl<'a> Options<'a> {
                 if !dir.is_dir() {
                     return Err("--backing-root requires a directory".into());
                 }
-                self.backing_root = Some(dir);
+                self.backing_roots.push(dir);
             }
             "--usb-uac" => self.uac = true,
             "--usb-trackpad" => self.trackpad = true,

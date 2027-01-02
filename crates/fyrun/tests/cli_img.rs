@@ -370,7 +370,7 @@ fn explicit_backing_root_allows_external_overlay_and_confines_base() {
     create(&["--backing", b, "--backing-root", root, d, "1M"], 0);
     assert_eq!(info_json(&dst)["backing_file"], b);
     run(0, &["img", "check", d]);
-    let policy = BackingPolicy::WithinRoot(tmp.to_owned());
+    let policy = BackingPolicy::WithinRoots(vec![tmp.to_owned()]);
     let disk = Qcow2Backend::open_with_backing_policy(d, false, policy).unwrap();
     let mut read = vec![0; bytes.len()];
     disk.read_at(0, &mut read).unwrap();
