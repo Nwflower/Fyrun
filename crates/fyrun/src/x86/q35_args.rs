@@ -177,7 +177,9 @@ fn parse(args: &[String]) -> Result<Args<'_>, String> {
     let mut seen = HashSet::new();
     let mut it = args.iter().map(String::as_str);
     while let Some(flag) = it.next() {
-        if !seen.insert(flag) && !matches!(flag, "--port-forward" | "--nvme-extra") {
+        if !seen.insert(flag)
+            && !matches!(flag, "--port-forward" | "--nvme-extra" | "--backing-root")
+        {
             return Err(format!("duplicate run option: {flag}"));
         }
         let mut value = || {

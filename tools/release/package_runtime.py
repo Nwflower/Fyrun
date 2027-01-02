@@ -322,14 +322,16 @@ def package_runtime(
 
     archive_sha = sha256_file(archive_path)
     (out_dir / f"{archive_name}.sha256").write_text(
-        f"{archive_sha}  {archive_name}\n", encoding="utf-8"
+        f"{archive_sha}  {archive_name}\n", encoding="utf-8", newline="\n"
     )
     sums = [f"{archive_sha}  {archive_name}"]
     source_path = None
     if include_source:
         source_path = build_source_archive(repo_root, out_dir / source_name, commit)
         sums.append(f"{sha256_file(source_path)}  {source_name}")
-    (out_dir / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    (out_dir / "SHA256SUMS.txt").write_text(
+        "\n".join(sums) + "\n", encoding="utf-8", newline="\n"
+    )
     return {
         "archive": str(archive_path),
         "archive_sha256": archive_sha,

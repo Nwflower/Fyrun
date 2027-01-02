@@ -103,3 +103,16 @@ fn extra_disks_keep_order_and_check_every_pair() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn backing_root_repeats_in_order() -> Result<(), Box<dyn std::error::Error>> {
+    let roots = [std::env::temp_dir(), std::env::current_dir()?];
+    let mut raw = ["--kernel", "k"].map(String::from).to_vec();
+    let mut want = Vec::new();
+    for root in roots {
+        raw.extend(["--backing-root".into(), root.to_string_lossy().into_owned()]);
+        want.push(root.canonicalize()?);
+    }
+    assert_eq!(parse(&raw)?.devices.backing_roots, want);
+    Ok(())
+}

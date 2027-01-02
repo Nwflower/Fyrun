@@ -215,6 +215,7 @@ fn parse(args: &[String]) -> Result<Option<Arm64Args<'_>>, String> {
         "--xnu-trustcache",
         "--trace-pc",
         "--port-forward",
+        "--backing-root",
     ];
     let mut it = args.iter().map(String::as_str);
     while let Some(flag) = it.next() {
@@ -504,6 +505,18 @@ mod tests {
             assert_eq!(a.realtime, realtime, "{flags}");
         }
     }
+    #[test]
+    fn backing_root_repeats_in_order() {
+        let roots = [std::env::temp_dir(), std::env::current_dir().unwrap()];
+        let mut raw = flags("");
+        for root in &roots {
+            raw.extend(["--backing-root".into(), root.to_str().unwrap().to_owned()]);
+        }
+        let want = roots.map(|root| root.canonicalize().unwrap());
+        let a = parse(&raw).unwrap().unwrap();
+        assert_eq!(a.devices.backing_roots, want);
+    }
+
     #[test]
     fn boot_conflicts_precede_firmware_io() {
         let args = ["--image", "kernel", "--firmware", "missing"].map(String::from);

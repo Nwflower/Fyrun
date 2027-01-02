@@ -151,6 +151,12 @@ fn explicit_root_controls_every_hop() {
     };
     sector(&roots(&[&root, &other]).unwrap(), 0, 7);
     assert!(roots(&[&other]).is_err());
+    fs::remove_file(other.join("base")).unwrap();
+    let missing = roots(&[&root, &other]).err().unwrap().to_string();
+    assert!(
+        missing.contains("other") && missing.contains("base"),
+        "{missing}"
+    );
     Disk::rebase_backing(&middle, Some("vm/overlay"), Some("qcow2")).unwrap();
     assert!(open().is_err());
 }

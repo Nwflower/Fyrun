@@ -66,7 +66,10 @@ pub(crate) fn open_backing(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let path = parent.join(name).canonicalize().map_err(io_error)?;
+    let path = parent.join(name);
+    let path = path
+        .canonicalize()
+        .map_err(|e| invalid(&format!("backing {}: {e}", path.display())))?;
     let permitted = match &chain.roots {
         Some(roots) => roots.iter().any(|root| path.starts_with(root)),
         None => path.starts_with(parent.canonicalize().map_err(io_error)?),
