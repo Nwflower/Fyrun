@@ -147,6 +147,15 @@ impl Rings {
         ] {
             write(m, base(Xhci) + reg, val as u32);
         }
+        hc.advance_microframes(USB2_RESET_MICROFRAMES).unwrap();
+        for &port in ports {
+            write(m, base(Xhci) + PORTSC + 16 * u64::from(port - 1), PRC);
+        }
+        write(m, base(Xhci) + USBCMD, 0);
+        write(m, base(Xhci) + USBSTS, 24);
+        write(m, base(Xhci) + INTR + 16, ERST as u32);
+        write(m, base(Xhci) + INTR + 24, EVENTS as u32);
+        write(m, base(Xhci) + USBCMD, 5);
         Self {
             event: EVENTS,
             cmd: COMMAND,

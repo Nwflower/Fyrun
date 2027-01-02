@@ -170,12 +170,36 @@ fn bounded_waiting_queue_and_maximum_acl() {
     assert!(b.input.lock().unwrap().is_empty())
 }
 #[test]
+fn repeated_port_reset_reaches_the_bluetooth_backend_once() {
+    let (d, b) = pair();
+    let (h, f) = new();
+    init(&h, &f);
+    h.attach_bluetooth(8, d).unwrap();
+    write(&h, P8, 16 | CSC);
+    h.advance_microframes(399).unwrap();
+    // The x86 guest issued a burst of 67 resets before reading descriptors.
+    for _ in 1..67 {
+        write(&h, P8, 16);
+    }
+    assert_eq!(b.resets.load(SeqCst), 1);
+    assert!(h.check_save_ready().is_err());
+    assert!(h.quiesce().is_err());
+    h.advance_microframes(1).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), PRC | 2);
+    h.check_save_ready().unwrap();
+    h.quiesce().unwrap();
+    h.resume().unwrap();
+    write(&h, P8, 16 | PRC);
+    assert_eq!(b.resets.load(SeqCst), 2);
+}
+
+#[test]
 fn real_xhci_enumeration_command_event_and_acl_trbs() {
     let (d, b) = pair();
     let (h, f) = new();
     h.attach_bluetooth(8, d).unwrap();
     write(&h, P8, 16 | CSC);
-    init(&h, &f);
+    reset_p8(&h, &f);
     f.set_address();
     f.trb(CMD, 0, 0, kind(9));
     f.trb(CMD + 16, IN, 0, kind(11) | SLOT);

@@ -1,6 +1,6 @@
 use fyrun_devices::{
     PciSlot,
-    usb::regs::*,
+    usb::{XhciController, regs::*},
     virtio::NetBackend,
     wireless::{BtBackend, WirelessState, WlanBackend, awdl, wire},
 };
@@ -57,6 +57,7 @@ fn wait(mut f: impl FnMut() -> bool) {
 }
 struct Vm {
     m: Machine,
+    hc: Arc<XhciController>,
     hv: Arc<MockHypervisorVm>,
 }
 impl Vm {
@@ -68,10 +69,11 @@ impl Vm {
         )
         .unwrap();
         let hv = Arc::new(MockHypervisorVm::default());
-        let m = Machine::new(t, hv.clone(), Boot::Manual).unwrap();
+        let mut m = Machine::new(t, hv.clone(), Boot::Manual).unwrap();
+        let hc = m.attach_xhci().unwrap();
         let peer = WirelessBusPeer::connect(addr, identity(n)).unwrap();
         let m = MachineBuilder::new(m).wireless(peer, None).unwrap().build();
-        let vm = Self { m, hv };
+        let vm = Self { m, hc, hv };
         assert_eq!(vm.read(CFG), 0x5248_1234);
         assert_eq!(vm.read(CFG + 0x40), 0x11);
         vm.write(CFG + 16, u32::MAX);
@@ -134,6 +136,17 @@ impl Vm {
             );
         }
         self.write(USB + CONFIG, 64);
+        self.write(USB + USBCMD, 5);
+        self.hc.advance_microframes(USB2_RESET_MICROFRAMES).unwrap();
+        self.write(port, PRC);
+        self.write(USB + USBCMD, 0);
+        self.write(USB + USBSTS, 24);
+        for (off, v) in [(INTR + 16, 0x2000u64), (INTR + 24, 0x3000)] {
+            assert_eq!(
+                self.m.bus().mmio_write(Gpa(USB + off), &v.to_le_bytes()),
+                Handled
+            );
+        }
         self.write(USB + USBCMD, 5);
         self.word(0x4008, 0x6000);
         self.word(0x5004, 3);

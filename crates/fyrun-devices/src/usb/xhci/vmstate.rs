@@ -18,7 +18,7 @@ fn ensure(valid: bool) -> Result<()> {
 }
 
 impl Engine {
-    fn check_topology(&self) -> Result<()> {
+    fn check_ports(&self) -> Result<()> {
         if self
             .devices
             .iter()
@@ -28,10 +28,13 @@ impl Engine {
                 "detach USB passthrough before saving".into(),
             ));
         }
+        if self.reset_remaining.iter().any(|&n| n != 0) {
+            return Err(busy());
+        }
         Ok(())
     }
     fn ready(&self) -> Result<()> {
-        self.check_topology()?;
+        self.check_ports()?;
         for bt in self.bluetooth() {
             bt.check_save_ready()?
         }
@@ -70,7 +73,7 @@ impl Engine {
         }
         for (p, d) in self.devices.iter().enumerate() {
             let sc = r.ports[p][0];
-            ensure((sc & 1 != 0) == d.is_some())?;
+            ensure(sc & super::regs::PR == 0 && (sc & 1 != 0) == d.is_some())?;
             if let Some(d) = d {
                 ensure(p >= 7 && sc >> 10 & 15 == 1)?;
                 let hid = match d {
@@ -178,7 +181,7 @@ impl VmStateCodec for XhciController {
         let adapters = {
             let state = self.drained()?;
             let engine = state.engine.as_ref().ok_or_else(busy)?;
-            engine.check_topology()?;
+            engine.check_ports()?;
             engine
                 .bluetooth()
                 .map(|bt| bt.adapter())

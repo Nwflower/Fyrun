@@ -107,7 +107,7 @@ impl HdaController {
         }
         for i in 0..2 {
             let mut b = [0; 16];
-            b[..8].copy_from_slice(&(0x4000u64 + i * 0x10000).to_le_bytes());
+            b[..8].copy_from_slice(&(0x4000u64 + i * 0x40000).to_le_bytes());
             b[8..12].copy_from_slice(&size.to_le_bytes());
             b[12] = 1;
             self.mem.write_gpa(Gpa(0x1000 + 16 * i), &b).unwrap();
@@ -305,11 +305,71 @@ fn unavailable_output_does_not_stall_dma() {
     h.start(1024);
     h.poll().unwrap();
     wait(|| p.opened.load(SeqCst));
-    for _ in 0..1001 {
+    for tick in 1..=1001 {
+        p.ns.store(tick * 10_000_000, SeqCst);
         h.poll().unwrap();
     }
     assert_eq!(h.r(0x84, 4), 0);
     assert!(p.pcm.lock().unwrap().is_empty());
+}
+
+#[test]
+fn late_stop_does_not_replay_the_first_period() {
+    // Two IOC periods, as programmed by AudioDxe.
+    let mut counts = vec![];
+    for delay in [0, 1, 10, 44, 100, 500] {
+        let (h, p) = rig(true);
+        p.block.store(true, SeqCst);
+        h.mem.write_gpa(Gpa(0x4000), &vec![45; 262144]).unwrap();
+        h.start(262144);
+        for tick in 1..=186 + delay {
+            p.ns.store(tick * 1_000_000, SeqCst);
+            h.poll().unwrap();
+            if tick == 93 {
+                assert_eq!(h.r(0x84, 4), 262144);
+                h.w(0x83, 1, 4);
+            }
+        }
+        h.w(0x80, 1, 0);
+        counts.push(h.output.queued_bytes() / 4);
+    }
+    assert_eq!(counts, [131072; 6]);
+}
+
+#[test]
+fn acknowledged_wrap_plays_the_full_tail_then_the_refilled_period() {
+    let (h, p) = rig(true);
+    h.start(8192);
+    for (addr, value) in [(0x4000, 45), (0x44000, 37), (0x4000, 21)] {
+        h.mem.write_gpa(Gpa(addr), &[value; 8192]).unwrap();
+        h.w(0x83, 1, 4);
+        for _ in 0..3 {
+            h.poll().unwrap();
+        }
+        assert!(p.irq.load(SeqCst));
+    }
+    h.w(0x80, 1, 0);
+    wait(|| p.pcm.lock().unwrap().len() == 3 * 8192);
+    assert_eq!(
+        *p.pcm.lock().unwrap(),
+        [[45; 8192], [37; 8192], [21; 8192]].concat()
+    );
+}
+
+#[test]
+fn polling_without_ack_advances_at_the_mixer_clock() {
+    let (h, p) = rig(false);
+    h.start(32768);
+    for _ in 0..100 {
+        h.poll().unwrap();
+    }
+    assert_eq!(h.r(0x84, 4), 32768);
+    for tick in 1..=500 {
+        p.ns.store(tick * 1_000_000, SeqCst);
+        h.poll().unwrap();
+    }
+    assert_eq!(h.r(0x84, 4), (540 * 44100 / 1000 * 4) % 65536);
+    assert!(p.irq.load(SeqCst));
 }
 
 #[test]
@@ -319,11 +379,13 @@ fn stalled_host_accepts_a_whole_chime_but_never_buffers_over_four_seconds() {
     h.start(32768);
     for _ in 0..180 {
         h.poll().unwrap();
+        h.w(0x83, 1, 4);
     }
     let chime = 111744 * 4;
     assert!(h.output.queued_bytes() >= chime);
     for _ in 0..500 {
         h.poll().unwrap();
+        h.w(0x83, 1, 4);
     }
     let capacity = 4 * 44100 * 4;
     assert!((capacity - 3072..=capacity).contains(&h.output.queued_bytes()));

@@ -305,9 +305,20 @@ impl Engine {
         if self.room(hc, target)? {
             return self.publish(hc, target, t);
         }
+        // A full ring can delay port notifications past a PORTSC clear
+        // and another change. The unpublished TRB names only the port;
+        // the driver will read its current status. Never merge completions.
+        if t.kind() == 34
+            && self.events.iter().any(|post| {
+                usize::from(post.target) == target && post.trb.kind() == 34 && post.trb.ptr == t.ptr
+            })
+        {
+            return Ok(());
+        }
         // A single completed TD may post multiple events. Preserve its tail
         // and asynchronous port changes without replaying the USB transaction.
         if self.events.len() >= MAX_BACKLOG {
+            self.dump_backlog(target, t);
             return Err(fault("event backlog full"));
         }
         self.events.push_back(Posted {
@@ -315,6 +326,56 @@ impl Engine {
             trb: t,
         });
         Ok(())
+    }
+    #[cold]
+    fn dump_backlog(&self, target: usize, incoming: Trb) {
+        use std::collections::BTreeMap;
+        let r = &self.regs;
+        let mut counts = BTreeMap::new();
+        for post in &self.events {
+            let t = post.trb;
+            let id = if t.kind() == 34 {
+                (t.ptr >> 24) as u8
+            } else {
+                (t.flags >> 24) as u8
+            };
+            *counts
+                .entry((post.target, t.kind(), id, t.status >> 24))
+                .or_insert(0) += 1;
+        }
+        eprintln!(
+            "xHCI backlog (intr,type,port/slot,cc)={counts:?} blocked={:?} incoming={target}/{}/{:#x}/{:#x}/{:#x} USBCMD={:#x} USBSTS={:#x} MF={} MSI-X={:#x} PBA={:#x} INTx={} PORTSC={:x?}",
+            self.blocked,
+            incoming.kind(),
+            incoming.ptr,
+            incoming.status,
+            incoming.flags,
+            r.cmd,
+            r.sts,
+            r.mf,
+            r.pci.msix,
+            r.pba,
+            r.pci.asserted,
+            r.ports.map(|p| p[0]),
+        );
+        for (n, i) in r.intrs.iter().enumerate() {
+            if i.size != 0 || self.blocked == Some(n as u8) {
+                eprintln!(
+                    "xHCI intr={n} ERDP={:#x} EHB={} IMAN={:#x} IMOD={:#x} enqueue={:#x} segment={:#x}+{}/{} cycle={} pending={} mask={}",
+                    i.erdp,
+                    i.erdp & 8 != 0,
+                    i.iman,
+                    i.imod,
+                    i.enqueue(),
+                    i.base,
+                    i.index,
+                    i.count,
+                    i.cycle,
+                    i.pending,
+                    i.vector[3] & 1,
+                );
+            }
+        }
     }
     pub(super) fn resume_events(&mut self, hc: &XhciController) -> Result<()> {
         if self.regs.cmd & 1 == 0 || !self.regs.pci.bus_master_enabled() {

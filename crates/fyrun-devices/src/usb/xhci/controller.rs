@@ -46,6 +46,7 @@ pub(in crate::usb) struct Engine {
     pub events: VecDeque<super::event::Posted>,
     pub slots: [Option<Box<Slot>>; 64],
     pub devices: [Option<Device>; 14],
+    pub reset_remaining: [u32; 14],
 }
 impl Default for Engine {
     fn default() -> Self {
@@ -58,6 +59,7 @@ impl Default for Engine {
             events: VecDeque::with_capacity(super::event::MAX_BACKLOG),
             slots: std::array::from_fn(|_| None),
             devices: std::array::from_fn(|_| None),
+            reset_remaining: [0; 14],
         }
     }
 }
@@ -75,6 +77,7 @@ impl Engine {
         self.blocked = None;
         self.events.clear();
         self.slots.fill_with(|| None);
+        self.reset_remaining = [0; 14];
         let mut result = Ok(());
         for (p, d) in self.devices.iter_mut().enumerate() {
             if let Some(d) = d {
@@ -372,6 +375,7 @@ impl XhciController {
                 .and_then(|()| backend.unplug())
                 .map_err(|_| fault("unplug failed"))?;
             s.devices[p] = None;
+            s.reset_remaining[p] = 0;
             hc.keyboard_ports.fetch_and(!(1u16 << p), Ordering::Release);
             s.regs.ports[p] = [EMPTY, 0];
             for slot in s
@@ -439,6 +443,14 @@ impl XhciController {
             }
             s.resume_commands(hc)?;
             for p in 0..14 {
+                if s.reset_remaining[p] > 0 {
+                    s.reset_remaining[p] = s.reset_remaining[p].saturating_sub(frames);
+                    if s.reset_remaining[p] == 0 {
+                        s.regs.ports[p][0] = (s.regs.ports[p][0] & !(0x1e0 | PR)) | 2;
+                        s.change(hc, p, PRC)?;
+                    }
+                    continue;
+                }
                 if let Some(device) = &mut s.devices[p] {
                     device.advance(frames);
                     // Poll each waiting endpoint once per tick, including

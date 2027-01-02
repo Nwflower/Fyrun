@@ -53,6 +53,26 @@ impl State {
             bits_per_sample: 16,
         };
         let frame = u32::from(format.channels) * 2;
+        let rate = format.sample_rate_hz;
+        let speed = if self.cursor.frames < u64::from(rate) * 4 {
+            16
+        } else {
+            1
+        };
+        let mut budget = rate * speed / 1000;
+        // BCIS is sticky. While the previous completion is outstanding,
+        // accelerated DMA could lap the driver and replay an unrefilled
+        // period before it can clear RUN. Only fetch what the mixer needs
+        // in real time until W1C. Position-only drivers still make progress.
+        if self.regs[STS] & BCIS != 0 {
+            let elapsed = h.clock.now_ns().saturating_sub(self.cursor.start);
+            let ms = elapsed / 1_000_000 + playback::LEAD.as_millis() as u64;
+            let due = ms * u64::from(rate) / 1000;
+            budget = u64::from(budget).min(due.saturating_sub(self.cursor.frames)) as u32;
+            if budget == 0 {
+                return Some(());
+            }
+        }
         let last = self.regs[SD + 12];
         let index = self.cursor.index;
         if last == 0 || index > last {
@@ -79,13 +99,7 @@ impl State {
         }
         // One bounded service slice per 1 ms tick. Do not cross a BDLE in
         // the same tick: the firmware polls BCIS to refill the other half.
-        let rate = format.sample_rate_hz;
-        let speed = if self.cursor.frames < u64::from(rate) * 4 {
-            16
-        } else {
-            1
-        };
-        let n = remaining.min(frame * (rate * speed / 1000));
+        let n = remaining.min(frame * budget);
         let mut buf = [0; 48 * 16 * 4];
         let pcm = &mut buf[..n as usize];
         h.mem.read_gpa(Gpa(addr + u64::from(offset)), pcm).ok()?;
