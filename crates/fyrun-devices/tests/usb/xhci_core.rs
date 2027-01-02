@@ -1,6 +1,64 @@
 use super::support::*;
 
 #[test]
+fn repeated_usb2_reset_during_interrupt_delay() {
+    let (h, f) = new();
+    h.attach_keyboard(8).unwrap();
+    init(&h, &f);
+    write(&h, P8, CSC | 16);
+    // While the consumer is descheduled, a reset request can be retried
+    // with change bits echoed back. Neither ERDP nor EHB advances.
+    for _ in 0..600 {
+        write(&h, P8, PRC | 16);
+    }
+    h.advance_microframes(400).unwrap();
+    assert_eq!(read(&h, P8) & (PRC | 19), PRC | 3);
+    assert_eq!(f.event(0), kind(34));
+    assert_eq!(f.event(1), 0);
+}
+
+#[test]
+fn port_changes_are_edge_triggered_across_all_change_bits() {
+    let (h, f) = new();
+    init(&h, &f);
+    h.attach_keyboard(8).unwrap();
+    write(&h, P8, 16);
+    h.advance_microframes(400).unwrap();
+    assert_eq!(read(&h, P8) & (CSC | PRC), CSC | PRC);
+    assert_eq!(f.event(0), kind(34));
+    assert_eq!(f.event(1), 0);
+    write(&h, P8, CSC | PRC | 16);
+    h.advance_microframes(400).unwrap();
+    assert_eq!(f.event(1), kind(34));
+}
+
+#[test]
+fn full_ring_keeps_one_unpublished_change_per_port_and_rearms_after_drain() {
+    let (h, f) = new();
+    init(&h, &f);
+    for n in 0..62 {
+        f.trb(CMD + 16 * n, 0, 0, kind(23));
+    }
+    write(&h, DB, 0);
+    h.attach_keyboard(8).unwrap();
+    assert_eq!(f.cc(62), 21);
+    h.attach_tablet(9).unwrap();
+    for _ in 0..600 {
+        write(&h, P8, CSC | PRC | 16);
+        h.advance_microframes(400).unwrap();
+    }
+    assert_eq!(f.event(63), 0);
+    ptr(&h, INTR + 24, EVENTS + 63 * 16 + 8);
+    assert_eq!(f.qword(EVENTS + 63 * 16), 8 << 24);
+    assert_eq!(f.qword(EVENTS), 9 << 24);
+    assert_eq!(f.event(1), kind(33));
+    write(&h, P8, PRC | 16);
+    h.advance_microframes(400).unwrap();
+    assert_eq!(f.qword(EVENTS + 16), 8 << 24);
+    assert_eq!(f.event(1), 34 << 10);
+}
+
+#[test]
 fn pci_identity_sizing_caps_and_decode() {
     let (h, _) = new();
     assert_eq!(h.device_kind(), "xhci");
@@ -41,6 +99,7 @@ fn init_hotplug_port_reset_and_hcrst() {
     assert_eq!(f.event(0), kind(34));
     assert_eq!(read(&h, USBSTS) & 24, 24);
     write(&h, P8, CSC | 16);
+    h.advance_microframes(400).unwrap();
     assert_eq!(read(&h, P8) & (PRC | CSC | 3), PRC | 3);
     assert_eq!(f.event(1), kind(34));
     write(&h, P8, PRC);
@@ -73,6 +132,78 @@ fn superspeed_warm_reset_and_connector_exclusion() {
     assert_eq!(read(&h, PORTSC) & (WRC | PRC | CSC), WRC | PRC);
     write(&h, PORTSC, WRC | PRC);
     assert_eq!(read(&h, PORTSC) & (WRC | PRC), 0);
+}
+
+#[test]
+fn usb2_port_reset_holds_pr_until_duration_elapses() {
+    let (h, f) = new();
+    init(&h, &f);
+    h.attach_keyboard(8).unwrap();
+    write(&h, P8, CSC);
+    // Start USB2 reset: PR must remain 1, PED=0, PRC=0 until T_DRST elapses.
+    write(&h, P8, 16);
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), 16);
+    // Re-writing PR while resetting must not finish early or emit PRC.
+    write(&h, P8, 16);
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), 16);
+    h.advance_microframes(399).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), 16);
+    // On reaching 50 ms (400 microframes), PR clears, PED=1, PRC=1, PSC event fires.
+    h.advance_microframes(1).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), PRC | 2);
+    assert_eq!(f.event(1), kind(34));
+    assert_eq!(f.qword(EVENTS + 16), 8 << 24);
+}
+
+#[test]
+fn usb2_port_reset_cancelled_on_unplug_and_hcrst_and_paused_while_stopped() {
+    // 1. Unplug mid-reset clears reset_remaining and emits no stale PRC after reattach.
+    let (h, f) = new();
+    init(&h, &f);
+    h.attach_keyboard(8).unwrap();
+    write(&h, P8, CSC);
+    write(&h, P8, 16);
+    assert_eq!(read(&h, P8) & 16, 16);
+    h.unplug(8).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 3), 0);
+    write(&h, P8, CSC);
+    h.attach_keyboard(8).unwrap();
+    write(&h, P8, CSC);
+    h.advance_microframes(400).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 3), 1);
+
+    // 2. HCRST mid-reset clears reset_remaining; no stale PRC after restarting controller.
+    let (h, f) = new();
+    init(&h, &f);
+    h.attach_keyboard(8).unwrap();
+    write(&h, P8, CSC);
+    write(&h, P8, 16);
+    assert_eq!(read(&h, P8) & 16, 16);
+    write(&h, USBCMD, 2);
+    assert_eq!(read(&h, P8) & (16 | PRC | 3), 1);
+    init(&h, &f);
+    write(&h, P8, CSC);
+    h.advance_microframes(400).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 3), 1);
+
+    // 3. Stopping the controller (RS=0) freezes pending USB2 reset until RS=1 resumes.
+    let (h, f) = new();
+    init(&h, &f);
+    h.attach_keyboard(8).unwrap();
+    write(&h, P8, CSC);
+    write(&h, P8, 16);
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), 16);
+    write(&h, USBCMD, 0);
+    h.advance_microframes(400).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), 16);
+    assert_eq!(f.event(1), 0);
+    write(&h, USBCMD, 5);
+    h.advance_microframes(399).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), 16);
+    h.advance_microframes(1).unwrap();
+    assert_eq!(read(&h, P8) & (16 | PRC | 2), PRC | 2);
+    assert_eq!(f.event(1), kind(34));
+    assert_eq!(f.qword(EVENTS + 16), 8 << 24);
 }
 
 #[test]
@@ -157,7 +288,7 @@ fn slot_bsr_address_evaluate_and_disable() {
     let (h, f) = new();
     h.attach_keyboard(8).unwrap();
     write(&h, P8, 16);
-    init(&h, &f);
+    reset_p8(&h, &f);
     write(&h, CONFIG, 1);
     f.set_address();
     f.trb(CMD, 0, 0, kind(9));

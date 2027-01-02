@@ -108,7 +108,7 @@ fn rollover_recovery_and_idle_timer() {
     assert_eq!(f.event(4), 0);
     h.advance_microframes(1).unwrap();
     assert_eq!(f.cc(4), 1);
-    assert_eq!(read(&h, 0x1000), 64);
+    assert_eq!(read(&h, 0x1000), 400 + 64);
 }
 #[test]
 fn tablet_six_bytes_short_residue_and_isp() {

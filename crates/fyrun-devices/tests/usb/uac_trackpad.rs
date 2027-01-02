@@ -10,7 +10,7 @@ struct BusTest {
 impl BusTest {
     fn start(h: Arc<XhciController>, f: Arc<Fabric>, audio: bool) -> Self {
         write(&h, P8, 16 | CSC);
-        init(&h, &f);
+        reset_p8(&h, &f);
         f.set_address();
         f.trb(CMD, 0, 0, kind(9));
         f.trb(CMD + 16, IN, 0, kind(11) | SLOT);

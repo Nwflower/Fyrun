@@ -163,9 +163,17 @@ pub fn init(h: &XhciController, f: &Fabric) {
     ptr(h, CRCR, CMD | 1);
     write(h, USBCMD, 5);
 }
+pub fn reset_p8(h: &XhciController, f: &Fabric) {
+    init(h, f);
+    h.advance_microframes(400).unwrap();
+    write(h, P8, PRC);
+    write(h, USBCMD, 0);
+    write(h, USBSTS, 24);
+    init(h, f);
+}
 pub fn enumerate(h: &XhciController, f: &Fabric) {
     write(h, P8, 16 | CSC);
-    init(h, f);
+    reset_p8(h, f);
     f.set_address();
     f.trb(CMD, 0, 0, kind(9));
     f.trb(CMD + 16, IN, 0, kind(11) | SLOT);

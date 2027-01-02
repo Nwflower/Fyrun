@@ -78,7 +78,7 @@ fn queued_tick_config_and_host_inputs_keep_order() {
     h.config_write(0x3c, 1, 21).unwrap();
     h.key(8, 4, false).unwrap();
     finish(owner);
-    assert_eq!(read(&h, 0x1000), 12);
+    assert_eq!(read(&h, 0x1000), 400 + 12);
     assert_eq!(h.config_read(0x3c, 1).unwrap(), 21);
     assert_eq!(f.bytes::<8>(DATA), [0, 0, 4, 0, 0, 0, 0, 0]);
     assert_eq!(f.bytes::<8>(DATA + 8), [0; 8]);

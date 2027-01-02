@@ -110,6 +110,13 @@ impl Guest {
         }
         self.write(USB + CONFIG, 64);
         self.write(USB + USBCMD, 5);
+        self.m.devices().xhci.advance_microframes(400).unwrap();
+        self.write(reg, 1 << 21);
+        self.write(USB + USBCMD, 0);
+        self.write(USB + 0x44, 24);
+        self.ptr(USB + INTR + 16, COMMAND + 0x1000);
+        self.ptr(USB + INTR + 24, EVENTS);
+        self.write(USB + USBCMD, 5);
         self.ptr(COMMAND + 0x3008, COMMAND + 0x5000);
         self.write(CTX + 4, 3);
         self.write(CTX + 32, 1 << 27 | 1 << 20);

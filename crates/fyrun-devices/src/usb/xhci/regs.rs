@@ -15,10 +15,13 @@ pub const CONFIG: u64 = 0x78;
 pub const PORTSC: u64 = 0x440;
 pub const INTR: u64 = 0x1020;
 pub const DB: u64 = 0x2000;
+pub const PR: u32 = 1 << 4;
+pub const USB2_RESET_MICROFRAMES: u32 = 400;
 pub const CSC: u32 = 1 << 17;
 pub const PLC: u32 = 1 << 22;
 pub const PRC: u32 = 1 << 21;
 pub const WRC: u32 = 1 << 19;
+const CHANGE_BITS: u32 = 0x00fe_0000;
 pub(super) const EMPTY: u32 = 0x2a0;
 
 #[derive(Clone, Copy)]
@@ -158,11 +161,11 @@ impl Registers {
 impl Engine {
     pub(super) fn change(&mut self, hc: &XhciController, p: usize, bits: u32) -> Result<()> {
         let sc = &mut self.regs.ports[p][0];
-        if *sc & bits == bits {
-            return Ok(());
-        }
+        // xHCI 4.19.2: PSCEG is the OR of a port's change bits. Latch
+        // every cause, but only notify on the transition from none to some.
+        let rising = *sc & CHANGE_BITS == 0;
         *sc |= bits;
-        if self.regs.cmd & 1 != 0 {
+        if rising && self.regs.cmd & 1 != 0 {
             self.regs.sts |= 16;
             self.event(
                 hc,
@@ -185,7 +188,7 @@ impl Engine {
             return Ok(());
         }
         let sc = &mut self.regs.ports[p][0];
-        *sc &= !(v & (0xfe0000 | 2));
+        *sc &= !(v & (CHANGE_BITS | 2));
         *sc = (*sc & !0x0e00_0000) | (v & 0x0e00_0000);
         let resume = v & 0x101e0 == 0x10000 && *sc & 0x1e1 == 0x61;
         if v & 0x10000 != 0 {
@@ -196,16 +199,24 @@ impl Engine {
             return Ok(());
         }
         let warm = p < 7 && v >> 31 != 0;
-        if (warm || v & 16 != 0)
+        if (warm || v & PR != 0)
             && let Some(d) = &mut self.devices[p]
         {
+            if self.reset_remaining[p] > 0 {
+                return Ok(());
+            }
             let backend = d.backend();
             backend
                 .cancel(None)
                 .and_then(|()| backend.reset())
                 .map_err(|_| fault("USB reset failed"))?;
-            *sc = (*sc & !0x1e0) | 2;
-            self.change(hc, p, if warm { WRC | PRC } else { PRC })?;
+            if p >= 7 {
+                self.reset_remaining[p] = USB2_RESET_MICROFRAMES;
+                *sc = (*sc & !(0x1e0 | 2)) | PR;
+            } else {
+                *sc = (*sc & !0x1e0) | 2;
+                self.change(hc, p, if warm { WRC | PRC } else { PRC })?;
+            }
         }
         Ok(())
     }
