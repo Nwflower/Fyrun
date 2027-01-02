@@ -27,6 +27,7 @@ use std::{
 
 #[derive(Clone)]
 pub(crate) enum Model {
+    Hda,
     Nvme(BlockCaps),
     Xhci(Arc<std::sync::OnceLock<[u8; 6]>>),
     Wlan([u8; 6], bool, fyrun_types::AddressSpacePlan),
@@ -60,6 +61,16 @@ impl Model {
         let irq = Arc::new(Isolated);
         let gsi = section.gsi;
         let ctrl = match self {
+            Self::Hda => {
+                let ctrl = fyrun_devices::pc::hda::HdaController::new(
+                    ram,
+                    irq,
+                    gsi,
+                    Arc::new(Isolated),
+                    None,
+                )?;
+                return section.validate(ctrl, r, bars);
+            }
             Self::Nvme(caps) => {
                 return section.validate(
                     NvmeController::new(ram, Arc::new(Geometry(caps)), irq, gsi)?
@@ -280,6 +291,11 @@ impl VsockBackend for DetachedVsock {
     }
 }
 struct Isolated;
+impl fyrun_devices::pc::VirtualClock for Isolated {
+    fn now_ns(&self) -> u64 {
+        0
+    }
+}
 impl IrqSink for Isolated {
     fn set_gsi_level(&self, _: u32, _: bool) -> Result<()> {
         Err(state("PCI preflight INTx"))

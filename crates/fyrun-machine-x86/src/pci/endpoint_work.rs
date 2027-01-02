@@ -62,6 +62,7 @@ impl Wake {
 // This worker is joined on every pause, including save, restore and teardown.
 #[derive(Clone, Default)]
 pub(crate) struct EndpointWork {
+    pub(crate) hda: Option<Arc<fyrun_devices::pc::hda::HdaController>>,
     pub(crate) isa: Option<Arc<Isa>>,
     pub(crate) xhci: Option<Arc<XhciController>>,
     pub gpu: Option<Arc<VirtioPci>>,
@@ -79,7 +80,8 @@ impl EndpointWork {
         clock: Arc<dyn VirtualClock>,
     ) -> Result<Option<std::thread::JoinHandle<()>>> {
         use std::panic::{AssertUnwindSafe, catch_unwind};
-        if self.isa.is_none() && self.xhci.is_none() && self.virtio.is_empty() {
+        if self.isa.is_none() && self.xhci.is_none() && self.hda.is_none() && self.virtio.is_empty()
+        {
             return Ok(None);
         }
         if let Some(isa) = &self.isa {
@@ -117,7 +119,9 @@ impl EndpointWork {
     fn run(&self, control: &Control, clock: &dyn VirtualClock) -> Result<()> {
         const MICROFRAME_NS: u64 = 125_000;
         const SERVICE_NS: u64 = 1_000_000;
-        let periodic = self.plugin.is_some() || self.virtio.iter().any(|d| !d.synchronous());
+        let periodic = self.hda.is_some()
+            || self.plugin.is_some()
+            || self.virtio.iter().any(|d| !d.synchronous());
         let mut last_frame = None;
         let mut next_service = 0;
         let mut first = true;
@@ -163,6 +167,9 @@ impl EndpointWork {
             }
             if periodic {
                 if now >= next_service {
+                    if let Some(hda) = &self.hda {
+                        hda.poll()?;
+                    }
                     if let Some(plugin) = &self.plugin {
                         plugin.poll()?;
                     }
@@ -191,6 +198,9 @@ impl EndpointWork {
     pub fn close(&self) -> Result<()> {
         // Quiescing closes any prepared or running host audio stream.
         let mut result = self.net.as_ref().map_or(Ok(()), |net| net.shutdown());
+        if let Some(hda) = &self.hda {
+            result = fyrun_host::output::combine(result, hda.quiesce());
+        }
         for ctrl in &self.virtio {
             // A running 3D context may refuse migration. Its worker is
             // joined by VirtioPci::drop, not by a snapshot readiness check.

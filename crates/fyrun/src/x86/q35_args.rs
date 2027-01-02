@@ -30,7 +30,7 @@ const USAGE: &str = r"Usage: fyrun run [--arch x86_64|arm64] [options]
   --xhci                 xHCI with boot keyboard and absolute tablet
   --virtio-net           disconnected Ethernet
   --net-mac <MAC>        Nonzero unicast xx:xx:xx:xx:xx:xx for the Ethernet NIC
-  --virtio-sound         VirtIO Sound host playback and capture
+  --virtio-sound         VirtIO playback/capture and macOS firmware HDA output
   --vsock-cid <u64>      guest CID >= 3 (default 3 with --vsock-socket)
   --vsock-socket <path>  local packet socket or Windows named pipe
   --plugin-spec <path>   pinned stateless RDBP v1 worker JSON

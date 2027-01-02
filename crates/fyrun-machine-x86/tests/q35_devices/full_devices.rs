@@ -153,6 +153,35 @@ fn check_mutated(m: &mut Machine, before: &[u8]) {
 }
 
 #[test]
+fn hda_pci_and_snapshot_require_matching_devices() {
+    let mut m = Machine::new(topology(1), Arc::new(Recorder::default()), Boot::Manual).unwrap();
+    let original = save(&mut m).0;
+    m.attach_hda(None).unwrap();
+    assert_eq!(both(&m, Ich9Hda, 0), 0x293e8086);
+    assert_eq!(both(&m, Ich9Hda, 8) >> 8, 0x040300);
+    assert_eq!(both(&m, Ich9Hda, 0x3c) >> 8, 1);
+    write(&m, cfg(Ich9Hda) + 16, u32::MAX);
+    assert_eq!(reg(&m, cfg(Ich9Hda) + 16), 0xffffc004);
+    crate::common::map(&m, Ich9Hda);
+    let bar = base(Ich9Hda);
+    write(&m, bar + 8, 1);
+    let (snapshot, sections) = save(&mut m);
+    assert!(
+        sections
+            .iter()
+            .any(|s| s.device_kind == "ich9-hda" && s.instance_id == "00:1b.0-gsi16")
+    );
+    let err = m.restore(&mut Cursor::new(original)).unwrap_err();
+    assert!(err.to_string().contains("ich9-hda"), "{err}");
+    assert_eq!(reg(&m, bar + 8), 1);
+    write(&m, bar + 8, 0);
+    write(&m, cfg(Ich9Hda) + 4, 0);
+    m.restore(&mut Cursor::new(snapshot)).unwrap();
+    assert_eq!(reg(&m, bar + 8), 1);
+    m.close().unwrap();
+}
+
+#[test]
 fn full_q35_dma_irqs_and_transactional_bar_restore() {
     let disk = Disk::new(true);
     let hv = Arc::new(Recorder::default());

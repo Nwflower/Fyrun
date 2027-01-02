@@ -9,6 +9,7 @@ use fyrun_core::bus::BusRegionId;
 use fyrun_devices::{
     PciSlot,
     nvme::{NVME_BAR0_SIZE, NvmeController},
+    pc::hda::{BAR_SIZE as HDA_BAR_SIZE, HdaController},
     usb::{XHCI_BAR0_SIZE, XhciController},
     virtio::{BAR_SIZE, NetBackend, VirtioPci},
 };
@@ -41,6 +42,7 @@ macro_rules! controller {
 }
 controller!(NvmeController, NVME_BAR0_SIZE, true);
 controller!(XhciController, XHCI_BAR0_SIZE, true);
+controller!(HdaController, HDA_BAR_SIZE, true);
 controller!(VirtioPci, BAR_SIZE, false);
 controller!(
     fyrun_devices::wireless::ReimsWlan,
@@ -333,6 +335,22 @@ impl Machine {
         let (gsi, irq) = self.pci_irq(slot, 0)?;
         let ctrl = VirtioPci::net(self.dma_memory(), irq, gsi, backend, mac)?;
         self.install_virtio(gsi, ctrl, Model::Net(mac))
+    }
+    /// Independent firmware playback. Never share a stream with the OS driver.
+    pub fn attach_hda(&mut self, output: Option<Arc<dyn AudioBackend>>) -> Result<()> {
+        self.idle()?;
+        let slot = PciSlot::Ich9Hda;
+        self.pci.ensure_free(slot)?;
+        let (gsi, irq) = self.pci_irq(slot, 0)?;
+        let ctrl = HdaController::new(
+            self.dma_memory(),
+            irq,
+            gsi,
+            self.platform.clock.clone(),
+            output,
+        )?;
+        self.endpoints.hda = Some(self.install_endpoint(slot, gsi, ctrl, Model::Hda)?);
+        Ok(())
     }
     /// Attach one stream per direction. The backend determines the slot.
     pub fn attach_virtio_sound(

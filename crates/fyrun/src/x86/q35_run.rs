@@ -400,6 +400,11 @@ fn start(
     let is_apple = a.apple.is_some();
     let mut m = machine(a)?;
     attach(&mut m, a, lib, native_window.clone())?;
+    // AudioDxe uses ICH9 before the guest's AppleVirtIOSound driver loads.
+    if is_apple && a.sound {
+        let output = fyrun_host::adapters::HostAudioBackend::new(AudioDirection::Output)?;
+        m.attach_hda(Some(Arc::new(output)))?;
+    }
     if let Err(e) = super::devices::attach(devices, &mut m, &a.devices, is_apple) {
         return combine(Err(e), close(m, quiesced));
     }
